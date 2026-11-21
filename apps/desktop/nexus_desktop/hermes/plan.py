@@ -2,7 +2,7 @@
 
 Un plan es una lista de secuencias (pala × lado) con sus imágenes y la telemetría que se enviará,
 tomada del EXIF de la PRIMERA imagen de cada secuencia. Las secuencias con datos que Hermes
-rechazaría (GPS inválido, distancia fuera de [3, 6] m…) quedan BLOQUEADAS con su motivo, hasta que
+rechazaría (GPS inválido, distancia ausente, 0 o mayor a 7 m…) quedan BLOQUEADAS con su motivo, hasta que
 el usuario corrija la distancia a mano o elija explícitamente sustituirla por 4.5 m.
 """
 from __future__ import annotations
@@ -53,14 +53,13 @@ def suggest_turbine_name(folder_name: str) -> str:
 
 
 def parse_distance(text: str) -> float:
-    """Distancia manual en metros (acepta coma decimal). ValueError si no es número o está fuera de [3, 6]."""
+    """Distancia manual en metros (acepta coma decimal). ValueError si no es número o no cumple 0 < d <= 7."""
     try:
         value = float((text or "").strip().replace(",", "."))
     except ValueError:
         raise ValueError("Escribe la distancia como un número en metros, p. ej. 4.5.") from None
     if not tel.in_range(value):
-        raise ValueError(f"La distancia debe estar entre {tel.DISTANCE_MIN_M:g} y {tel.DISTANCE_MAX_M:g} m "
-                         "(rango que acepta Hermes).")
+        raise ValueError(f"La distancia debe ser mayor a 0 y hasta {tel.DISTANCE_MAX_M:g} m.")
     return value
 
 
@@ -107,8 +106,8 @@ class SequencePlan:
         if self.effective_distance()[0] is None:
             raw = self.telemetry.distance_raw
             shown = "sin dato" if raw is None else f"{raw:g} m"
-            reasons.append(f"Distancia al aguijón {shown}: fuera de [{tel.DISTANCE_MIN_M:g}, "
-                           f"{tel.DISTANCE_MAX_M:g}] m. Corrígela o marca «sustituir por 4.5 m».")
+            reasons.append(f"Distancia al aguijón {shown}: no válida (debe ser mayor a 0 y hasta "
+                           f"{tel.DISTANCE_MAX_M:g} m). Corrígela o marca «sustituir por 4.5 m».")
         return " ".join(reasons) or None
 
     @property
@@ -152,28 +151,41 @@ def build_sequences(wtg: WtgFolder, exiftool: Path,
 
 def build_sequences_with_excel(wtg: WtgFolder, exiftool: Path, turbine: str, inspection_id: int,
                                reader: Callable[..., dict] = read_exif_batch):
-    """Como `build_sequences`, pero (re)genera `{turbina}_inspection_data.xlsx` con el ID de inspección
-    ingresado y usa ese Excel como fuente de la telemetría (primera imagen de cada secuencia).
+    """Como `build_sequences`, pero el Excel `{turbina}_inspection_data.xlsx` es la ÚNICA fuente de la
+    telemetría (primera imagen de cada secuencia) y queda con el ID de inspección ingresado.
 
-    Si el Excel no se puede escribir: se usa el existente solo si es legible y de esta turbina (con
-    aviso de que puede estar desactualizado); si no, el EXIF de la primera imagen.
+    - Si el Excel existe: se ACTUALIZA EN SITIO solo su columna InspectionId (no se regenera: así los
+      valores aleatorios del blindado siguen siendo exactamente los que se envían a Hermes).
+    - Si no existe (o no es legible): se genera con ese ID.
+    - Si no se puede escribir (p. ej. abierto en Excel) lanza `excel.ExcelWriteError`: no se sube con un
+      Excel sin actualizar; la pantalla ofrece reintentar.
+    - Si el Excel no existe y el EXIF no se puede leer, se usa el EXIF de la primera imagen (con aviso).
     Devuelve (secuencias, omitidas, notas [(nivel, texto)])."""
-    result, notes = xl.generate_safe(wtg, exiftool, turbine, inspection_id, reader=reader)
-    rows = result.rows if result else None
+    target = Path(wtg.path) / xl.excel_name(turbine)
+    notes: list[tuple[str, str]] = []
+    rows = result = None
+    if target.is_file():
+        try:
+            count = xl.update_workbook(target, inspection_id=inspection_id)
+            rows = xl.read_rows(target)
+            notes.append(("success", f"Excel actualizado con InspectionId {inspection_id} ({count} filas)."))
+        except xl.ExcelWriteError:
+            raise
+        except Exception as exc:
+            notes.append(("warning", f"El Excel existente no se pudo leer ({type(exc).__name__}); se genera de nuevo."))
     if rows is None:
-        existing = wtg.path / xl.excel_name(turbine)
-        if existing.is_file():
-            try:
-                old = xl.read_rows(existing)
-                if old and all(str(r[1]) == turbine for r in old):
-                    rows = old
-                    notes.append(("warning", f"Se usa el Excel existente {existing.name}: puede estar "
-                                             "desactualizado respecto a las fotos."))
-            except Exception as exc:
-                notes.append(("warning", f"No se pudo leer el Excel existente ({type(exc).__name__}); se usa el EXIF."))
+        try:
+            result = xl.generate(wtg, exiftool, turbine, inspection_id, reader=reader)
+            rows = result.rows
+            notes += xl.result_notes(result)
+            notes.append(("success", f"Excel generado con InspectionId {inspection_id} ({len(rows)} filas)."))
+        except xl.ExcelWriteError:
+            raise
+        except Exception as exc:
+            notes.append(("warning", f"No se pudo generar el Excel ({type(exc).__name__}: {exc}); la telemetría "
+                                     "sale del EXIF de la primera imagen."))
     if rows is None:
         seqs, omitted = build_sequences(wtg, exiftool, reader)
-        notes.append(("info", "Telemetría tomada del EXIF de la primera imagen de cada secuencia."))
         return seqs, omitted, notes
     by_seq = xl.sequence_telemetry(rows, wtg)
     seqs = [SequencePlan(b, f, list(wtg.blades[b][f]), by_seq[(b, f)])

@@ -10,13 +10,16 @@ Sin estilos ni formatos especiales. Orden: pala A/B/C, lado LE/TE/PS/SS y orden 
 
 Criterios de los valores (los mismos que `hermes/telemetry.py`): GPS válido, yaw normalizado a
 [0, 360), pitch/roll limitados a ±180 (con aviso). Distancia (MeasuredDistanceToBlade) «blindada», como en el importador
-legado: Hermes falla con valores vacíos o fuera de rango y el Mavic 3E no tiene láser (reporta
-LRFStatus Normal con distancia 0). Si LRFTargetDistance falta, es 0 o queda fuera de [4.0, 6.0] m, se
-sustituye por un valor aleatorio uniforme en [4.0, 5.0] redondeado a 3 decimales. Esos valores NO son
-mediciones reales. Activado por defecto (`shield=False` lo desactiva: entonces se conserva el valor
+legado: Hermes falla con valores vacíos y el Mavic 3E no tiene láser (reporta LRFStatus Normal con
+distancia 0). El valor REAL del láser se conserva siempre que sea 0 < d <= 7 m (incluidos 3.1 a 3.9 m).
+Solo si LRFTargetDistance falta/está vacío, es 0 o es MAYOR a 7 m se sustituye por un valor aleatorio
+uniforme en [4.0, 5.0] redondeado a 3 decimales. Esos valores NO son mediciones reales. Activado por defecto (`shield=False` lo desactiva: entonces se conserva el valor
 real y la celda vacía si falta); `rng` es inyectable para pruebas. Cada sustitución se avisa con la
 foto, el valor original y el usado, más un resumen por turbina.
-InspectionId queda vacío mientras no se conozca el ID de inspección SGRE.
+InspectionId queda vacío mientras no se conozca el ID de inspección SGRE. Cuando el usuario lo
+escribe en el launcher, `update_workbook` ACTUALIZA EN SITIO solo esa columna (y, si se pide, las
+distancias corregidas a mano de una secuencia): no se regenera, para que los aleatorios del blindado sigan
+siendo exactamente los que se envían a la API.
 
 Escritura atómica: se escribe a un temporal en la misma carpeta y se renombra; nunca queda un
 archivo parcial. Un fallo de escritura (p. ej. archivo abierto en Excel) no debe tumbar nada:
@@ -25,6 +28,7 @@ archivo parcial. Un fallo de escritura (p. ej. archivo abierto en Excel) no debe
 from __future__ import annotations
 
 import logging
+import math
 import os
 import random
 import re
@@ -50,7 +54,7 @@ SIDE_NAMES = {"LE": "LeadingEdge", "TE": "TrailingEdge", "PS": "PressureSide", "
 SIDE_CODES = {v: k for k, v in SIDE_NAMES.items()}
 SIDE_DIRECTION = {"LE": "RootToTip", "TE": "RootToTip", "PS": "TipToRoot", "SS": "TipToRoot"}
 SUFFIX = "_inspection_data.xlsx"
-SHIELD_MIN_M, SHIELD_MAX_M = 4.0, 6.0   # fuera de este rango (o 0/vacío) se sustituye
+SHIELD_MIN_M, SHIELD_MAX_M = 0.0, 7.0   # válido: 0 < d <= 7 (se conserva); vacío, 0 o > 7 se sustituye
 SHIELD_LOW_M, SHIELD_HIGH_M = 4.0, 5.0  # rango del valor aleatorio
 _UNSAFE_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
@@ -94,8 +98,8 @@ def _summarize(label: str, names: list[str]) -> str:
 
 
 def shield_distance(value: float | None, rng) -> tuple[float, bool]:
-    """(distancia a escribir, ¿fue sustituida?). Falta, 0 o fuera de [4, 6] => aleatorio en [4, 5]."""
-    if value is not None and SHIELD_MIN_M <= value <= SHIELD_MAX_M:
+    """(distancia a escribir, ¿fue sustituida?). Válida (0 < d <= 7) se conserva; falta, 0 o > 7 => aleatorio en [4, 5]."""
+    if value is not None and math.isfinite(value) and SHIELD_MIN_M < value <= SHIELD_MAX_M:
         return value, False
     return round(rng.uniform(SHIELD_LOW_M, SHIELD_HIGH_M), 3), True
 
@@ -187,6 +191,20 @@ def generate(wtg: WtgFolder, exiftool: Path, turbine: str, inspection_id: str | 
     return ExcelResult(target, rows, warnings, subs, len(rows))
 
 
+def result_notes(result: ExcelResult) -> list[tuple[str, str]]:
+    """Mensajes (nivel, texto) para el log de una generación del Excel."""
+    notes = [("info", f"Excel de Hermes guardado: {result.path} ({len(result.rows)} filas).")]
+    notes += [("warning", f"Excel de Hermes · {w}") for w in result.warnings]
+    for rel, orig, used in result.substitutions:
+        before = "vacía" if orig is None else f"{orig:g} m"
+        notes.append(("warning", f"Distancia sustituida en {rel}: original {before} -> {used:g} m "
+                                 "(aleatorio; no es medición)."))
+    if result.substitutions:
+        notes.append(("warning", f"{len(result.substitutions)} de {result.total_distances} distancias sustituidas "
+                                 f"en {result.path.name}: NO son mediciones reales (blindado para Hermes)."))
+    return notes
+
+
 def generate_safe(wtg: WtgFolder, exiftool: Path, turbine: str, inspection_id: str | int = "",
                   **kw) -> tuple[ExcelResult | None, list[tuple[str, str]]]:
     """Como `generate` pero nunca falla: devuelve (resultado|None, [(nivel, mensaje)]) para el log."""
@@ -200,16 +218,57 @@ def generate_safe(wtg: WtgFolder, exiftool: Path, turbine: str, inspection_id: s
         return None, [("warning", f"No se pudo generar {excel_name(turbine)}: {type(exc).__name__}: {exc}. "
                                   "El procesamiento no se ve afectado; vuelve a procesar o genéralo desde "
                                   "Ajustes avanzados.")]
-    notes = [("info", f"Excel de Hermes guardado: {result.path} ({len(result.rows)} filas).")]
-    notes += [("warning", f"Excel de Hermes · {w}") for w in result.warnings]
-    for rel, orig, used in result.substitutions:
-        before = "vacía" if orig is None else f"{orig:g} m"
-        notes.append(("warning", f"Distancia sustituida en {rel}: original {before} -> {used:g} m "
-                                 "(aleatorio; no es medición)."))
-    if result.substitutions:
-        notes.append(("warning", f"{len(result.substitutions)} de {result.total_distances} distancias sustituidas "
-                                 f"en {result.path.name}: NO son mediciones reales (blindado para Hermes)."))
+    notes = result_notes(result)
     return result, notes
+
+
+def update_workbook(path: Path, inspection_id: str | int | None = None,
+                    distance_fixes: dict[tuple[str, str], float] | None = None) -> int:
+    """Actualiza EN SITIO el Excel existente (escritura atómica) y devuelve el número de filas de datos.
+
+    - `inspection_id`: pone ese valor (como texto) en la columna InspectionId de TODAS las filas.
+    - `distance_fixes`: {(pala, lado «LE»…): metros}; en las filas de esa secuencia cuya distancia no es
+      válida (vacía, 0 o > 7) pone el valor corregido (así el Excel coincide con lo enviado a la API).
+    El resto de columnas y celdas no se tocan (no se vuelve a sortear nada).
+    Lanza ExcelWriteError si no se puede escribir (archivo abierto en Excel, etc.) y ValueError si el
+    archivo no tiene las cabeceras esperadas."""
+    path = Path(path)
+    try:
+        wb = load_workbook(path)
+    except PermissionError as exc:
+        raise _write_error(path, exc) from exc
+    try:
+        ws = wb[SHEET] if SHEET in wb.sheetnames else wb.active
+        header = tuple(c.value for c in next(ws.iter_rows(min_row=1, max_row=1)))
+        if header[:len(HEADERS)] != HEADERS:
+            raise ValueError("El Excel no tiene las cabeceras de Hermes esperadas.")
+        count = 0
+        for row in ws.iter_rows(min_row=2):
+            if not any(c.value is not None for c in row):
+                continue
+            count += 1
+            if inspection_id not in (None, ""):
+                row[0].value = str(inspection_id)
+            if distance_fixes:
+                face = SIDE_CODES.get(row[3].value)
+                fix = distance_fixes.get((row[2].value, face))
+                cur = row[12].value
+                if fix is not None and not (isinstance(cur, (int, float)) and 0 < cur <= SHIELD_MAX_M):
+                    row[12].value = fix
+        fd, tmp = tempfile.mkstemp(prefix=".xlsx_", suffix=".tmp", dir=path.parent)
+        os.close(fd)
+        try:
+            wb.save(tmp)
+            os.replace(tmp, path)
+        except OSError as exc:
+            Path(tmp).unlink(missing_ok=True)
+            raise _write_error(path, exc) from exc
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+        return count
+    finally:
+        wb.close()
 
 
 def read_rows(path: Path) -> list[Row]:

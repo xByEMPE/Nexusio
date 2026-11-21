@@ -7,9 +7,11 @@ Criterio del importador anterior, con las correcciones acordadas:
 - Altitud: GPSAltitude y, si no existe, RelativeAltitude.
 - Cabeceo/alabeo/guiñada: GimbalPitch/Roll/YawDegree (o CameraPitch/Roll, FlightYawDegree). Pitch y
   roll se limitan a ±180; yaw se normaliza a [0, 360). Si faltan, se envía 0 y queda una advertencia.
-- Distancia al aguijón: LRFTargetDistance (o MeasuredDistanceToBlade). Hermes la valida en
-  [3, 6] m. NUNCA se inventa: fuera de rango o ausente => `distance` es None y la secuencia queda
-  bloqueada hasta que el usuario la corrija o pida explícitamente sustituir por 4.5 m.
+- Distancia al aguijón: LRFTargetDistance (o MeasuredDistanceToBlade). El valor REAL se conserva
+  siempre que sea válido: 0 < d <= 7 m (también los de 3.1 a 3.9 m). Ausente, 0 o mayor a 7 m no es
+  válida: aquí NUNCA se inventa (`distance_ok` False y la secuencia queda bloqueada hasta que el
+  usuario la corrija o pida explícitamente sustituir por 4.5 m). El blindado del Excel
+  (`hermes/excel.py`) sustituye esos casos por un aleatorio en [4, 5] antes de llegar aquí.
 """
 from __future__ import annotations
 
@@ -18,8 +20,8 @@ from dataclasses import dataclass, field
 
 from nexus_desktop.domain.exif import num
 
-DISTANCE_MIN_M = 3.0
-DISTANCE_MAX_M = 6.0
+DISTANCE_MIN_M = 0.0  # exclusivo: 0 no es una medición
+DISTANCE_MAX_M = 7.0  # inclusivo
 DEFAULT_DISTANCE_M = 4.5  # solo si el usuario pide expresamente sustituir
 HERMES_EXIF_FIELDS = ("Date", "FNumber", "FocalLengthIn35mmFormat")
 
@@ -42,7 +44,7 @@ class Telemetry:
 
 
 def in_range(distance: float | None) -> bool:
-    return distance is not None and math.isfinite(distance) and DISTANCE_MIN_M <= distance <= DISTANCE_MAX_M
+    return distance is not None and math.isfinite(distance) and DISTANCE_MIN_M < distance <= DISTANCE_MAX_M
 
 
 def _first(meta: dict, *keys: str) -> float | None:
@@ -111,8 +113,8 @@ def from_exif(meta: dict | None, check_hermes_exif: bool = True) -> Telemetry:
     if not in_range(t.distance_raw):
         why = f" (estado del láser: {status})" if status not in (None, "", "Normal") else ""
         shown = "sin dato" if t.distance_raw is None else f"{t.distance_raw:g} m"
-        t.warnings.append(f"Distancia al aguijón {shown} fuera del rango de Hermes "
-                          f"[{DISTANCE_MIN_M:g}, {DISTANCE_MAX_M:g}] m{why}.")
+        t.warnings.append(f"Distancia al aguijón {shown} no válida (debe ser mayor a 0 y hasta "
+                          f"{DISTANCE_MAX_M:g} m){why}.")
     missing = missing_hermes_exif(meta) if check_hermes_exif else []
     if missing:
         t.warnings.append("Hermes rechazará la imagen: falta en el EXIF " + ", ".join(missing) + ".")

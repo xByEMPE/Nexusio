@@ -133,7 +133,7 @@ def test_upload_requires_valid_inspection_id_and_turbine(ui_app, tmp_path, monke
 
 
 def test_preview_blocks_bad_distance_and_upload_runs(ui_app, tmp_path, monkeypatch):
-    http, screen = open_upload(ui_app, tmp_path, monkeypatch, meta=good_meta(LRFTargetDistance=9))
+    http, screen = open_upload(ui_app, tmp_path, monkeypatch, meta=good_meta(LRFTargetDistance=12))
     screen.id_entry.insert(0, "496")
     screen.preview()
     ui_app.tasks.pump()
@@ -213,3 +213,40 @@ def test_preview_warns_when_sequence_depends_on_substituted_distances(ui_app, tm
     screen.tree.selection_set(first)
     ui_app.update()
     assert "NO son mediciones reales" in screen.detail_label.cget("text")
+
+
+def test_preview_with_locked_excel_offers_retry_then_succeeds(ui_app, tmp_path, monkeypatch):
+    from nexus_desktop.hermes.excel import ExcelWriteError
+    http, screen = open_upload(ui_app, tmp_path, monkeypatch)
+    good = planmod.build_sequences_with_excel
+    calls = []
+
+    def flaky(w, e, t, i):
+        calls.append(i)
+        if len(calls) == 1:
+            raise ExcelWriteError("No se pudo escribir X (abierto). Si el archivo está abierto en Excel, ciérralo")
+        return good(w, e, t, i)
+
+    monkeypatch.setattr(planmod, "build_sequences_with_excel", flaky)
+    asked = []
+    monkeypatch.setattr(hu.messagebox, "askretrycancel", lambda title, msg, **k: asked.append(msg) or True)
+    screen.id_entry.insert(0, "496")
+    screen.preview()
+    ui_app.tasks.pump()
+    ui_app.tasks.pump()
+    assert asked and "Excel" in asked[0] and len(calls) == 2 and screen.plan is not None
+
+
+def test_manual_distance_is_written_to_excel_before_upload(ui_app, tmp_path, monkeypatch):
+    from nexus_desktop.hermes import excel as xl
+    http, screen = open_upload(ui_app, tmp_path, monkeypatch, meta=good_meta(LRFTargetDistance=12))
+    path = screen.wtg.path / xl.excel_name("WTG-25")
+    xl.generate(screen.wtg, Path("x"), "WTG-25", "", shield=False,
+                reader=lambda paths, exe, cancel=None: {p: good_meta(LRFTargetDistance=12) for p in paths})
+    screen.id_entry.insert(0, "496")
+    screen.preview()
+    ui_app.tasks.pump()
+    for seq in screen.plan.sequences:
+        seq.distance_override = 4.2
+    screen._sync_excel(screen.plan, screen.wtg.path)
+    assert {r[12] for r in xl.read_rows(path)} == {4.2}

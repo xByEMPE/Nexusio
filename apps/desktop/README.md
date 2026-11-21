@@ -214,7 +214,7 @@ verificación de acceso.
    leída del EXIF de la primera imagen.
 
 **Reglas importantes**
-- Distancia al aguijón: Hermes exige [3, 6] m. Si la telemetría llega sin blindar y falta o está fuera de rango, la secuencia queda
+- Distancia al aguijón: el valor real del láser se conserva si es válido (0 < d <= 7 m; también 3.1 a 3.9 m). Si la telemetría llega sin blindar y falta, es 0 o es mayor a 7 m, la secuencia queda
   BLOQUEADA (se muestra el valor original); se corrige a mano o, con la casilla explícita
   «Sustituir por 4.5 m» (desmarcada por defecto), se sustituye y queda en el registro con el valor
   original. Nunca se inventa en silencio. GPS 0,0 o fuera de rango también bloquea.
@@ -237,18 +237,23 @@ verificación de acceso.
   nombre largo, rutas con «/», RootToTip para LE/TE y TipToRoot para PS/SS.
 - MeasuredDistanceToBlade está «blindada», como en el importador legado: Hermes falla con valores
   vacíos o fuera de rango y el Mavic 3E no tiene láser (reporta LRFStatus Normal con distancia 0). Si
-  LRFTargetDistance falta, es 0 o queda fuera de [4.0, 6.0] m, se escribe un valor aleatorio uniforme en
-  [4.0, 5.0] m con 3 decimales. **Esos valores NO son mediciones reales.** Cada sustitución queda en el
+  LRFTargetDistance falta/está vacío, es 0 o es MAYOR a 7 m, se escribe un valor aleatorio uniforme en
+  [4.0, 5.0] m con 3 decimales; los valores reales > 0 y <= 7 m (p. ej. 3.1 a 3.9 m) se respetan. **Esos valores NO son mediciones reales.** Cada sustitución queda en el
   registro (foto, valor original y valor usado) con un resumen «N de M distancias sustituidas»; en la
   vista previa del launcher las secuencias que dependen de valores sustituidos muestran una
   advertencia con el conteo. El blindado está activado por defecto (`shield=False` en
   `hermes/excel.py` lo desactiva: entonces se conserva el valor real y la celda queda vacía si falta).
-  La regla [3, 6] m y la corrección manual del launcher siguen vigentes (aplican, p. ej., a un Excel
-  existente sin blindar).
+  La regla de validez (0 < d <= 7 m) y la corrección manual del launcher siguen vigentes (aplican,
+  p. ej., a un Excel generado con el blindado desactivado).
 - InspectionId queda vacío mientras no se conozca. Al hacer «Vista previa» en el launcher se guarda el
-  ID ingresado para esa carpeta (`hermes.json`) y el Excel se regenera con él; el launcher toma la
-  telemetría de cada secuencia de ese Excel (primera imagen) y, si no se puede escribir, usa el Excel
-  existente (con aviso) o el EXIF. Cambiar el ID o la turbina exige repetir la vista previa.
+  ID ingresado para esa carpeta (`hermes.json`) y, ANTES de subir, el Excel de la carpeta del WTG se
+  ACTUALIZA EN SITIO: solo la columna InspectionId de todas las filas (escritura atómica; no se
+  regenera, así los aleatorios del blindado son exactamente los enviados a la API). Si el Excel no
+  existe se genera con ese ID. El log dice «Excel actualizado con InspectionId N (K filas)». Si el
+  archivo está abierto en Excel se muestra el error con la opción de reintentar y no se sube con un
+  Excel sin actualizar. El launcher toma la telemetría de cada secuencia de ese Excel (primera
+  imagen); las distancias corregidas a mano también se escriben en el Excel antes de subir. Cambiar
+  el ID o la turbina exige repetir la vista previa (vuelve a actualizar la columna).
 
 **Registros**: el panel muestra niveles (info, éxito, aviso, error) con marca de hora, filtro,
 «Copiar log» y «Guardar log…». Cada sesión escribe `%APPDATA%\NEXUS\logs\hermes-AAAAMMDD-HHMMSS.log`

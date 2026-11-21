@@ -128,8 +128,8 @@ def test_unreadable_exif_is_not_fatal(tmp_path):
     assert result is None and "no se ve afectado" in notes[0][1]
 
 
-@pytest.mark.parametrize("bad", [None, 0, 0.0, 2.708, 6.01, 12.0])
-def test_shield_replaces_missing_zero_or_out_of_range_distance(tmp_path, bad):
+@pytest.mark.parametrize("bad", [None, 0, 0.0, 7.01, 12.0])
+def test_shield_replaces_missing_zero_or_over_7m_distance(tmp_path, bad):
     wtg = make_full_wtg(tmp_path, per=2)
     name = wtg.blades["A"]["LE"][1].name
     res = xl.generate(wtg, Path("x"), "W", "", rng=random.Random(7),
@@ -143,22 +143,30 @@ def test_shield_replaces_missing_zero_or_out_of_range_distance(tmp_path, bad):
     assert set(others) == {4.2}  # lo medido en rango no se toca
 
 
+@pytest.mark.parametrize("value,kept", [(0, False), (None, False), (3.1, True), (3.9, True), (4, True),
+                                        (6.9, True), (7, True), (7.01, False), (12, False)])
+def test_shield_distance_rule(value, kept):
+    out, replaced = xl.shield_distance(value, random.Random(1))
+    assert replaced is (not kept)
+    assert (out == value) if kept else (4.0 <= out <= 5.0)
+
+
 def test_shield_boundaries_are_kept(tmp_path):
     wtg = make_full_wtg(tmp_path, per=1)
     lo, hi = wtg.blades["A"]["LE"][0].name, wtg.blades["A"]["TE"][0].name
     res = xl.generate(wtg, Path("x"), "W", "", reader=fake_reader(
-        overrides={lo: {"LRFTargetDistance": 4.0}, hi: {"LRFTargetDistance": 6.0}}))
-    assert {r[12] for r in res.rows if r[4].endswith((lo, hi))} == {4.0, 6.0} and not res.substitutions
+        overrides={lo: {"LRFTargetDistance": 3.1}, hi: {"LRFTargetDistance": 7.0}}))
+    assert {r[12] for r in res.rows if r[4].endswith((lo, hi))} == {3.1, 7.0} and not res.substitutions
 
 
 def test_shield_logs_each_substitution_and_a_summary(tmp_path):
     wtg = make_full_wtg(tmp_path, per=1)
     names = [wtg.blades["A"]["LE"][0].name, wtg.blades["B"]["PS"][0].name]
-    reader = fake_reader(overrides={names[0]: {"LRFTargetDistance": 0}, names[1]: {"LRFTargetDistance": 2.708}})
+    reader = fake_reader(overrides={names[0]: {"LRFTargetDistance": 0}, names[1]: {"LRFTargetDistance": 12.0}})
     result, notes = xl.generate_safe(wtg, Path("x"), "WTG1", "", reader=reader, rng=random.Random(3))
     texts = [t for _, t in notes]
     assert any(names[0] in t and "original 0 m" in t for t in texts)
-    assert any(names[1] in t and "original 2.708 m" in t for t in texts)
+    assert any(names[1] in t and "original 12 m" in t for t in texts)
     assert any("2 de 12 distancias sustituidas" in t and "NO son mediciones reales" in t for t in texts)
     assert result.substituted_by_sequence() == {("A", "LE"): 1, ("B", "PS"): 1}
 
@@ -167,9 +175,9 @@ def test_shield_can_be_disabled_keeping_real_values_and_empty_cells(tmp_path):
     wtg = make_full_wtg(tmp_path, per=2)
     miss, low = wtg.blades["A"]["LE"][1].name, wtg.blades["A"]["TE"][0].name
     res = xl.generate(wtg, Path("x"), "W", "", shield=False, reader=fake_reader(
-        overrides={miss: {"LRFTargetDistance": None}, low: {"LRFTargetDistance": 2.708}}))
+        overrides={miss: {"LRFTargetDistance": None}, low: {"LRFTargetDistance": 3.4}}))
     by = {r[4].rsplit("/", 1)[1]: r[12] for r in res.rows}
-    assert by[miss] is None and by[low] == 2.708 and not res.substitutions
+    assert by[miss] is None and by[low] == 3.4 and not res.substitutions
     assert any("blindado desactivado" in w for w in res.warnings)
 
 
@@ -231,7 +239,7 @@ def test_read_rows_roundtrip_and_rejects_other_files(tmp_path):
 def test_launcher_uses_shielded_excel_and_flags_sequences_with_substituted_values(tmp_path):
     wtg = make_full_wtg(tmp_path, per=2)
     bad = wtg.blades["C"]["PS"][0].name
-    reader = fake_reader(overrides={bad: {"LRFTargetDistance": 2.708}})
+    reader = fake_reader(overrides={bad: {"LRFTargetDistance": 12.0}})
     seqs, omitted, notes = pl.build_sequences_with_excel(wtg, Path("x"), "WTG1", 5467, reader=reader)
     assert (tmp_path / "WTG1_inspection_data.xlsx").exists() and len(seqs) == 12
     seq = next(s for s in seqs if s.key == ("C", "PS"))
@@ -240,24 +248,29 @@ def test_launcher_uses_shielded_excel_and_flags_sequences_with_substituted_value
     assert any("1 de 24 distancias sustituidas" in t for _, t in notes)
 
 
-def test_launcher_still_blocks_manual_rule_when_distance_out_of_range_in_existing_excel(tmp_path, monkeypatch):
+def test_launcher_blocks_manual_rule_when_excel_was_generated_without_shield(tmp_path):
     wtg = make_full_wtg(tmp_path, per=1)
-    xl.generate(wtg, Path("x"), "WTG1", 1, shield=False, reader=fake_reader(distance=2.708))
-    monkeypatch.setattr(os, "replace", lambda a, b: (_ for _ in ()).throw(PermissionError(13, "abierto")))
+    xl.generate(wtg, Path("x"), "WTG1", 1, shield=False, reader=fake_reader(distance=None))
     seqs, _, _ = pl.build_sequences_with_excel(wtg, Path("x"), "WTG1", 2, reader=fake_reader())
-    assert all(s.blocked and "2.708" in s.block_reason() for s in seqs)
+    assert all(s.blocked and "sin dato" in s.block_reason() for s in seqs)
 
 
-def test_launcher_falls_back_to_existing_excel_then_exif(tmp_path, monkeypatch):
+def test_launcher_regenerates_unreadable_excel_and_falls_back_to_exif(tmp_path):
     wtg = make_full_wtg(tmp_path, per=1)
-    xl.generate(wtg, Path("x"), "WTG1", 1, reader=fake_reader(distance=5.0))
-    monkeypatch.setattr(os, "replace", lambda a, b: (_ for _ in ()).throw(PermissionError(13, "abierto")))
+    target = tmp_path / "WTG1_inspection_data.xlsx"
+    target.write_bytes(b"no es un xlsx")
     seqs, _, notes = pl.build_sequences_with_excel(wtg, Path("x"), "WTG1", 2, reader=fake_reader(distance=4.0))
-    assert seqs[0].telemetry.distance_raw == 5.0  # del Excel existente
-    assert any("desactualizado" in t for _, t in notes)
-    (tmp_path / "WTG1_inspection_data.xlsx").unlink()
-    seqs, _, notes = pl.build_sequences_with_excel(wtg, Path("x"), "WTG1", 2, reader=fake_reader(distance=4.0))
-    assert seqs[0].telemetry.distance_raw == 4.0 and any("EXIF" in t for _, t in notes)
+    assert any("se genera de nuevo" in t for _, t in notes) and seqs[0].telemetry.distance_raw == 4.0
+    assert xl.read_rows(target)[0][0] == "2"
+
+    def boom(paths, exiftool, cancel=None):
+        if len(paths) > 12:
+            raise RuntimeError("exiftool")
+        return fake_reader(distance=4.0)(paths, exiftool)
+
+    target.unlink()
+    seqs, _, notes = pl.build_sequences_with_excel(make_full_wtg(tmp_path, per=2), Path("x"), "WTG1", 2, reader=boom)
+    assert any("EXIF de la primera imagen" in t for _, t in notes) and seqs[0].telemetry.distance_raw == 4.0
 
 
 def test_inspection_id_prefs_keep_email_and_are_per_folder(tmp_path, monkeypatch):
@@ -297,3 +310,81 @@ def test_processing_excel_failure_does_not_break_processing(app, monkeypatch, tm
     screen = show_processing(app, monkeypatch, FakeReconstruct(make_sections(app, tmp_path)))
     app.tasks.pump()
     assert app.state.sections and any("Aviso: No se pudo escribir X" in line for line in screen.log_lines)
+
+
+# --- InspectionId: actualización en sitio ---
+
+def _cells(path):
+    return [list(r) for r in openpyxl.load_workbook(path).active.iter_rows(values_only=True)]
+
+
+def test_update_in_place_only_changes_inspection_id_and_keeps_random_values(tmp_path):
+    wtg = make_full_wtg(tmp_path, per=2)
+    bad = wtg.blades["A"]["LE"][0].name
+    xl.generate(wtg, Path("x"), "WTG1", "", reader=fake_reader(overrides={bad: {"LRFTargetDistance": 0}}))
+    path = tmp_path / "WTG1_inspection_data.xlsx"
+    before = _cells(path)
+    assert all(r[0] in (None, "") for r in before[1:])
+    count = xl.update_workbook(path, inspection_id=5467)
+    after = _cells(path)
+    assert count == 24 and after[0] == before[0]
+    assert all(r[0] == "5467" and isinstance(r[0], str) for r in after[1:])
+    assert [r[1:] for r in after] == [r[1:] for r in before]  # resto idéntico, aleatorios incluidos
+    assert not list(tmp_path.glob(".xlsx_*.tmp"))
+
+
+def test_changing_inspection_id_updates_column_again_without_new_randoms(tmp_path):
+    wtg = make_full_wtg(tmp_path, per=1)
+    bad = wtg.blades["B"]["TE"][0].name
+    xl.generate(wtg, Path("x"), "WTG1", "", reader=fake_reader(overrides={bad: {"LRFTargetDistance": None}}))
+    seqs1, _, notes1 = pl.build_sequences_with_excel(wtg, Path("x"), "WTG1", 111, reader=fake_reader())
+    seqs2, _, notes2 = pl.build_sequences_with_excel(wtg, Path("x"), "WTG1", 222, reader=fake_reader())
+    rows = xl.read_rows(tmp_path / "WTG1_inspection_data.xlsx")
+    assert {r[0] for r in rows} == {"222"}
+    assert [s.telemetry.distance_raw for s in seqs1] == [s.telemetry.distance_raw for s in seqs2]
+    assert any("Excel actualizado con InspectionId 111 (12 filas)" in t for _, t in notes1)
+    assert any("Excel actualizado con InspectionId 222 (12 filas)" in t for _, t in notes2)
+
+
+def test_missing_excel_is_generated_with_the_id(tmp_path):
+    wtg = make_full_wtg(tmp_path, per=1)
+    seqs, _, notes = pl.build_sequences_with_excel(wtg, Path("x"), "WTG1", 77, reader=fake_reader())
+    assert {r[0] for r in xl.read_rows(tmp_path / "WTG1_inspection_data.xlsx")} == {"77"} and len(seqs) == 12
+    assert any("Excel generado con InspectionId 77" in t for _, t in notes)
+
+
+def test_locked_excel_raises_clear_error_and_keeps_file(tmp_path, monkeypatch):
+    wtg = make_full_wtg(tmp_path, per=1)
+    xl.generate(wtg, Path("x"), "WTG1", "", reader=fake_reader())
+    path = tmp_path / "WTG1_inspection_data.xlsx"
+    before = path.read_bytes()
+    monkeypatch.setattr(os, "replace", lambda a, b: (_ for _ in ()).throw(PermissionError(13, "abierto")))
+    with pytest.raises(xl.ExcelWriteError) as err:
+        pl.build_sequences_with_excel(wtg, Path("x"), "WTG1", 5, reader=fake_reader())
+    assert "ciérralo" in str(err.value) and path.read_bytes() == before
+    assert not list(tmp_path.glob(".xlsx_*.tmp"))
+
+
+def test_api_payload_matches_excel_values_exactly(tmp_path):
+    from nexus_desktop.hermes.uploader import HermesUploader
+    from tests.test_hermes_client import FakeHttp, Resp, token_resp
+    from nexus_desktop.hermes.client import HermesClient
+
+    wtg = make_full_wtg(tmp_path, per=2)
+    names = [wtg.blades["A"]["LE"][0].name, wtg.blades["C"]["SS"][0].name]
+    xl.generate(wtg, Path("x"), "WTG1", "", reader=fake_reader(
+        overrides={names[0]: {"LRFTargetDistance": 0}, names[1]: {"LRFTargetDistance": 12}}))
+    seqs, omitted, _ = pl.build_sequences_with_excel(wtg, Path("x"), "WTG1", 9, reader=fake_reader())
+    plan = pl.UploadPlan(9, "WTG1", seqs, omitted)
+    http = FakeHttp({"connect/token": [token_resp()], "/sequences$": [Resp(200)], "/images/": [Resp(200)],
+                     "/complete": [Resp(200)]})
+    c = HermesClient(http=http, sleep=lambda s: None)
+    c.login("u@h.test", "pw-hermes-1")
+    HermesUploader(c, plan).run()
+    sent = [k["json"]["droneStandardModel"]["measuredDistanceToBlade"] for m, u, k in http.calls if u.endswith("/sequences")]
+    rows = xl.read_rows(tmp_path / "WTG1_inspection_data.xlsx")
+    first = {}
+    for r in rows:
+        first.setdefault((r[2], r[3]), r[12])
+    expected = [first[(s.blade, s.side)] for s in seqs]
+    assert sent == expected and 4.0 <= expected[0] <= 5.0  # la sustituida es la del Excel, sin volver a sortear

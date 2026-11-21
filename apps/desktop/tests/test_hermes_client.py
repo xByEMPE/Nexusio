@@ -182,7 +182,7 @@ def make_plan(tmp_path, n=3, bad_second=False):
             p = tmp_path / f"{face}{j}.jpg"
             p.write_bytes(b"jpg")
             imgs.append(p)
-        meta = good_meta(LRFTargetDistance=9) if (bad_second and i == 1) else good_meta()
+        meta = good_meta(LRFTargetDistance=12) if (bad_second and i == 1) else good_meta()
         seqs.append(SequencePlan("A", face, imgs, tel.from_exif(meta)))
     return UploadPlan(496, "A14", seqs)
 
@@ -266,7 +266,7 @@ def test_distance_substitution_is_logged_with_original(tmp_path):
     up = HermesUploader(c, plan, log=lambda lv, tx, exc=None: logs.append(tx))
     rep = up.run()
     assert rep.completed
-    assert any("distancia original 9.0" in t and "sustituida por 4.5" in t for t in logs)
+    assert any("distancia original 12.0" in t and "sustituida por 4.5" in t for t in logs)
     payloads = [k["json"] for m, u, k in http.calls if u.endswith("/sequences")]
     assert payloads[1]["droneStandardModel"]["measuredDistanceToBlade"] == 4.5
 

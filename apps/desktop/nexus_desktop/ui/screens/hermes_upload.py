@@ -3,7 +3,7 @@ previa de telemetría, subida con progreso, cancelación, reintento de lo fallid
 
 Decisiones:
 - El ID de inspección no tiene valor por defecto (obligatorio, entero positivo).
-- La distancia al aguijón fuera de [3, 6] m bloquea la secuencia en la vista previa; se puede
+- La distancia al aguijón no válida (ausente, 0 o mayor a 7 m; un valor real > 0 y <= 7 se respeta) bloquea la secuencia en la vista previa; se puede
   corregir a mano o, de forma explícita (casilla desmarcada por defecto), sustituir por 4.5 m, y
   la sustitución queda en el registro con el valor original.
 - La turbina solo se marca «complete» si TODO subió bien (ver hermes/uploader.py).
@@ -17,6 +17,7 @@ from tkinter import filedialog, messagebox, ttk
 from nexus_desktop.config import resolve_exiftool
 from nexus_desktop.domain.wtg_folder import scan_wtg
 from nexus_desktop.hermes import plan as planmod
+from nexus_desktop.hermes.excel import ExcelWriteError, excel_name, update_workbook
 from nexus_desktop.hermes import prefs
 from nexus_desktop.hermes.client import HermesApiError
 from nexus_desktop.hermes.telemetry import DEFAULT_DISTANCE_M
@@ -276,6 +277,13 @@ class HermesUploadScreen(Screen):
             self._set_enabled()
 
         def failed(exc: Exception) -> None:
+            if isinstance(exc, ExcelWriteError):  # p. ej. el Excel está abierto en Excel
+                self.app.hermes_log().add("error", str(exc))
+                self._status(str(exc), error=True)
+                self._set_enabled()
+                if messagebox.askretrycancel("Excel no actualizado", str(exc) + "\n\n¿Reintentar?", parent=self):
+                    self.preview()
+                return
             self.app.hermes_log().add("error", "No se pudo leer el EXIF para la vista previa.", exc)
             self._status(f"No se pudo leer la telemetría: {exc}", error=True)
             self._set_enabled()
@@ -435,7 +443,26 @@ class HermesUploadScreen(Screen):
         self._uploader = up
         self._set_enabled()
         self._poll()
-        self.run_async(lambda: up.run(restart=restart, complete_when_ok=auto), self._finished, self._crashed)
+        plan, folder = self.plan, self.wtg.path
+
+        def work():
+            self._sync_excel(plan, folder)
+            return up.run(restart=restart, complete_when_ok=auto)
+
+        self.run_async(work, self._finished, self._crashed)
+
+    def _sync_excel(self, plan, folder) -> None:
+        """Antes de subir: las distancias corregidas a mano (o sustituidas por 4.5 m) también quedan en el
+        Excel, para que coincida con lo que se envía. Hilo de trabajo."""
+        fixes = {s.key: d for s in plan.sequences for d, src in [s.effective_distance()]
+                 if src in ("manual", "sustituida") and d is not None}
+        target = folder / excel_name(plan.turbine)
+        if fixes and not target.is_file():
+            self.app.hermes_log().add("warning", "No hay Excel en la carpeta: las distancias corregidas se envían "
+                                                 "a Hermes pero no quedan registradas en un Excel.")
+        elif fixes:
+            update_workbook(target, distance_fixes=fixes)
+            self.app.hermes_log().add("info", f"Excel actualizado con las distancias corregidas de {len(fixes)} secuencia(s).")
 
     def _poll(self) -> None:
         d, t, text = self._progress
@@ -471,6 +498,11 @@ class HermesUploadScreen(Screen):
     def _crashed(self, exc: Exception) -> None:
         self.running = False
         self.cancel_button.configure(text="Cancelar")
+        if isinstance(exc, ExcelWriteError):
+            self.app.hermes_log().add("error", str(exc))
+            self._set_summary(str(exc) + " Pulsa «Subir a Hermes» para reintentar.", TOKENS["critical"])
+            self._set_enabled()
+            return
         self.app.hermes_log().add("error", "Error inesperado durante la subida a Hermes.", exc)
         self._set_summary("Error inesperado durante la subida; revisa el registro.", TOKENS["critical"])
         self._set_enabled()

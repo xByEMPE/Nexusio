@@ -97,11 +97,17 @@ def test_telemetry_gps_zero_or_missing_is_error_and_empty_meta():
     assert tel.from_exif(None).errors
 
 
-@pytest.mark.parametrize("dist", [0, 2.99, 6.01, None])
-def test_distance_out_of_range_is_not_invented(dist):
+@pytest.mark.parametrize("dist", [0, None, 7.01, 12])
+def test_distance_invalid_is_not_invented(dist):
     t = tel.from_exif(good_meta(LRFTargetDistance=dist))
     assert not t.distance_ok and t.distance_raw == dist
-    assert any("fuera del rango" in w for w in t.warnings)
+    assert any("no válida" in w for w in t.warnings)
+
+
+@pytest.mark.parametrize("dist", [0.5, 3.1, 3.9, 4, 6.9, 7])
+def test_real_distance_up_to_7m_is_kept(dist):
+    t = tel.from_exif(good_meta(LRFTargetDistance=dist))
+    assert t.distance_ok and t.distance_raw == dist and not t.warnings
 
 
 def test_missing_hermes_exif_fields_warn():
@@ -133,8 +139,8 @@ def test_turbine_validation_and_suggestion():
 
 
 def test_parse_distance():
-    assert pl.parse_distance("4,5") == 4.5
-    for bad in ("x", "2", "7"):
+    assert pl.parse_distance("4,5") == 4.5 and pl.parse_distance("3.1") == 3.1 and pl.parse_distance("7") == 7.0
+    for bad in ("x", "0", "-1", "7.01"):
         with pytest.raises(ValueError):
             pl.parse_distance(bad)
 
@@ -158,7 +164,7 @@ def test_build_plan_reads_first_image_only_and_blocks_bad_distance(tmp_path):
 
     def reader(paths, exiftool):
         calls.append(list(paths))
-        return {paths[0]: good_meta(), paths[1]: good_meta(LRFTargetDistance=9)}
+        return {paths[0]: good_meta(), paths[1]: good_meta(LRFTargetDistance=12)}
 
     seqs, omitted = pl.build_sequences(wtg, Path("exiftool"), reader)
     assert len(calls) == 1 and [p.name for p in calls[0]] == ["ALE0.jpg", "ATE0.jpg"]
