@@ -194,6 +194,75 @@ apps/desktop/
   models/              blade_unet_512.onnx (no versionado)
 ```
 
+## Ajustes avanzados: Hermes
+
+Módulo opcional para subir las secuencias de una turbina a Hermes (SGRE, API Data Import v2).
+Está oculto: en el Inicio, el enlace discreto «Ajustes avanzados» (abajo a la derecha) pide una
+verificación de acceso.
+
+**Flujo**
+1. *Verificación de acceso* (usuario y contraseña de acceso avanzado). Mensaje genérico
+   «Credenciales no válidas»; 3 fallos seguidos bloquean 30 s, luego 60 s, 120 s… (en memoria).
+   Nada de lo tecleado se registra ni se guarda. El acceso se cierra al volver al Inicio o cerrar la app.
+2. *Iniciar sesión en Hermes* con el correo y la contraseña que asigna Hermes. El token vive solo
+   en memoria y se renueva si vence. «Recordar correo» guarda únicamente el correo
+   (`%APPDATA%\NEXUS\hermes.json`); nunca la contraseña ni el token.
+3. *Subir a Hermes*: carpeta del WTG (palas A/B/C × LE/TE/PS/SS), «ID de inspección (SGRE)»
+   (obligatorio, entero positivo, sin valor por defecto) y nombre de turbina (propuesto desde la
+   carpeta; solo letras, dígitos, guion y guion bajo). La vista previa muestra por secuencia el
+   número de imágenes y la telemetría que se enviará (lat, lon, alt, pitch, roll, yaw, distancia),
+   leída del EXIF de la primera imagen.
+
+**Reglas importantes**
+- Distancia al aguijón: Hermes exige [3, 6] m. Si la telemetría llega sin blindar y falta o está fuera de rango, la secuencia queda
+  BLOQUEADA (se muestra el valor original); se corrige a mano o, con la casilla explícita
+  «Sustituir por 4.5 m» (desmarcada por defecto), se sustituye y queda en el registro con el valor
+  original. Nunca se inventa en silencio. GPS 0,0 o fuera de rango también bloquea.
+- La turbina solo se marca «completa» si TODAS las secuencias y todas sus imágenes subieron bien
+  (sin bloqueadas, omitidas ni canceladas). Si no, se avisa y se ofrece «Completar turbina…» a mano.
+- Hermes sobrescribe una secuencia ya existente (borra sus imágenes): «Reintentar lo fallido» solo
+  reenvía lo pendiente y «Volver a subir todo…» pide confirmación.
+- El primer envío de metadatos sirve de sonda: si la turbina o la inspección están mal, falla ahí
+  con «La turbina "X" no existe en la inspección N según Hermes (HTTP …)», antes de subir imágenes.
+- Reintentos con retroceso (2 s, 4 s) solo para 5xx, 408, 429, timeout y red; nunca para 4xx.
+
+**Excel de datos de inspección (`{WTG}_inspection_data.xlsx`)**
+- Antes el Importador NO lo generaba. Ahora se crea automáticamente al terminar el procesamiento de
+  cada WTG, en la carpeta de esa turbina (p. ej. `WTG79_inspection_data.xlsx`), y se regenera al
+  reprocesar (temporal + renombrar: nunca queda un archivo parcial). Si no se puede escribir (por
+  ejemplo, está abierto en Excel) el procesamiento sigue y el registro avisa el motivo y qué hacer.
+- Formato (`nexus_desktop/hermes/excel.py`): hoja «Drone Inspection Data - GPS», una fila por imagen,
+  columnas InspectionId, TurbineName, BladePosition, BladeSide, ImageFilePath, GpsLatitude,
+  GpsLongitude, GpsAltitude, Pitch, Roll, Yaw, SequenceDirection, MeasuredDistanceToBlade. Lados con
+  nombre largo, rutas con «/», RootToTip para LE/TE y TipToRoot para PS/SS.
+- MeasuredDistanceToBlade está «blindada», como en el importador legado: Hermes falla con valores
+  vacíos o fuera de rango y el Mavic 3E no tiene láser (reporta LRFStatus Normal con distancia 0). Si
+  LRFTargetDistance falta, es 0 o queda fuera de [4.0, 6.0] m, se escribe un valor aleatorio uniforme en
+  [4.0, 5.0] m con 3 decimales. **Esos valores NO son mediciones reales.** Cada sustitución queda en el
+  registro (foto, valor original y valor usado) con un resumen «N de M distancias sustituidas»; en la
+  vista previa del launcher las secuencias que dependen de valores sustituidos muestran una
+  advertencia con el conteo. El blindado está activado por defecto (`shield=False` en
+  `hermes/excel.py` lo desactiva: entonces se conserva el valor real y la celda queda vacía si falta).
+  La regla [3, 6] m y la corrección manual del launcher siguen vigentes (aplican, p. ej., a un Excel
+  existente sin blindar).
+- InspectionId queda vacío mientras no se conozca. Al hacer «Vista previa» en el launcher se guarda el
+  ID ingresado para esa carpeta (`hermes.json`) y el Excel se regenera con él; el launcher toma la
+  telemetría de cada secuencia de ese Excel (primera imagen) y, si no se puede escribir, usa el Excel
+  existente (con aviso) o el EXIF. Cambiar el ID o la turbina exige repetir la vista previa.
+
+**Registros**: el panel muestra niveles (info, éxito, aviso, error) con marca de hora, filtro,
+«Copiar log» y «Guardar log…». Cada sesión escribe `%APPDATA%\NEXUS\logs\hermes-AAAAMMDD-HHMMSS.log`
+con método, URL, código, cabeceras relevantes, cuerpo completo de la respuesta (hasta 64 KB) y el
+JSON de metadatos enviado. Authorization, contraseñas y tokens se ocultan (por patrón y por valor).
+La clasificación de errores (tabla de casos) está en `nexus_desktop/hermes/errors.py`.
+
+**Límites de la compuerta (honestidad)**: es una compuerta DISUASORIA, no seguridad fuerte. La app
+es distribuible: quien extraiga el ejecutable puede leer el código y saltarse la verificación. Solo
+evita que el correo y la contraseña estén en claro en el código o el repositorio (se guarda un
+PBKDF2-HMAC-SHA256 con 600 000 iteraciones). Los códigos de error reales de Hermes no están
+documentados: la clasificación usa código HTTP y palabras clave del cuerpo, y el registro conserva
+la respuesta íntegra para afinarla. No se ha probado contra Hermes real.
+
 ## Contrato con la plataforma
 
 - **Sesión**: Supabase Auth con correo y contraseña del técnico, solo al subir (la app abre en

@@ -81,6 +81,10 @@ class StartScreen(Screen):
         self.cancel_button = ttk.Button(self.confirm_row, text="Cancelar", command=self._cancel_discard)
         self.cancel_button.pack(side="left", padx=(8, 0))
         self._fill_pending()
+        # Acceso discreto al módulo Hermes (tras una verificación de acceso).
+        self.advanced_button = ttk.Button(self, text="⚙ Ajustes avanzados", style="Link.TButton",
+                                          command=self.app.show_advanced_gate)
+        self.advanced_button.pack(side="bottom", anchor="e", pady=(8, 0))
 
     # --- inspección procesada en memoria ---
 

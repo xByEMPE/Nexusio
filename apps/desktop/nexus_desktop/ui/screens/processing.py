@@ -17,6 +17,8 @@ from tkinter import ttk
 
 from nexus_desktop import config
 from nexus_desktop.config import resolve_exiftool
+from nexus_desktop.hermes import excel as hermes_excel
+from nexus_desktop.hermes import prefs as hermes_prefs
 from nexus_desktop.domain.exif import ExifTimeout
 from nexus_desktop.domain.reconstruction import reconstruct
 from nexus_desktop.ui.screens.base import Screen
@@ -121,6 +123,7 @@ class ProcessingScreen(Screen):
             return
         self._cancel = threading.Event()
         cancel, wtg, marks, length = self._cancel, state.wtg, state.marks, state.blade_length_m
+        turbine = state.turbine_name or wtg.path.name
         self.running = True
         self.results = []
         self.progress_bar.configure(value=0)
@@ -133,10 +136,22 @@ class ProcessingScreen(Screen):
             segmenter, warning = load_segmenter()
             if warning:
                 self._report(warning, 0.0)
-            return reconstruct(wtg, marks, length, segmenter, exiftool, wtg.path, self._report, cancel)
+            results = reconstruct(wtg, marks, length, segmenter, exiftool, wtg.path, self._report, cancel)
+            if not cancel.is_set():
+                self._write_hermes_excel(wtg, exiftool, turbine)
+            return results
 
         self.run_async(work, self._done, self._failed)
         self._schedule_poll()
+
+    def _write_hermes_excel(self, wtg, exiftool, turbine: str) -> None:
+        """Genera `{turbina}_inspection_data.xlsx` en la carpeta de la turbina (se regenera al
+        reprocesar). Nunca hace fallar el procesamiento: un problema solo se avisa en el registro."""
+        self._report("Generando el Excel de datos de inspección…", 0.98)
+        inspection_id = hermes_prefs.load_inspection_id(wtg.path)  # vacío si no se conoce
+        _result, notes = hermes_excel.generate_safe(wtg, exiftool, turbine, inspection_id)
+        for level, text in notes:
+            self._report(("Aviso: " if level == "warning" else "") + text, 1.0)
 
     def _report(self, message: str, fraction: float) -> None:
         """Lo llama `reconstruct` desde el hilo de trabajo: solo encola."""

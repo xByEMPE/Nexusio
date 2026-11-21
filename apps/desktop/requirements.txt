@@ -4,6 +4,8 @@
 #   apps/desktop/.venv/Scripts/python -m pip install -r apps/desktop/requirements.txt
 pillow==13.0.0
 tuspy==1.1.0
+requests==2.34.2
+openpyxl==3.1.5
 supabase==2.34.1
 jsonschema==4.26.0
 numpy==2.5.5

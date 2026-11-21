@@ -1,0 +1,254 @@
+"""Excel `{WTG}_inspection_data.xlsx` con el formato de datos de inspección de Hermes (módulo sin Tk).
+
+Formato (confirmado contra un ejemplo real): una hoja «Drone Inspection Data - GPS»; una fila por
+imagen; columnas, en este orden exacto: InspectionId, TurbineName, BladePosition, BladeSide,
+ImageFilePath, GpsLatitude, GpsLongitude, GpsAltitude, Pitch, Roll, Yaw, SequenceDirection,
+MeasuredDistanceToBlade. InspectionId y TurbineName van como texto; BladePosition A/B/C; BladeSide
+con nombre largo (LeadingEdge…); ImageFilePath relativo con barras («A/LeadingEdge/DJI_….JPG»);
+GPS, ángulos y distancia numéricos; SequenceDirection RootToTip para LE/TE y TipToRoot para PS/SS.
+Sin estilos ni formatos especiales. Orden: pala A/B/C, lado LE/TE/PS/SS y orden de captura (nombre).
+
+Criterios de los valores (los mismos que `hermes/telemetry.py`): GPS válido, yaw normalizado a
+[0, 360), pitch/roll limitados a ±180 (con aviso). Distancia (MeasuredDistanceToBlade) «blindada», como en el importador
+legado: Hermes falla con valores vacíos o fuera de rango y el Mavic 3E no tiene láser (reporta
+LRFStatus Normal con distancia 0). Si LRFTargetDistance falta, es 0 o queda fuera de [4.0, 6.0] m, se
+sustituye por un valor aleatorio uniforme en [4.0, 5.0] redondeado a 3 decimales. Esos valores NO son
+mediciones reales. Activado por defecto (`shield=False` lo desactiva: entonces se conserva el valor
+real y la celda vacía si falta); `rng` es inyectable para pruebas. Cada sustitución se avisa con la
+foto, el valor original y el usado, más un resumen por turbina.
+InspectionId queda vacío mientras no se conozca el ID de inspección SGRE.
+
+Escritura atómica: se escribe a un temporal en la misma carpeta y se renombra; nunca queda un
+archivo parcial. Un fallo de escritura (p. ej. archivo abierto en Excel) no debe tumbar nada:
+`generate_safe` lo devuelve como mensaje.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import random
+import re
+import tempfile
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+from openpyxl import Workbook, load_workbook
+
+from nexus_desktop.domain.exif import read_exif_batch
+from nexus_desktop.domain.wtg_folder import BLADES, FACES, WtgFolder
+from nexus_desktop.hermes import telemetry as tel
+from nexus_desktop.hermes.telemetry import Telemetry
+
+log = logging.getLogger(__name__)
+
+SHEET = "Drone Inspection Data - GPS"
+HEADERS = ("InspectionId", "TurbineName", "BladePosition", "BladeSide", "ImageFilePath", "GpsLatitude",
+           "GpsLongitude", "GpsAltitude", "Pitch", "Roll", "Yaw", "SequenceDirection", "MeasuredDistanceToBlade")
+SIDE_NAMES = {"LE": "LeadingEdge", "TE": "TrailingEdge", "PS": "PressureSide", "SS": "SuctionSide"}
+SIDE_CODES = {v: k for k, v in SIDE_NAMES.items()}
+SIDE_DIRECTION = {"LE": "RootToTip", "TE": "RootToTip", "PS": "TipToRoot", "SS": "TipToRoot"}
+SUFFIX = "_inspection_data.xlsx"
+SHIELD_MIN_M, SHIELD_MAX_M = 4.0, 6.0   # fuera de este rango (o 0/vacío) se sustituye
+SHIELD_LOW_M, SHIELD_HIGH_M = 4.0, 5.0  # rango del valor aleatorio
+_UNSAFE_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+Row = tuple
+
+
+class ExcelWriteError(Exception):
+    """No se pudo escribir el Excel; el mensaje (español) dice el motivo y cómo resolverlo."""
+
+
+@dataclass
+class ExcelResult:
+    path: Path
+    rows: list[Row]
+    warnings: list[str] = field(default_factory=list)
+    substitutions: list[tuple[str, float | None, float]] = field(default_factory=list)  # (ruta, original, usado)
+    total_distances: int = 0
+
+    def substituted_by_sequence(self) -> dict[tuple[str, str], int]:
+        counts: dict[tuple[str, str], int] = {}
+        for rel, _orig, _used in self.substitutions:
+            blade, side = rel.split("/")[:2]
+            key = (blade, SIDE_CODES[side])
+            counts[key] = counts.get(key, 0) + 1
+        return counts
+
+
+def excel_name(turbine: str) -> str:
+    """`WTG79_inspection_data.xlsx` (el nombre de la turbina sin caracteres no válidos en archivos)."""
+    safe = _UNSAFE_NAME.sub("_", turbine.strip()).strip(" .") or "WTG"
+    return safe + SUFFIX
+
+
+def _num(value):
+    return None if value is None else float(value)
+
+
+def _summarize(label: str, names: list[str]) -> str:
+    sample = ", ".join(names[:3]) + ("…" if len(names) > 3 else "")
+    return f"{label}: {len(names)} imagen(es) (p. ej. {sample})."
+
+
+def shield_distance(value: float | None, rng) -> tuple[float, bool]:
+    """(distancia a escribir, ¿fue sustituida?). Falta, 0 o fuera de [4, 6] => aleatorio en [4, 5]."""
+    if value is not None and SHIELD_MIN_M <= value <= SHIELD_MAX_M:
+        return value, False
+    return round(rng.uniform(SHIELD_LOW_M, SHIELD_HIGH_M), 3), True
+
+
+def build_rows(wtg: WtgFolder, exif: dict, turbine: str, inspection_id: str | int = "", *, shield: bool = True,
+               rng=None):
+    """(filas, avisos agregados, sustituciones). `exif`: {ruta: metadatos|None} (como `read_exif_batch`).
+    Con `shield` las distancias se blindan (ver el docstring del módulo)."""
+    rng = rng or random.Random()
+    subs: list[tuple[str, float | None, float]] = []
+    rows: list[Row] = []
+    no_exif, no_gps, no_alt, no_dist, clipped = [], [], [], [], []
+    ident = "" if inspection_id in (None, "") else str(inspection_id)
+    for blade in BLADES:
+        for face in FACES:
+            for path in wtg.blades.get(blade, {}).get(face, []):
+                meta = exif.get(path)
+                t = tel.from_exif(meta, check_hermes_exif=False)
+                if not meta:
+                    no_exif.append(path.name)
+                elif t.lat is None:
+                    no_gps.append(path.name)
+                if meta and t.alt is None:
+                    no_alt.append(path.name)
+                if meta and t.distance_raw is None and not shield:
+                    no_dist.append(path.name)
+                if any("recortad" in w for w in t.warnings):
+                    clipped.append(path.name)
+                rel = f"{blade}/{SIDE_NAMES[face]}/{path.name}"
+                dist = t.distance_raw
+                if shield:
+                    dist, replaced = shield_distance(dist, rng)
+                    if replaced:
+                        subs.append((rel, t.distance_raw, dist))
+                rows.append((ident, turbine, blade, SIDE_NAMES[face], rel,
+                             t.lat, t.lon, t.alt, t.pitch if meta else None, t.roll if meta else None,
+                             t.yaw if meta else None, SIDE_DIRECTION[face], dist))
+    warnings = []
+    for label, names in (("Sin EXIF legible", no_exif), ("GPS no válido (celdas vacías)", no_gps),
+                         ("Sin altitud (celda vacía)", no_alt),
+                         ("Sin distancia al aguijón del láser (celda vacía; blindado desactivado)", no_dist),
+                         ("Pitch/roll fuera de ±180 recortados", clipped)):
+        if names:
+            warnings.append(_summarize(label, names))
+    return rows, warnings, subs
+
+
+def write_workbook(path: Path, rows: list[Row]) -> None:
+    """Escribe el libro de forma atómica (temporal + renombrar). Lanza OSError si no se puede."""
+    path = Path(path)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = SHEET
+    ws.append(list(HEADERS))
+    for row in rows:
+        ws.append(list(row))
+    fd, tmp = tempfile.mkstemp(prefix=".xlsx_", suffix=".tmp", dir=path.parent)
+    os.close(fd)
+    try:
+        wb.save(tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def _write_error(path: Path, exc: OSError) -> ExcelWriteError:
+    reason = exc.strerror or str(exc)
+    hint = ("Si el archivo está abierto en Excel, ciérralo" if isinstance(exc, PermissionError) else
+            "Revisa que la carpeta exista, tenga espacio y permiso de escritura")
+    return ExcelWriteError(f"No se pudo escribir {path.name} en {path.parent} ({reason}). {hint} y vuelve a "
+                           "procesar la turbina (o genera el Excel de nuevo desde Ajustes avanzados).")
+
+
+def generate(wtg: WtgFolder, exiftool: Path, turbine: str, inspection_id: str | int = "", *,
+             reader: Callable[..., dict] = read_exif_batch, cancel: threading.Event | None = None,
+             out_dir: Path | None = None, shield: bool = True, rng=None) -> ExcelResult:
+    """Lee el EXIF de todas las imágenes y escribe `{turbine}_inspection_data.xlsx` en la carpeta de la
+    turbina (reemplazándolo). Lanza ExcelWriteError si no se puede escribir; las excepciones del
+    lector de EXIF se propagan."""
+    paths = [p for b in BLADES for f in FACES for p in wtg.blades.get(b, {}).get(f, [])]
+    exif = reader(paths, exiftool, cancel=cancel) if paths else {}
+    rows, warnings, subs = build_rows(wtg, exif, turbine, inspection_id, shield=shield, rng=rng)
+    target = Path(out_dir if out_dir is not None else wtg.path) / excel_name(turbine)
+    try:
+        write_workbook(target, rows)
+    except OSError as exc:
+        raise _write_error(target, exc) from exc
+    return ExcelResult(target, rows, warnings, subs, len(rows))
+
+
+def generate_safe(wtg: WtgFolder, exiftool: Path, turbine: str, inspection_id: str | int = "",
+                  **kw) -> tuple[ExcelResult | None, list[tuple[str, str]]]:
+    """Como `generate` pero nunca falla: devuelve (resultado|None, [(nivel, mensaje)]) para el log."""
+    try:
+        result = generate(wtg, exiftool, turbine, inspection_id, **kw)
+    except ExcelWriteError as exc:
+        log.warning("No se pudo escribir el Excel de Hermes: %s", exc)
+        return None, [("warning", str(exc))]
+    except Exception as exc:  # EXIF ilegible, exiftool ausente…: el procesamiento no se toca
+        log.warning("No se pudo generar el Excel de Hermes", exc_info=True)
+        return None, [("warning", f"No se pudo generar {excel_name(turbine)}: {type(exc).__name__}: {exc}. "
+                                  "El procesamiento no se ve afectado; vuelve a procesar o genéralo desde "
+                                  "Ajustes avanzados.")]
+    notes = [("info", f"Excel de Hermes guardado: {result.path} ({len(result.rows)} filas).")]
+    notes += [("warning", f"Excel de Hermes · {w}") for w in result.warnings]
+    for rel, orig, used in result.substitutions:
+        before = "vacía" if orig is None else f"{orig:g} m"
+        notes.append(("warning", f"Distancia sustituida en {rel}: original {before} -> {used:g} m "
+                                 "(aleatorio; no es medición)."))
+    if result.substitutions:
+        notes.append(("warning", f"{len(result.substitutions)} de {result.total_distances} distancias sustituidas "
+                                 f"en {result.path.name}: NO son mediciones reales (blindado para Hermes)."))
+    return result, notes
+
+
+def read_rows(path: Path) -> list[Row]:
+    """Filas de datos de un Excel con este formato (valida hoja y cabeceras)."""
+    wb = load_workbook(path, read_only=True, data_only=True)
+    try:
+        ws = wb[SHEET] if SHEET in wb.sheetnames else wb.active
+        it = ws.iter_rows(values_only=True)
+        header = next(it, None)
+        if header is None or tuple(header[:len(HEADERS)]) != HEADERS:
+            raise ValueError("El Excel no tiene las cabeceras de Hermes esperadas.")
+        return [tuple(r[:len(HEADERS)]) for r in it if r and any(c is not None for c in r)]
+    finally:
+        wb.close()
+
+
+def sequence_telemetry(rows: list[Row], wtg: WtgFolder) -> dict[tuple[str, str], Telemetry]:
+    """Telemetría por secuencia desde las filas del Excel: la fila de la primera imagen de la
+    secuencia (como el legado; si no está, la primera fila del lado). Mismos criterios de validación."""
+    first_row: dict[tuple[str, str], Row] = {}
+    by_name: dict[tuple[str, str, str], Row] = {}
+    for r in rows:
+        face = SIDE_CODES.get(r[3])
+        if face is None:
+            continue
+        first_row.setdefault((r[2], face), r)
+        by_name[(r[2], face, Path(str(r[4])).name)] = r
+    out = {}
+    for blade in BLADES:
+        for face in FACES:
+            imgs = wtg.blades.get(blade, {}).get(face)
+            if not imgs:
+                continue
+            r = by_name.get((blade, face, imgs[0].name)) or first_row.get((blade, face))
+            if r is None:
+                out[(blade, face)] = Telemetry(errors=["La secuencia no está en el Excel."])
+                continue
+            meta = {"GPSLatitude": r[5], "GPSLongitude": r[6], "GPSAltitude": r[7], "GimbalPitchDegree": r[8],
+                    "GimbalRollDegree": r[9], "GimbalYawDegree": r[10], "LRFTargetDistance": r[12]}
+            out[(blade, face)] = tel.from_exif({k: v for k, v in meta.items() if v is not None} or None,
+                                               check_hermes_exif=False)
+    return out

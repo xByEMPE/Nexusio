@@ -121,6 +121,13 @@ def apply_theme(root: tk.Tk) -> None:
     button("Danger.TButton", t["critical"], t["background"], _shade(t["critical"], 1.12),
            _shade(t["critical"], 0.88), t["raised"])
 
+    s.configure("Link.TButton", background=t["background"], foreground=t["text_subtle"], bordercolor=t["background"],
+                lightcolor=t["background"], darkcolor=t["background"], padding=(8, 4), relief="flat",
+                font=font(9))
+    s.map("Link.TButton", foreground=[("active", t["text"]), ("focus", t["text"])],
+          background=[("active", t["background"])], bordercolor=[("focus", t["accent"])],
+          lightcolor=[("focus", t["accent"])], darkcolor=[("focus", t["accent"])])
+
     for style in ("TEntry", "TCombobox"):
         s.configure(style, fieldbackground=t["raised"], foreground=t["text"],
                     insertcolor=t["text"], bordercolor=t["border_strong"],

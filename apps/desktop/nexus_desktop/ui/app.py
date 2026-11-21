@@ -9,6 +9,9 @@ from tkinter import messagebox, ttk
 from typing import Any, Callable
 
 from nexus_desktop import applog
+from nexus_desktop.advanced.session import AdvancedSession
+from nexus_desktop.hermes.client import HermesClient
+from nexus_desktop.hermes.logsink import UploadLog
 from nexus_desktop.domain.marking import MarkingState
 from nexus_desktop.domain.wtg_folder import WtgFolder
 from nexus_desktop.nexus.projects import Asset, Project
@@ -104,6 +107,9 @@ class App(tk.Tk):
         self.config_error = config_error
         self.state = AppState()
         self.tasks = TaskRunner(self)
+        self.advanced = AdvancedSession()  # acceso a «Ajustes avanzados»: solo en memoria
+        self.hermes = HermesClient()       # sesión de Hermes: token solo en memoria
+        self._hermes_log: UploadLog | None = None
         self.current: Screen | None = None
         self._closing = False
         self.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -136,6 +142,10 @@ class App(tk.Tk):
 
     def show(self, screen_cls: type[Screen], **kwargs: Any) -> Screen:
         """Destruye la pantalla actual y muestra una nueva de `screen_cls`."""
+        from nexus_desktop.ui.screens.start import StartScreen
+
+        if screen_cls is StartScreen:  # volver al Inicio cierra el acceso avanzado y la sesión de Hermes
+            self.close_advanced()
         if self.current is not None:
             old, self.current = self.current, None
             old.on_hide()
@@ -178,6 +188,34 @@ class App(tk.Tk):
         from nexus_desktop.ui.screens.start import StartScreen
 
         self.show(StartScreen)
+
+    # --- Ajustes avanzados / Hermes ---
+
+    def hermes_log(self) -> UploadLog:
+        """Registro de la sesión de Hermes actual (archivo propio en la carpeta de datos)."""
+        if self._hermes_log is None:
+            self._hermes_log = UploadLog(scrubber=self.hermes.scrub)
+        return self._hermes_log
+
+    def close_advanced(self) -> None:
+        self.advanced.lock()
+        self.hermes.logout()
+        self._hermes_log = None
+
+    def show_advanced_gate(self) -> None:
+        from nexus_desktop.ui.screens.advanced_gate import AdvancedGateScreen
+
+        self.show(AdvancedGateScreen)
+
+    def show_hermes_login(self) -> None:
+        from nexus_desktop.ui.screens.hermes_login import HermesLoginScreen
+
+        self.show(HermesLoginScreen)
+
+    def show_hermes_upload(self) -> None:
+        from nexus_desktop.ui.screens.hermes_upload import HermesUploadScreen
+
+        self.show(HermesUploadScreen)
 
     def show_login(self, next_screen=None, message: str | None = None, email: str | None = None) -> None:
         from nexus_desktop.ui.screens.login import LoginScreen
@@ -279,6 +317,7 @@ class App(tk.Tk):
             old, self.current = self.current, None
             old.on_hide()
             old.destroy()
+        self.close_advanced()
         self.session = None
         self.config_error = None
         self.state = AppState()

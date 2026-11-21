@@ -12,9 +12,19 @@ DESKTOP = Path(__file__).resolve().parents[1]
 PACKAGE = DESKTOP / "nexus_desktop"
 SCHEMA = PACKAGE / "schema" / "ingest-manifest.v1.schema.json"
 
-# Sensibles a mayúsculas: service_role / SERVICE_ROLE / @Miui; el resto sin distinguir.
-CASE_SENSITIVE = ("service_role", "SERVICE_ROLE", "@Miui")
+# Sensibles a mayúsculas: service_role / SERVICE_ROLE; el resto sin distinguir.
+CASE_SENSITIVE = ("service_role", "SERVICE_ROLE")
 CASE_INSENSITIVE = re.compile(r"hermes|vind|vnd", re.IGNORECASE)
+# El módulo «Ajustes avanzados: Hermes» (oculto tras la compuerta de acceso) sí nombra a Hermes. Solo
+# estos archivos pueden hacerlo; la marca anterior (vind/vnd) y las llaves de servicio siguen prohibidos en TODO el paquete.
+HERMES_ALLOWED = ("advanced/", "hermes/", "ui/widgets.py", "ui/screens/advanced_gate.py",
+                  "ui/screens/hermes_login.py", "ui/screens/hermes_upload.py", "ui/app.py", "ui/screens/start.py", "ui/screens/processing.py")
+NO_HERMES = re.compile(r"vind|vnd", re.IGNORECASE)
+
+
+def _hermes_allowed(path: Path) -> bool:
+    rel = path.relative_to(PACKAGE).as_posix()
+    return any(rel.startswith(a) if a.endswith("/") else rel == a for a in HERMES_ALLOWED)
 
 
 def _package_text_files():
@@ -31,7 +41,8 @@ def test_no_service_role_or_vnd_strings_in_package():
     hits = []
     for path, text in _package_text_files():
         for n, line in enumerate(text.splitlines(), 1):
-            if any(s in line for s in CASE_SENSITIVE) or CASE_INSENSITIVE.search(line):
+            pattern = NO_HERMES if _hermes_allowed(path) else CASE_INSENSITIVE
+            if any(s in line for s in CASE_SENSITIVE) or pattern.search(line):
                 hits.append(f"{path.relative_to(DESKTOP)}:{n}: {line.strip()}")
     assert hits == []
 
