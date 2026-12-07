@@ -85,7 +85,7 @@ def test_success_url_quotes_turbine_and_sends_bearer():
     c.post_sequence(496, "A 14", "A", {"pitch": 1})
     method, url, kw = http.calls[-1]
     assert url == f"{cl.BASE_URL}/inspections/496/turbines/A%2014/blades/A/sequences"
-    assert kw["headers"]["Authorization"] == f"Bearer {TOKEN}" and kw["json"] == {"droneStandardModel": {"pitch": 1}}
+    assert kw["headers"]["Authorization"] == f"Bearer {TOKEN}" and kw["json"] == {"pitch": 1}
 
 
 def test_401_renews_once_and_retries():
@@ -268,7 +268,10 @@ def test_distance_substitution_is_logged_with_original(tmp_path):
     assert rep.completed
     assert any("distancia original 12.0" in t and "sustituida por 4.5" in t for t in logs)
     payloads = [k["json"] for m, u, k in http.calls if u.endswith("/sequences")]
-    assert payloads[1]["droneStandardModel"]["measuredDistanceToBlade"] == 4.5
+    body = payloads[1]
+    assert body["bladeSide"] == plan.sequences[1].side and body["sequenceDirection"] in ("RootToTip", "TipToRoot")
+    assert [i["order"] for i in body["images"]] == list(range(1, len(plan.sequences[1].images) + 1))
+    assert body["images"][0]["droneStandardModel"]["measuredDistanceToBlade"] == 4.5
 
 
 @pytest.mark.parametrize("bad", [".", "..", "A/14", "A\\14", "A?x", "A\x00", "A\n14", "", "a\x7f"])

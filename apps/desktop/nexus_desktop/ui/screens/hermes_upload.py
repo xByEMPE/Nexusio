@@ -330,12 +330,12 @@ class HermesUploadScreen(Screen):
         if seq.substituted_count:
             lines.append(f"{seq.substituted_count} de {len(seq.images)} distancias de esta secuencia fueron "
                          "sustituidas por valores aleatorios de [4, 5] m (el láser no midió): NO son mediciones reales.")
-        if lines or not t.distance_ok:
+        if lines or seq.needs_distance:
             self.fix_frame.pack(fill="x", pady=(8, 0), before=self.act_frame)
         else:
             self.fix_frame.pack_forget()
         self.detail_label.configure(text=f"{seq.label}: " + (" ".join(lines) if lines else "sin avisos."))
-        needs = not t.distance_ok
+        needs = seq.needs_distance
         self._set_substitute_enabled(needs and not self.running)
         self.distance_entry.delete(0, "end")
         if seq.distance_override is not None:
@@ -454,8 +454,7 @@ class HermesUploadScreen(Screen):
     def _sync_excel(self, plan, folder) -> None:
         """Antes de subir: las distancias corregidas a mano (o sustituidas por 4.5 m) también quedan en el
         Excel, para que coincida con lo que se envía. Hilo de trabajo."""
-        fixes = {s.key: d for s in plan.sequences for d, src in [s.effective_distance()]
-                 if src in ("manual", "sustituida") and d is not None}
+        fixes = {s.key: s.fix_value() for s in plan.sequences if s.needs_distance and s.fix_value() is not None}
         target = folder / excel_name(plan.turbine)
         if fixes and not target.is_file():
             self.app.hermes_log().add("warning", "No hay Excel en la carpeta: las distancias corregidas se envían "

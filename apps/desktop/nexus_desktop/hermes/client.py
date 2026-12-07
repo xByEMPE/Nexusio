@@ -177,13 +177,12 @@ class HermesClient:
 
     # --- operaciones de la API ---
 
-    def post_sequence(self, inspection_id, turbine: str, blade: str, drone_standard_model: dict,
+    def post_sequence(self, inspection_id, turbine: str, blade: str, sequence: dict,
                       side: str | None = None, probe: bool = False) -> None:
         """Metadatos de la secuencia (reemplaza la existente: luego hay que resubir sus imágenes)."""
-        payload = {"droneStandardModel": drone_standard_model}
         ctx = Context(inspection_id, turbine, blade, side)
         self._send("sequence", "POST", self.sequences_url(inspection_id, turbine, blade), ctx,
-                   json_payload=payload, timeout=META_TIMEOUT_S, probe=probe)
+                   json_payload=sequence, timeout=META_TIMEOUT_S, probe=probe)
 
     def upload_image(self, inspection_id, turbine: str, blade: str, side: str, path: Path) -> None:
         ctx = Context(inspection_id, turbine, blade, side, Path(path).name)

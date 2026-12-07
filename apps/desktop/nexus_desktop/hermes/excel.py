@@ -285,6 +285,22 @@ def read_rows(path: Path) -> list[Row]:
         wb.close()
 
 
+def _row_telemetry(r: Row) -> Telemetry:
+    meta = {"GPSLatitude": r[5], "GPSLongitude": r[6], "GPSAltitude": r[7], "GimbalPitchDegree": r[8],
+            "GimbalRollDegree": r[9], "GimbalYawDegree": r[10], "LRFTargetDistance": r[12]}
+    return tel.from_exif({k: v for k, v in meta.items() if v is not None} or None, check_hermes_exif=False)
+
+
+def image_telemetry(rows: list[Row]) -> dict[tuple[str, str], dict[str, Telemetry]]:
+    """{(pala, lado): {nombre de imagen: telemetría}} desde las filas del Excel."""
+    out: dict[tuple[str, str], dict[str, Telemetry]] = {}
+    for r in rows:
+        face = SIDE_CODES.get(r[3])
+        if face is not None:
+            out.setdefault((r[2], face), {})[Path(str(r[4])).name] = _row_telemetry(r)
+    return out
+
+
 def sequence_telemetry(rows: list[Row], wtg: WtgFolder) -> dict[tuple[str, str], Telemetry]:
     """Telemetría por secuencia desde las filas del Excel: la fila de la primera imagen de la
     secuencia (como el legado; si no está, la primera fila del lado). Mismos criterios de validación."""
@@ -306,8 +322,5 @@ def sequence_telemetry(rows: list[Row], wtg: WtgFolder) -> dict[tuple[str, str],
             if r is None:
                 out[(blade, face)] = Telemetry(errors=["La secuencia no está en el Excel."])
                 continue
-            meta = {"GPSLatitude": r[5], "GPSLongitude": r[6], "GPSAltitude": r[7], "GimbalPitchDegree": r[8],
-                    "GimbalRollDegree": r[9], "GimbalYawDegree": r[10], "LRFTargetDistance": r[12]}
-            out[(blade, face)] = tel.from_exif({k: v for k, v in meta.items() if v is not None} or None,
-                                               check_hermes_exif=False)
+            out[(blade, face)] = _row_telemetry(r)
     return out

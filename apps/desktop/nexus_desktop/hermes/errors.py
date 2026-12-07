@@ -35,6 +35,7 @@ Solo `retryable` (5xx, 408, 429, timeouts, red) se reintenta con retroceso; los 
 """
 from __future__ import annotations
 
+import json
 import re
 import socket
 import ssl
@@ -129,6 +130,17 @@ def _turbine_msg(ctx: Context, status: int | None) -> str:
             "guiones) o el ID de inspección.")
 
 
+def _validation_errors(body: str) -> str | None:
+    """Errores de validación de modelo (ProblemDetails con «errors») como «Campo: motivo; …»."""
+    try:
+        errors = json.loads(body).get("errors")
+    except (ValueError, AttributeError):
+        return None
+    if not isinstance(errors, dict) or not errors:
+        return None
+    return "; ".join(f"{k}: {' '.join(map(str, v)) if isinstance(v, list) else v}" for k, v in errors.items())
+
+
 def classify_error(op: str, status: int | None, body: str = "", ctx: Context = Context(),
                    probe: bool = False) -> ErrorInfo:
     """Clasifica una respuesta HTTP de error. `op`: "auth", "sequence", "image" o "complete".
@@ -167,6 +179,13 @@ def classify_error(op: str, status: int | None, body: str = "", ctx: Context = C
         return ErrorInfo(Kind.FORBIDDEN, "Hermes negó el permiso (HTTP 403): tu cuenta no tiene el rol de "
                          "proveedor o no tiene acceso a esta inspección. Si el token venció, vuelve a iniciar "
                          "sesión.", scope="run", refresh_token=True, status=s)
+
+    invalid = _validation_errors(body) if s in (400, 422) else None
+    if invalid and not _has(_norm(invalid), "not found", "no existe", "does not exist", "closed", "supplier", "exif"):
+        # Datos mal formados: no es que falte la turbina o la pala.
+        return ErrorInfo(Kind.REQUEST_REJECTED, f"Hermes rechazó los datos enviados{_where(ctx)} ({_http(s)}): "
+                         f"{invalid}", scope="run" if (probe or op == "complete") else
+                         ("image" if op == "image" else "sequence"), status=s)
 
     if s in (400, 404, 409, 422):
         if op == "image" and _has(b, "exif", "fnumber", "focallength", "f-number", "datetimeoriginal", r"date\b"):

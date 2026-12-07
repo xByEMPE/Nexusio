@@ -158,19 +158,22 @@ def make_wtg(tmp_path, faces=(("A", "LE"), ("A", "TE"))):
                                                if (b, f) not in faces])
 
 
-def test_build_plan_reads_first_image_only_and_blocks_bad_distance(tmp_path):
+def test_build_plan_reads_every_image_and_blocks_bad_distance(tmp_path):
     wtg = make_wtg(tmp_path)
     calls = []
 
     def reader(paths, exiftool):
         calls.append(list(paths))
-        return {paths[0]: good_meta(), paths[1]: good_meta(LRFTargetDistance=12)}
+        return {p: good_meta(LRFTargetDistance=12) if p.name.startswith("ATE") else good_meta() for p in paths}
 
     seqs, omitted = pl.build_sequences(wtg, Path("exiftool"), reader)
-    assert len(calls) == 1 and [p.name for p in calls[0]] == ["ALE0.jpg", "ATE0.jpg"]
+    assert len(calls) == 1 and {"ALE0.jpg", "ATE0.jpg"} <= {p.name for p in calls[0]}
     assert len(omitted) == 10
     ok, bad = seqs
-    assert not ok.blocked and ok.payload()["measuredDistanceToBlade"] == 4.2
+    body = ok.payload()
+    assert not ok.blocked and body["bladeSide"] == "LeadingEdge" and body["sequenceDirection"] == "RootToTip"
+    assert body["images"][0]["imageFileName"] == "ALE0.jpg" and body["images"][0]["order"] == 1
+    assert body["images"][0]["droneStandardModel"]["measuredDistanceToBlade"] == 4.2
     assert bad.blocked and "Corrígela" in bad.block_reason()
     with pytest.raises(ValueError):
         bad.payload()
@@ -179,8 +182,15 @@ def test_build_plan_reads_first_image_only_and_blocks_bad_distance(tmp_path):
     bad.distance_override = None
     bad.substitute_default = True
     assert bad.effective_distance() == (4.5, "sustituida") and not bad.blocked
-    assert set(ok.payload()) == {"measuredDistanceToBlade", "gpsLatitude", "gpsLongitude", "gpsAltitude",
+    assert set(ok.payload()["images"][0]["droneStandardModel"]) == {"measuredDistanceToBlade", "gpsLatitude", "gpsLongitude", "gpsAltitude",
                                  "pitch", "roll", "yaw"}
+
+
+def test_validation_problem_is_reported_as_bad_data_not_missing_blade():
+    body = ('{"title":"One or more validation errors occurred.","status":400,'
+            '"errors":{"Images":["The Images field is required."],"BladeSide":["The field BladeSide is invalid."]}}')
+    info = classify_error("sequence", 400, body, CTX, probe=True)
+    assert "no existe" not in info.message and "Images" in info.message and info.scope == "run"
 
 
 def test_ambiguous_rejection_does_not_claim_turbine_missing_and_probe_aborts():

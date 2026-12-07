@@ -198,7 +198,8 @@ class HermesUploader:
             self._log("warning", f"{seq.label}: {warning}")
         payload = seq.payload()
         self._log("info", f"{seq.label}: enviando metadatos{' (sonda de turbina/inspección)' if first else ''}: "
-                          + json.dumps({"droneStandardModel": payload}, ensure_ascii=False))
+                          + f"{payload['bladeSide']}, {payload['sequenceDirection']}, {len(payload['images'])} imágenes; primera: "
+                          + json.dumps(payload["images"][0], ensure_ascii=False))
         try:
             self.client.post_sequence(self.plan.inspection_id, self.plan.turbine, seq.blade, payload, seq.side,
                                       probe=first)

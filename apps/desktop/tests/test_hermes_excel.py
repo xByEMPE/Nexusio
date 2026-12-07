@@ -263,14 +263,14 @@ def test_launcher_regenerates_unreadable_excel_and_falls_back_to_exif(tmp_path):
     assert any("se genera de nuevo" in t for _, t in notes) and seqs[0].telemetry.distance_raw == 4.0
     assert xl.read_rows(target)[0][0] == "2"
 
-    def boom(paths, exiftool, cancel=None):
-        if len(paths) > 12:
+    def boom(paths, exiftool, cancel="sin excel"):
+        if cancel is None:  # solo la generación del Excel pasa `cancel`
             raise RuntimeError("exiftool")
         return fake_reader(distance=4.0)(paths, exiftool)
 
     target.unlink()
     seqs, _, notes = pl.build_sequences_with_excel(make_full_wtg(tmp_path, per=2), Path("x"), "WTG1", 2, reader=boom)
-    assert any("EXIF de la primera imagen" in t for _, t in notes) and seqs[0].telemetry.distance_raw == 4.0
+    assert any("EXIF de cada imagen" in t for _, t in notes) and seqs[0].telemetry.distance_raw == 4.0
 
 
 def test_inspection_id_prefs_keep_email_and_are_per_folder(tmp_path, monkeypatch):
@@ -381,10 +381,9 @@ def test_api_payload_matches_excel_values_exactly(tmp_path):
     c = HermesClient(http=http, sleep=lambda s: None)
     c.login("u@h.test", "pw-hermes-1")
     HermesUploader(c, plan).run()
-    sent = [k["json"]["droneStandardModel"]["measuredDistanceToBlade"] for m, u, k in http.calls if u.endswith("/sequences")]
+    sent = {(k["json"]["bladeSide"], u.split("/blades/")[1][0], i["imageFileName"]):
+            i["droneStandardModel"]["measuredDistanceToBlade"]
+            for m, u, k in http.calls if u.endswith("/sequences") for i in k["json"]["images"]}
     rows = xl.read_rows(tmp_path / "WTG1_inspection_data.xlsx")
-    first = {}
-    for r in rows:
-        first.setdefault((r[2], r[3]), r[12])
-    expected = [first[(s.blade, s.side)] for s in seqs]
-    assert sent == expected and 4.0 <= expected[0] <= 5.0  # la sustituida es la del Excel, sin volver a sortear
+    expected = {(r[3], r[2], Path(r[4]).name): r[12] for r in rows}
+    assert sent == expected  # cada imagen envía exactamente lo del Excel, sin volver a sortear
