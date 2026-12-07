@@ -229,7 +229,10 @@ class HermesClient:
                     kwargs["json"] = json_payload
                 if file_path is not None:
                     handle = open(file_path, "rb")
-                    kwargs["files"] = {"file": (file_path.name, handle, "image/jpeg")}
+                    # La API v2 lee el cuerpo como los bytes del JPG: un formulario multipart se rechaza
+                    # con «Image data is not valid JPG image file».
+                    kwargs["data"] = handle
+                    kwargs["headers"]["Content-Type"] = "image/jpeg"
                 resp = self.http.request(method, url, **kwargs)
             except requests.RequestException as exc:  # (es subclase de OSError: va primero)
                 info = classify_exception(exc)

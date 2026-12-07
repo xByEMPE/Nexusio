@@ -226,5 +226,5 @@ def build_sequences_with_excel(wtg: WtgFolder, exiftool: Path, turbine: str, ins
         counts = result.substituted_by_sequence()
         for s in seqs:
             s.substituted_count = counts.get(s.key, 0)
-    notes.append(("info", "Telemetría tomada del Excel de Hermes (primera imagen de cada secuencia)."))
+    notes.append(("info", "Telemetría tomada del Excel de Hermes (cada imagen)."))
     return seqs, list(wtg.missing), notes

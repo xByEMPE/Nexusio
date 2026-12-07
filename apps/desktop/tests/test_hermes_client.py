@@ -333,3 +333,22 @@ def test_telemetry_warnings_are_logged_when_sending(tmp_path):
     logs = []
     HermesUploader(c, plan, log=lambda lv, tx, exc=None: logs.append((lv, tx))).run()
     assert any(lv == "warning" and "recortado" in tx for lv, tx in logs)
+
+
+def test_image_is_sent_as_raw_jpg_body(tmp_path):
+    image = tmp_path / "DJI_1.JPG"
+    image.write_bytes(bytes([0xFF, 0xD8, 0xFF]) + b"-jpg")
+    c, http, _ = make({"/images/": [Resp(200)]})
+    seen = {}
+    original = http.request
+
+    def spy(method, url, **kw):
+        if "data" in kw and hasattr(kw["data"], "read"):
+            seen["body"] = kw["data"].read()
+        return original(method, url, **kw)
+
+    http.request = spy
+    c.upload_image(496, "45", "A", "LeadingEdge", image)
+    kw = http.calls[-1][2]
+    assert seen["body"] == bytes([0xFF, 0xD8, 0xFF]) + b"-jpg" and "files" not in kw
+    assert kw["headers"]["Content-Type"] == "image/jpeg"
