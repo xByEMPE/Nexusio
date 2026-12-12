@@ -62,15 +62,21 @@ begin
   end if;
   return new;
 end $$;
+-- También al cambiar de proyecto: mover la asignación de un piloto a un proyecto de otra organización se rechaza
+drop trigger project_assignments_guard on public.project_assignments;
+create trigger project_assignments_guard before insert or update of user_id, project_id on public.project_assignments
+  for each row execute function private.guard_assignment();
 
 drop policy assignments_select on public.project_assignments;
 create policy assignments_select on public.project_assignments for select to authenticated
   using (private.is_admin() or (user_id = (select auth.uid()) and (
-    exists (select 1 from public.profiles pr where pr.id = user_id and pr.is_active
+    exists (select 1 from public.profiles pr where pr.id = project_assignments.user_id and pr.is_active
       and pr.platform_role in ('technician', 'service'))
     or exists (select 1 from public.profiles pr
       join public.organization_members m on m.user_id = pr.id
-      where pr.id = user_id and pr.is_active and m.role = 'client_pilot'))));
+      where pr.id = project_assignments.user_id and pr.is_active and m.role = 'client_pilot'
+        and m.organization_id = (select pj.organization_id from public.projects pj
+          where pj.id = project_assignments.project_id)))));
 
 -- Al dejar de ser piloto (cambio de rol o salida de la organización) se borran sus asignaciones en ella
 create or replace function private.drop_pilot_assignments() returns trigger

@@ -1,4 +1,5 @@
 -- Revierte 20261211000200_client_pilot_access.sql: restaura las definiciones de 20261111000100/20261111000200.
+-- Revertir antes 20261211000300 (política de ai_runs).
 -- Se borran las membresías y asignaciones de pilotos que existan.
 -- Se borran las membresías client_pilot: con is_org_member restaurado (roles null = cualquier rol) un piloto
 -- leería todo lo de su organización, incluidos los daños confirmados.
@@ -37,6 +38,9 @@ begin
   end if;
   return new;
 end $$;
+drop trigger if exists project_assignments_guard on public.project_assignments;
+create trigger project_assignments_guard before insert or update of user_id on public.project_assignments
+  for each row execute function private.guard_assignment();
 
 create or replace function private.can_read_project(p uuid) returns boolean
 language sql stable security definer set search_path = '' as $$

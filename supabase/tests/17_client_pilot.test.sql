@@ -1,6 +1,6 @@
 begin;
 \ir helpers.psql
-select plan(33);
+select plan(38);
 
 select w ->> 'org_a' as org_a, w ->> 'org_b' as org_b, w ->> 'project_a' as project_a, w ->> 'project_b' as project_b,
   w ->> 'inspection_a' as insp_a, w ->> 'asset_a' as asset_a, w ->> 'site_a' as site_a, w ->> 'capture_a' as cap_a,
@@ -27,6 +27,9 @@ select tests.add_member(:'org_a', :'pilot_off', 'client_pilot');
 insert into public.project_assignments (project_id, user_id) values
   (:'project_a', :'pilot_multi'), (:'project_b', :'pilot_multi'), (:'project_a', :'pilot_off');
 update public.profiles set is_active = false where id = :'pilot_off';
+-- Un run de la IA sobre la foto de A (conteo de daños): lo ve el personal y el cliente, no el piloto
+insert into public.ai_runs (capture_id, status, model, model_version, findings_count)
+  values (:'cap_a', 'done', 'm', 'v1', 7);
 select tests.login_as(:'admin');
 update public.inspections set status = 'approved' where id = :'insp_a';
 insert into public.findings (project_id, inspection_id, capture_id, type_id, severity, region, status)
@@ -47,6 +50,8 @@ select is((select count(*) from public.project_assignments where user_id = :'pil
 select is(tests.affected(format('update public.inspections set status = ''captured'' where id = %L', :'insp_a')), 0::bigint, 'pilot_a no edita inspecciones');
 select is((select count(*) from public.findings), 0::bigint, 'pilot_a no ve daños');
 select is((select count(*) from public.comments), 0::bigint, 'pilot_a no lee comentarios');
+select is((select count(*) from public.captures where id = :'cap_a'), 1::bigint, 'pilot_a ve la foto de A');
+select is((select count(*) from public.ai_runs), 0::bigint, 'pilot_a no ve los runs de la IA (conteo de daños)');
 select throws_ok(format('insert into public.comments (project_id, inspection_id, author_id, author_name, body) values (%L, %L, %L, ''P'', ''hola'')', :'project_a', :'insp_a', :'pilot_a'), '42501', null, 'pilot_a no comenta');
 select tests.logout();
 
@@ -62,6 +67,7 @@ select tests.logout();
 select tests.login_as(:'mgr_a');
 select is((select count(*) from public.findings), 1::bigint, 'mgr_a ve el daño confirmado');
 select is((select count(*) from public.comments), 1::bigint, 'mgr_a lee el comentario');
+select is((select count(*) from public.ai_runs where capture_id = :'cap_a'), 1::bigint, 'mgr_a sigue viendo el run de la IA');
 select tests.logout();
 select tests.login_as(:'viewer_a');
 select is((select count(*) from public.findings), 1::bigint, 'viewer_a ve el daño confirmado');
@@ -78,6 +84,7 @@ select tests.login_as(:'admin');
 select throws_ok(format('insert into public.project_assignments (project_id, user_id) values (%L, %L)', :'project_a', :'pilot_b'), 'P0001', null, 'no se asigna un piloto de otra organización');
 select throws_ok(format('insert into public.project_assignments (project_id, user_id) values (%L, %L)', :'project_a', :'mgr_a'), 'P0001', null, 'no se asigna a un gerente de cliente');
 select lives_ok(format('insert into public.project_assignments (project_id, user_id) values (%L, %L)', :'project_a', :'pilot_idle'), 'se asigna un piloto de la organización');
+select throws_ok(format('update public.project_assignments set project_id = %L where project_id = %L and user_id = %L', :'project_b', :'project_a', :'pilot_a'), 'P0001', null, 'no se mueve la asignación de un piloto a un proyecto de otra organización');
 
 -- Al dejar de ser piloto o salir de la organización se borran sus asignaciones
 update public.organization_members set role = 'client_viewer' where user_id = :'pilot_a';
@@ -104,6 +111,7 @@ select is((select count(*) from public.assets where id = :'asset_a'), 1::bigint,
 select tests.logout();
 select tests.login_as(:'tech_a');
 select results_eq('select id from public.projects', format('values (%L::uuid)', :'project_a'), 'tech_a sigue viendo solo el proyecto A');
+select is((select count(*) from public.ai_runs where capture_id = :'cap_a'), 1::bigint, 'tech_a sigue viendo el run de la IA');
 select tests.logout();
 
 select * from finish();
