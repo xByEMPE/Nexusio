@@ -109,7 +109,8 @@ begin
     'inspections', coalesce((select jsonb_agg(jsonb_build_object(
         'asset_id', i.asset_id, 'status', i.status, 'inspected_at', i.inspected_at, 'blade_length_m', i.blade_length_m)
         order by i.created_at)
-      from public.inspections i where i.project_id = p_project), '[]'::jsonb));
+      from public.inspections i where i.project_id = p_project
+        and (i.deleting_at is null or private.is_admin())), '[]'::jsonb));
 end $$;
 
 create or replace function public.app_project_wtgm(p_project uuid) returns jsonb

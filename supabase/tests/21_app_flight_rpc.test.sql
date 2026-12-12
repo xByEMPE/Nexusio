@@ -1,6 +1,6 @@
 begin;
 \ir helpers.psql
-select plan(55);
+select plan(58);
 
 select w ->> 'org_a' as org_a, w ->> 'project_a' as project_a, w ->> 'project_b' as project_b,
   w ->> 'asset_a' as asset_a, w ->> 'site_a' as site_a, w ->> 'org_b' as org_b,
@@ -138,6 +138,18 @@ select is((select count(*) from public.pilot_flight_logs where user_id = :'pilot
 select tests.logout();
 select tests.login_anon();
 select throws_ok('select public.app_log_flight(''[]'')', '42501', null, 'anon no registra vuelos');
+select tests.logout();
+
+-- Inspección en borrado: oculta para piloto y técnico, visible para el admin
+update public.inspections set deleting_at = now() where project_id = :'project_a';
+select tests.login_as(:'pilot_a');
+select is(jsonb_array_length(public.app_project_turbines(:'project_a') -> 'inspections'), 0, 'pilot_a no ve inspecciones en borrado');
+select tests.logout();
+select tests.login_as(:'tech_a');
+select is(jsonb_array_length(public.app_project_turbines(:'project_a') -> 'inspections'), 0, 'tech_a no ve inspecciones en borrado');
+select tests.logout();
+select tests.login_as(:'admin');
+select is(jsonb_array_length(public.app_project_turbines(:'project_a') -> 'inspections'), 1, 'admin sí ve inspecciones en borrado');
 select tests.logout();
 
 select * from finish();
