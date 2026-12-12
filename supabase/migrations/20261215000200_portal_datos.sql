@@ -121,14 +121,25 @@ begin
   return private.client_equipment(p_org);
 end $$;
 
--- Portal: solo el Gerente activo de ese cliente
+-- Portal: solo el Gerente activo de ese cliente. Cada RPC rearma su salida con una lista explícita de claves:
+-- una clave que se agregue después a private.client_* no llega al portal por accidente.
 create or replace function public.portal_client_credits(p_org uuid) returns jsonb
 language plpgsql stable security definer set search_path = '' as $$
+declare v_cr jsonb;
 begin
   if not private.is_org_member(p_org, array['client_manager']::public.org_member_role[]) then
     raise exception 'not_allowed' using errcode = '42501';
   end if;
-  return private.client_credits(p_org);
+  v_cr := private.client_credits(p_org);
+  return jsonb_build_object(
+    'projects', coalesce((select jsonb_agg(jsonb_build_object(
+        'project_id', p -> 'project_id', 'name', p -> 'name',
+        'license', case when jsonb_typeof(p -> 'license') = 'object'
+          then jsonb_build_object('package', p -> 'license' -> 'package', 'status', p -> 'license' -> 'status')
+          else 'null'::jsonb end,
+        'contracted', p -> 'contracted', 'confirmed', p -> 'confirmed', 'available', p -> 'available') order by t.ord)
+      from jsonb_array_elements(v_cr -> 'projects') with ordinality t(p, ord)), '[]'::jsonb),
+    'available_active', v_cr -> 'available_active');
 end $$;
 
 create or replace function public.portal_client_pilots(p_org uuid) returns jsonb
@@ -160,7 +171,9 @@ begin
         'activated_at', c -> 'activated_at', 'last_seen_at', c -> 'last_seen_at',
         'open_permits', c -> 'open_permits') order by t.ord)
       from jsonb_array_elements(v_eq -> 'controllers') with ordinality t(c, ord)), '[]'::jsonb),
-    'drones', v_eq -> 'drones');
+    'drones', coalesce((select jsonb_agg(jsonb_build_object(
+        'aircraft_serial', d -> 'aircraft_serial', 'last_seen_at', d -> 'last_seen_at') order by t.ord)
+      from jsonb_array_elements(v_eq -> 'drones') with ordinality t(d, ord)), '[]'::jsonb));
 end $$;
 
 revoke execute on function public.portal_client_credits(uuid), public.portal_client_pilots(uuid),

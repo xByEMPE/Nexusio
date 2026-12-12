@@ -1,6 +1,6 @@
 begin;
 \ir helpers.psql
-select plan(57);
+select plan(73);
 
 select w ->> 'org_a' as org_a, w ->> 'org_b' as org_b, w ->> 'project_a' as project_a, w ->> 'project_b' as project_b,
   w ->> 'inspection_a' as insp_a, w ->> 'capture_a' as cap_a, w ->> 'site_a' as site_a, w ->> 'asset_a' as asset_a,
@@ -39,6 +39,10 @@ select tests.create_user('pilot_a@w.test') as pilot_a \gset
 select tests.add_member(:'org_a', :'pilot_a', 'client_pilot');
 insert into public.project_assignments (project_id, user_id) values (:'project_a', :'pilot_a');
 
+-- Un run de la IA sobre la foto de cada proyecto
+insert into public.ai_runs (capture_id, status, model, model_version, findings_count) values (:'cap_a', 'done', 'm', 'v1', 1);
+insert into public.ai_runs (capture_id, status, model, model_version, findings_count) values (:'cap_a2', 'done', 'm', 'v1', 1);
+
 select :'org_a' || '/' || :'project_a' || '/' || :'insp_a' || '/captures/' || :'cap_a' || '/original.jpg' as path_a \gset
 select :'org_a' || '/' || :'project_a2' || '/' || :'insp_a2' || '/captures/' || :'cap_a2' || '/original.jpg' as path_a2 \gset
 
@@ -76,6 +80,8 @@ select is((select count(*) from public.inspections where project_id = :'project_
 select is((select count(*) from public.captures where project_id = :'project_a2'), 0::bigint, 'viewer_a: imágenes de A2 no');
 select ok(private.storage_can_read(:'path_a'), 'viewer_a: storage de A sí');
 select ok(not private.storage_can_read(:'path_a2'), 'viewer_a: storage de A2 no');
+select is((select count(*) from public.ai_runs where capture_id = :'cap_a2'), 0::bigint, 'viewer_a: runs de la IA de A2 no');
+select is((select count(*) from public.ai_runs where capture_id = :'cap_a'), 1::bigint, 'viewer_a: runs de la IA de A sí');
 select throws_ok(format('select public.mark_finding_reviewed(%L)', :'f_a'), 'P0001', 'not_allowed', 'viewer_a: no marca revisado');
 select tests.logout();
 
@@ -108,6 +114,18 @@ select tests.login_as(:'viewer_a2');
 select is((select array_agg(project_id::text) from public.project_assignments), array[:'project_a2'], 'viewer_a2: solo su asignación');
 select tests.logout();
 
+-- 6b. Turbina inspeccionada cuyo parque ya no está ligado al proyecto: el Lector registrado la sigue leyendo
+delete from public.project_sites where project_id = :'project_a' and site_id = :'site_a';
+select tests.login_as(:'viewer_a');
+select is((select count(*) from public.sites where id = :'site_a'), 0::bigint, 'parque desligado: viewer_a ya no lee site_a');
+select is((select array_agg(id::text) from public.assets), array[:'asset_a'], 'parque desligado: viewer_a lee la turbina inspeccionada');
+select is((select array_agg(asset_id::text) from public.wind_turbine_specs), array[:'asset_a'], 'parque desligado: viewer_a lee sus specs');
+select tests.login_as(:'viewer_a2');
+select is((select count(*) from public.assets where id = :'asset_a'), 0::bigint, 'parque desligado: viewer_a2 (no registrado en A) no lee la turbina');
+select is((select count(*) from public.wind_turbine_specs where asset_id = :'asset_a'), 0::bigint, 'parque desligado: viewer_a2 no lee sus specs');
+select tests.logout();
+insert into public.project_sites (project_id, site_id) values (:'project_a', :'site_a');
+
 -- 7. «Solo apps»
 update public.organizations set service_mode = 'app_only' where id = :'org_a';
 select tests.login_as(:'mgr_a');
@@ -116,6 +134,10 @@ select is((select count(*) from public.sites), 0::bigint, 'solo apps: mgr_a 0 pa
 select is((select count(*) from public.assets), 0::bigint, 'solo apps: mgr_a 0 turbinas');
 select is((select count(*) from public.findings), 0::bigint, 'solo apps: mgr_a 0 daños');
 select is((select count(*) from public.comments), 0::bigint, 'solo apps: mgr_a 0 comentarios');
+select is((select count(*) from public.wind_turbine_specs), 0::bigint, 'solo apps: mgr_a 0 specs');
+select is((select count(*) from public.ai_runs), 0::bigint, 'solo apps: mgr_a 0 runs de la IA');
+select is((select count(*) from public.captures), 0::bigint, 'solo apps: mgr_a 0 imágenes');
+select ok(not private.storage_can_read(:'path_a'), 'solo apps: mgr_a sin storage de A');
 select ok(not private.can_comment_project(:'project_a'), 'solo apps: mgr_a no comenta');
 select throws_ok(format('select public.mark_finding_reviewed(%L)', :'f_a'), 'P0001', 'not_allowed', 'solo apps: mgr_a no marca revisado');
 select is((select count(*) from public.organizations where id = :'org_a'), 1::bigint, 'solo apps: mgr_a sigue leyendo el nombre del cliente');
@@ -124,6 +146,11 @@ select is((select count(*) from public.projects), 0::bigint, 'solo apps: viewer_
 select is((select count(*) from public.sites), 0::bigint, 'solo apps: viewer_a 0 parques');
 select is((select count(*) from public.findings), 0::bigint, 'solo apps: viewer_a 0 daños');
 select is((select count(*) from public.comments), 0::bigint, 'solo apps: viewer_a 0 comentarios');
+select is((select count(*) from public.assets), 0::bigint, 'solo apps: viewer_a 0 turbinas');
+select is((select count(*) from public.inspections), 0::bigint, 'solo apps: viewer_a 0 inspecciones');
+select is((select count(*) from public.ai_runs), 0::bigint, 'solo apps: viewer_a 0 runs de la IA');
+select is((select count(*) from public.captures), 0::bigint, 'solo apps: viewer_a 0 imágenes');
+select ok(not private.storage_can_read(:'path_a'), 'solo apps: viewer_a sin storage de A');
 select tests.login_as(:'pilot_a');
 select is((public.app_flight_projects() -> 0 ->> 'id'), :'project_a', 'solo apps: pilot_a sigue viendo A en la app');
 select tests.logout();

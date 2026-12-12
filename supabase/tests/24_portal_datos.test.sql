@@ -1,6 +1,6 @@
 begin;
 \ir helpers.psql
-select plan(34);
+select plan(38);
 
 select w ->> 'org_a' as org_a, w ->> 'org_b' as org_b, w ->> 'project_a' as project_a, w ->> 'project_b' as project_b,
   w ->> 'asset_a' as asset_a, w ->> 'site_a' as site_a,
@@ -46,6 +46,8 @@ insert into public.pilot_flight_logs (id, user_id, seconds, started_at, source, 
 insert into public.projects (organization_id, name, code) values (:'org_a', 'Proyecto A2', 'PA2') returning id as project_a2 \gset
 insert into public.licenses (project_id, package, machines_total, max_controllers, status)
   values (:'project_a2', 'a_one_stop', 7, 1, 'suspended');
+-- Tercer proyecto de A sin licencia: license null y números en 0
+insert into public.projects (organization_id, name, code) values (:'org_a', 'Proyecto A3', 'PA3') returning id as project_a3 \gset
 
 -- Lo que ve el admin
 select tests.login_as(:'admin');
@@ -65,7 +67,12 @@ select is((select jsonb_agg(jsonb_build_object('id', p -> 'project_id', 'c', p -
              order by ord) from jsonb_array_elements(:'adm_overview'::jsonb -> 'projects') with ordinality t(p, ord)),
   'credits: per-project contracted/confirmed/available = admin, same order');
 select is(public.portal_client_credits(:'org_a') -> 'projects', :'adm_overview'::jsonb -> 'projects', 'credits: projects = admin projects');
-select is(jsonb_array_length(public.portal_client_credits(:'org_a') -> 'projects'), 2, 'credits: two projects');
+select is(jsonb_array_length(public.portal_client_credits(:'org_a') -> 'projects'), 3, 'credits: three projects');
+select is((select p -> 'license' from jsonb_array_elements(public.portal_client_credits(:'org_a') -> 'projects') p
+           where p ->> 'project_id' = :'project_a3'), 'null'::jsonb, 'credits: project without license has license null');
+select is((select jsonb_build_object('c', p -> 'contracted', 'u', p -> 'confirmed', 'a', p -> 'available')
+           from jsonb_array_elements(public.portal_client_credits(:'org_a') -> 'projects') p
+           where p ->> 'project_id' = :'project_a3'), '{"c": 0, "u": 0, "a": 0}'::jsonb, 'credits: project without license numbers 0');
 
 select is((public.portal_client_pilots(:'org_a') -> 0 ->> 'flight_seconds')::int, 4500, 'pilots: all hours of the pilot');
 select is((public.portal_client_pilots(:'org_a') -> 0 ->> 'flight_seconds')::int,
@@ -88,6 +95,11 @@ select is(array(select jsonb_object_keys(public.portal_client_credits(:'org_a'))
   array['available_active','projects'], 'credits keys');
 select is(array(select jsonb_object_keys(public.portal_client_credits(:'org_a') -> 'projects' -> 0) order by 1),
   array['available','confirmed','contracted','license','name','project_id'], 'credits project keys');
+select is(array(select jsonb_object_keys(p -> 'license') from jsonb_array_elements(public.portal_client_credits(:'org_a') -> 'projects') p
+                where p ->> 'project_id' = :'project_a' order by 1),
+  array['package','status'], 'credits license keys');
+select is(array(select jsonb_object_keys(public.portal_client_pilots(:'org_a') -> 0 -> 'projects' -> 0) order by 1),
+  array['id','name'], 'pilot project item keys');
 select is(array(select jsonb_object_keys(public.portal_client_pilots(:'org_a') -> 0) order by 1),
   array['email','flight_seconds','full_name','is_active','license_number','projects','user_id'], 'pilot keys');
 select is(array(select jsonb_object_keys(public.portal_client_equipment(:'org_a') -> 'controllers' -> 0) order by 1),

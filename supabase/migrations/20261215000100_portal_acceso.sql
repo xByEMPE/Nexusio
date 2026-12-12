@@ -128,19 +128,25 @@ create policy ai_runs_select on public.ai_runs for select to authenticated
       or private.is_client_reader(c.project_id))));
 
 -- Parques, turbinas y especificaciones (antes: can_read_org, 20261111000200). Admin y personal asignado
--- conservan todo el cliente; Gerente y Lector solo los parques ligados a proyectos que leen.
+-- conservan todo el cliente; Gerente y Lector solo los parques ligados a proyectos que leen, y además las
+-- turbinas (y sus especificaciones) que una inspección de un proyecto que leen referencia, aunque su parque
+-- ya no esté ligado al proyecto.
 drop policy sites_select on public.sites;
 create policy sites_select on public.sites for select to authenticated
   using (private.is_admin() or private.is_crew_of_org(organization_id) or private.client_reads_site(id));
 drop policy assets_select on public.assets;
 create policy assets_select on public.assets for select to authenticated
   using (private.is_admin() or private.is_crew_of_org(organization_id)
-    or (site_id is not null and private.client_reads_site(site_id)));
+    or (site_id is not null and private.client_reads_site(site_id))
+    or exists (select 1 from public.inspections i
+      where i.asset_id = assets.id and private.is_client_reader(i.project_id)));
 drop policy specs_select on public.wind_turbine_specs;
 create policy specs_select on public.wind_turbine_specs for select to authenticated
   using (exists (select 1 from public.assets a where a.id = asset_id
     and (private.is_admin() or private.is_crew_of_org(a.organization_id)
-      or (a.site_id is not null and private.client_reads_site(a.site_id)))));
+      or (a.site_id is not null and private.client_reads_site(a.site_id))
+      or exists (select 1 from public.inspections i
+        where i.asset_id = a.id and private.is_client_reader(i.project_id)))));
 
 -- Asignaciones: también el Lector del cliente del proyecto, si el cliente es «app + plataforma»
 -- (antes: 20261211000200)
