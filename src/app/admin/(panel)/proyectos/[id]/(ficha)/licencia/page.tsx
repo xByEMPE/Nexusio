@@ -7,6 +7,7 @@ import { ActionForm, SelectField } from "@/components/inspections/admin/ActionFo
 import { LocalTime } from "@/components/inspections/admin/LocalTime";
 import { Button } from "@/components/ui/Button";
 import { LICENSE_STATUS_LABEL, PACKAGE_LABEL, type LicensePackage, type LicenseStatus } from "@/lib/admin/labels";
+import { getProject } from "@/lib/admin/project-data";
 import { adminRoutes } from "@/lib/admin/routes";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
@@ -88,7 +89,7 @@ export default async function ProjectLicensePage({
   const estado = USAGE_STATES.find((s) => s === estadoParam) ?? null;
   const pagina = Math.max(1, Number.parseInt(one(sp.pagina) ?? "1", 10) || 1);
 
-  const { data: project } = await sb.from("projects").select("id, organization_id").eq("id", id).maybeSingle();
+  const project = await getProject(id);
   if (!project) notFound();
 
   const { data: overviewData, error: overviewError } = await sb.rpc("admin_license_overview", { p_project: id });

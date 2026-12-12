@@ -4,6 +4,7 @@ import { z } from "zod";
 import { ActionForm, SelectField } from "@/components/inspections/admin/ActionForm";
 import { ParkMapLoader } from "@/components/inspections/map/ParkMapLoader";
 import { ProjectFields } from "@/components/inspections/admin/ProjectFields";
+import { getProject } from "@/lib/admin/project-data";
 import { adminRoutes } from "@/lib/admin/routes";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
@@ -12,7 +13,12 @@ import { loadProjectMap } from "@/services/inspections/map-data";
 import { createSessionClient } from "@/services/supabase/server";
 import { linkProjectSite, unlinkProjectSite, upsertProject } from "@/app/admin/_actions/projects";
 
-export const metadata = { title: "Proyecto" };
+/** Título con el nombre del proyecto (misma consulta memorizada que la cabecera); «Proyecto» si no se ve. */
+export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const project = z.uuid().safeParse(id).success ? await getProject(id) : null;
+  return { title: project?.name ?? "Proyecto" };
+}
 
 // La cabecera (layout) muestra «Eliminar proyecto» en esta pestaña: sus acciones heredan este límite.
 export const maxDuration = 300;
@@ -27,11 +33,7 @@ export default async function ProjectSummaryPage({ params }: { params: Promise<{
   const sb = await createSessionClient();
   if (!sb) notFound();
 
-  const { data: project } = await sb
-    .from("projects")
-    .select("id, name, code, status, start_date, end_date, contacts, organization_id, default_pilot_name, default_assistant_name, default_drone_model")
-    .eq("id", id)
-    .maybeSingle();
+  const project = await getProject(id);
   if (!project) notFound();
 
   const [linked, orgSites, mapTurbines] = await Promise.all([

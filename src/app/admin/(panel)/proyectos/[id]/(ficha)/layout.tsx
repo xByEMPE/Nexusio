@@ -3,11 +3,11 @@ import { notFound } from "next/navigation";
 import { z } from "zod";
 import { TabNav, type Tab } from "@/components/admin/TabNav";
 import { DeleteDialog } from "@/components/inspections/admin/DeleteDialog";
+import { getProject } from "@/lib/admin/project-data";
 import { adminRoutes } from "@/lib/admin/routes";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled, deleteEnabled } from "@/lib/inspections/flag";
 import { PROJECT_STATUS_LABEL } from "@/lib/inspections/labels";
-import { createSessionClient } from "@/services/supabase/server";
 
 // El botón «Eliminar proyecto» vive en esta cabecera: sus acciones de borrado heredan este límite.
 export const maxDuration = 300;
@@ -24,14 +24,7 @@ export default async function ProjectLayout({ children, params }: { children: Re
   const viewer = await requireStaff();
   const isAdmin = viewer.platformRole === "admin";
   const canDelete = deleteEnabled();
-  const sb = await createSessionClient();
-  if (!sb) notFound();
-
-  const { data: project } = await sb
-    .from("projects")
-    .select("id, name, code, status, start_date, end_date, organization_id, organizations(name)")
-    .eq("id", id)
-    .maybeSingle();
+  const project = await getProject(id);
   if (!project) notFound();
 
   const tabs: (Tab & { adminOnly?: boolean })[] = [

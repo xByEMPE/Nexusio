@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import { z } from "zod";
 import { ActionForm, SelectField } from "@/components/inspections/admin/ActionForm";
+import { getProject } from "@/lib/admin/project-data";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
 import { assignableUsers } from "@/lib/inspections/assignable";
@@ -26,7 +27,7 @@ export default async function ProjectPilotsPage({ params }: { params: Promise<{ 
   const sb = await createSessionClient();
   if (!sb) notFound();
 
-  const { data: project } = await sb.from("projects").select("id, organization_id").eq("id", id).maybeSingle();
+  const project = await getProject(id);
   if (!project) notFound();
 
   const [assigned, staff, orgPilots] = await Promise.all([
