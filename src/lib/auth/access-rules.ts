@@ -5,6 +5,9 @@ export const RESET_NEUTRAL_MESSAGE =
   "Si el correo está registrado, recibirás un enlace para crear una contraseña nueva en unos minutos. Revisa también tu carpeta de spam.";
 export const RESET_RATE_MESSAGE = "Demasiados intentos; espera unos minutos.";
 
+/** Página final de una cuenta solo de app (piloto de cliente) tras fijar su contraseña; la sesión web ya se cerró. */
+export const APP_ONLY_PATH = "/auth/app-only";
+
 /** Un envío de acceso por usuario cada 5 minutos. */
 export const COOLDOWN_MS = 5 * 60 * 1000;
 export const COOLDOWN_MESSAGE = "Ya se envió un enlace hace poco; espera unos minutos antes de reenviarlo.";

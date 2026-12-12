@@ -10,7 +10,7 @@ import {
   IdSchema,
   RegionInputSchema,
 } from "@/contracts/inspections-viewer";
-import { getViewer, type Viewer } from "@/lib/auth/viewer";
+import { getViewer, portalMemberships, type Viewer } from "@/lib/auth/viewer";
 import { dbErrorMessage, fail, type ActionResult } from "@/lib/inspections/admin-action";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
 import { pickHistoryFields } from "@/lib/inspections/history";
@@ -43,7 +43,7 @@ async function gate(allow: (v: Viewer) => boolean): Promise<Gate> {
 const staffOnly = (v: Viewer) => isStaff(v);
 const adminOnly = (v: Viewer) => v.platformRole === "admin";
 const staffOrManager = (v: Viewer) => isStaff(v) || isClientManager(v);
-const anyMember = (v: Viewer) => isStaff(v) || v.memberships.length > 0;
+const anyMember = (v: Viewer) => isStaff(v) || portalMemberships(v.memberships).length > 0;
 
 function mapError(error: { code?: string; message?: string }, fallback: string): string {
   if (error.code === "P0001") {

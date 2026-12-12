@@ -198,7 +198,7 @@ type FieldSpec = { label: string; map?: Record<string, string>; bool?: boolean; 
 const BLADE_FACE: Record<string, string> = { LE: "Borde de ataque", TE: "Borde de salida", PS: "Lado de presión", SS: "Lado de succión" };
 const FINDING_STATUS: Record<string, string> = { detected: "Detectado", confirmed: "Confirmado", dismissed: "Descartado" };
 const PLATFORM_ROLE: Record<string, string> = { admin: "Administrador", technician: "Técnico", service: "Servicio" };
-const MEMBER_ROLE: Record<string, string> = { client_manager: "Gerente", client_viewer: "Lector" };
+const MEMBER_ROLE: Record<string, string> = { client_manager: "Gerente", client_viewer: "Lector", client_pilot: "Piloto (app de vuelo)" };
 const INSPECTION_KIND: Record<string, string> = { wind_blade: "Palas", solar: "Solar", transmission: "Transmisión" };
 
 const FIELD_SPECS: Record<string, Record<string, FieldSpec>> = {

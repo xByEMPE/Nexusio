@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { resolveLoginDestination } from "@/app/admin/login/actions";
+import { resolveActivationDestination } from "@/app/admin/login/actions";
 import { inspectionsEnabled } from "@/lib/inspections/flag";
 import { safeNext } from "@/lib/auth/safe-next";
 import { publicOrigin } from "@/lib/http/public-origin";
@@ -35,12 +35,14 @@ export async function GET(request: NextRequest) {
   const { error } = await sb.auth.verifyOtp({ type, token_hash: tokenHash });
   if (error) return fail();
 
-  // Cuenta sin acceso (perfil inactivo, sin rol ni membresía): resolveLoginDestination cierra la sesión recién abierta.
-  const dest = await resolveLoginDestination();
+  // Cuenta sin acceso (perfil inactivo, sin rol ni membresía): resolveActivationDestination cierra la sesión
+  // recién abierta. Una cuenta solo de app (piloto de cliente) sí activa su contraseña, pero nunca va a un
+  // `next` del portal: siempre a set-password.
+  const dest = await resolveActivationDestination();
   if ("error" in dest) return redirectTo(new URL("/admin/login?error=forbidden", origin));
 
   // Las cookies de sesión que fija verifyOtp (cookies() de next/headers) las fusiona Next en la respuesta.
-  let target = new URL(next, origin);
+  let target = new URL("appOnly" in dest ? defaultNext : next, origin);
   if (target.origin !== origin) target = new URL(defaultNext, origin);
   return redirectTo(target);
 }

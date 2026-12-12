@@ -14,7 +14,7 @@ export const InviteUserSchema = z
     kind: z.enum(["staff", "client"]),
     platform_role: z.enum(["admin", "technician", "service"]).optional(),
     organization_id: z.uuid().optional(),
-    member_role: z.enum(["client_manager", "client_viewer"]).optional(),
+    member_role: z.enum(["client_manager", "client_viewer", "client_pilot"]).optional(),
   })
   .superRefine((v, ctx) => {
     if (v.kind === "staff") {

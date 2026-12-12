@@ -111,7 +111,7 @@ export async function assignUser(fd: FormData): Promise<ActionResult> {
   const gate = await requireAdminAction();
   if ("error" in gate) return gate.error;
   const parsed = AssignmentSchema.safeParse({ project_id: optStr(fd, "project_id"), user_id: optStr(fd, "user_id") });
-  if (!parsed.success) return fail("Elige a un técnico o integrante de servicio.");
+  if (!parsed.success) return fail("Elige a un técnico, integrante de servicio o piloto del cliente.");
   const sb = await createSessionClient();
   if (!sb) return fail("El servicio no está configurado.");
   const { error } = await sb.from("project_assignments").insert(parsed.data);
@@ -120,7 +120,7 @@ export async function assignUser(fd: FormData): Promise<ActionResult> {
       error.code === "23505"
         ? "Esa persona ya está asignada al proyecto."
         : error.code === "P0001"
-          ? "Solo se asigna personal técnico o de servicio."
+          ? "Solo se asigna personal técnico o de servicio, o un piloto de la organización del proyecto."
           : dbErrorMessage(error, "No se pudo asignar a la persona."),
     );
   }

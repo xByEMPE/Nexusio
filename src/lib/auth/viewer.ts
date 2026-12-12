@@ -40,6 +40,24 @@ export async function getViewer(): Promise<Viewer | null> {
   };
 }
 
+/** Membresías que dan acceso al portal web: el piloto de cliente solo usa la app de vuelo. */
+export function portalMemberships(memberships: Viewer["memberships"]): Viewer["memberships"] {
+  return memberships.filter((m) => m.role !== "client_pilot");
+}
+
+/**
+ * Cuenta solo de app: su único acceso es una membresía de piloto de cliente (sin rol de plataforma ni
+ * membresía de portal). Puede activar su cuenta y fijar contraseña, pero no entra al portal web.
+ * Perfil inactivo: platformRole llega null y la RLS de organization_members no devuelve membresías → false.
+ */
+export function isAppOnlyAccount(v: Pick<Viewer, "platformRole" | "memberships">): boolean {
+  return (
+    v.platformRole === null &&
+    v.memberships.some((m) => m.role === "client_pilot") &&
+    portalMemberships(v.memberships).length === 0
+  );
+}
+
 /** Personal de NEXUS: admin o técnico activo. */
 export async function requireStaff(): Promise<Viewer> {
   const viewer = await getViewer();
@@ -50,11 +68,11 @@ export async function requireStaff(): Promise<Viewer> {
   return viewer;
 }
 
-/** Cliente: al menos una membresía de organización. */
+/** Cliente: al menos una membresía con acceso al portal (no basta la de piloto). */
 export async function requireClient(): Promise<Viewer> {
   const viewer = await getViewer();
   if (!viewer) redirect("/portal/login");
-  if (viewer.memberships.length === 0) redirect("/portal/login?error=forbidden");
+  if (portalMemberships(viewer.memberships).length === 0) redirect("/portal/login?error=forbidden");
   return viewer;
 }
 
@@ -69,6 +87,6 @@ export function homePathFor(
   if (v.platformRole === "service") return null;
   if (enabled && (v.platformRole === "admin" || v.platformRole === "technician")) return "/admin/inspecciones";
   if (v.isAdminEmail) return "/admin";
-  if (enabled && v.memberships.length > 0) return "/portal";
+  if (enabled && portalMemberships(v.memberships).length > 0) return "/portal";
   return null;
 }

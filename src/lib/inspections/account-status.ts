@@ -1,7 +1,7 @@
 /** Reglas puras sobre cuentas existentes: cuenta huérfana, mensajes de «ya existe» y confirmación al eliminar. */
 
 export const PLATFORM_ROLE_LABEL = { admin: "Administrador", technician: "Técnico", service: "Servicio" } as const;
-export const MEMBER_ROLE_LABEL = { client_manager: "Gerente", client_viewer: "Lector" } as const;
+export const MEMBER_ROLE_LABEL = { client_manager: "Gerente", client_viewer: "Lector", client_pilot: "Piloto (app de vuelo)" } as const;
 
 export type ExistingAccount = {
   id: string;

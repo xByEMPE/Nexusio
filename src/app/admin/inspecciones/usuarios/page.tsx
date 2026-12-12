@@ -12,7 +12,7 @@ import { inviteUser, removeMembership, resendAccess, setUserActive } from "../ac
 export const metadata = { title: "Usuarios" };
 
 const PLATFORM_LABEL = { admin: "Administrador", technician: "Técnico", service: "Servicio" } as const;
-const MEMBER_LABEL = { client_manager: "Gerente", client_viewer: "Lector" } as const;
+const MEMBER_LABEL = { client_manager: "Gerente", client_viewer: "Lector", client_pilot: "Piloto (app de vuelo)" } as const;
 
 export default async function UsersPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   assertInspectionsEnabled();
@@ -177,6 +177,7 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
                     <SelectField label="Rol en la organización" name="member_role" required defaultValue="client_viewer">
                       <option value="client_viewer">Lector</option>
                       <option value="client_manager">Gerente</option>
+                      <option value="client_pilot">Piloto (app de vuelo)</option>
                     </SelectField>
                   </>
                 ),

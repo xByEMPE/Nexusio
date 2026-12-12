@@ -8,6 +8,7 @@ import { ParkMapLoader } from "@/components/inspections/map/ParkMapLoader";
 import { ProjectFields } from "@/components/inspections/admin/ProjectFields";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
+import { assignableUsers } from "@/lib/inspections/assignable";
 import { formatContacts } from "@/lib/inspections/form";
 import { INSPECTION_KIND_LABEL, INSPECTION_STATUS_LABEL, PROJECT_STATUS_LABEL } from "@/lib/inspections/labels";
 import { loadProjectMap } from "@/services/inspections/map-data";
@@ -28,6 +29,7 @@ export const metadata = { title: "Proyecto" };
 export const maxDuration = 300;
 
 const PLATFORM_LABEL = { admin: "Administrador", technician: "Técnico", service: "Servicio" } as const;
+const PILOT_LABEL = "Piloto (app de vuelo)";
 
 export default async function ProjectDetailPage({ params }: { params: Promise<{ id: string }> }) {
   assertInspectionsEnabled();
@@ -46,7 +48,7 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
     .maybeSingle();
   if (!project) notFound();
 
-  const [linked, assigned, inspections, orgSites, staff] = await Promise.all([
+  const [linked, assigned, inspections, orgSites, staff, orgPilots] = await Promise.all([
     sb.from("project_sites").select("site_id, sites(id, name)").eq("project_id", id),
     sb.from("project_assignments").select("user_id, profiles!project_assignments_user_id_fkey(email, full_name, platform_role)").eq("project_id", id),
     sb
@@ -57,6 +59,14 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
     isAdmin ? sb.from("sites").select("id, name").eq("organization_id", project.organization_id).order("name") : null,
     isAdmin
       ? sb.from("profiles").select("id, email, full_name, platform_role").in("platform_role", ["technician", "service"]).eq("is_active", true).order("email")
+      : null,
+    isAdmin
+      ? sb
+          .from("organization_members")
+          .select("user_id, profiles!organization_members_user_id_fkey!inner(id, email, full_name, is_active)")
+          .eq("organization_id", project.organization_id)
+          .eq("role", "client_pilot")
+          .eq("profiles.is_active", true)
       : null,
   ]);
 
@@ -69,7 +79,8 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
   const linkedSet = new Set(linkedSiteIds);
   const assignedSet = new Set((assigned.data ?? []).map((a) => a.user_id));
   const availableSites = (orgSites?.data ?? []).filter((s) => !linkedSet.has(s.id));
-  const availableStaff = (staff?.data ?? []).filter((u) => !assignedSet.has(u.id));
+  const pilots = (orgPilots?.data ?? []).flatMap((m) => (m.profiles ? [{ id: m.profiles.id, email: m.profiles.email ?? "", full_name: m.profiles.full_name }] : []));
+  const availableStaff = assignableUsers((staff?.data ?? []).map((u) => ({ ...u, email: u.email ?? "" })), pilots, assignedSet);
 
   return (
     <div>
@@ -240,7 +251,7 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
                   <div className="truncate font-medium">{a.profiles?.full_name || a.profiles?.email}</div>
                   <div className="text-xs text-foreground-subtle">
                     {a.profiles?.email}
-                    {a.profiles?.platform_role && ` · ${PLATFORM_LABEL[a.profiles.platform_role]}`}
+                    {` · ${a.profiles?.platform_role ? PLATFORM_LABEL[a.profiles.platform_role] : PILOT_LABEL}`}
                   </div>
                 </div>
                 {isAdmin && (
@@ -262,11 +273,11 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
           <div className="panel mt-3 p-5">
             <ActionForm action={assignUser} submitLabel="Asignar" successMessage="Persona asignada." className="flex flex-col gap-4 sm:flex-row sm:items-end">
               <input type="hidden" name="project_id" value={project.id} />
-              <SelectField label="Técnico o servicio" name="user_id" required>
+              <SelectField label="Personal o piloto" name="user_id" required>
                 <option value="">Elige…</option>
                 {availableStaff.map((u) => (
                   <option key={u.id} value={u.id}>
-                    {u.full_name || u.email} · {u.platform_role ? PLATFORM_LABEL[u.platform_role] : ""}
+                    {u.full_name || u.email} · {u.kind === "client_pilot" ? PILOT_LABEL : u.platform_role ? PLATFORM_LABEL[u.platform_role] : ""}
                   </option>
                 ))}
               </SelectField>
