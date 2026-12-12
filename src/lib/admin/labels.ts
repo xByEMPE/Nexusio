@@ -1,10 +1,13 @@
 /** Etiquetas del panel de clientes y licencias (texto visible en español). */
 
-import type { LICENSE_PACKAGES, SERVICE_MODES } from "@/contracts/inspections-admin";
+import type { LICENSE_PACKAGES, PortalMemberRole, SERVICE_MODES } from "@/contracts/inspections-admin";
 
 /** Las claves salen de `SERVICE_MODES` (contrato): `satisfies` exige una etiqueta por valor y ninguna de más. */
 export type ServiceMode = (typeof SERVICE_MODES)[number];
 export const SERVICE_MODE_LABEL = { app_only: "Solo apps", full_platform: "App + plataforma" } as const satisfies Record<ServiceMode, string>;
+
+/** Roles del portal del cliente (claves de `PORTAL_MEMBER_ROLES`). */
+export const PORTAL_ROLE_LABEL = { client_manager: "Gerente", client_viewer: "Lector" } as const satisfies Record<PortalMemberRole, string>;
 
 export const LICENSE_STATUS_LABEL = { active: "Activa", suspended: "Suspendida", finished: "Terminada" } as const;
 export type LicenseStatus = keyof typeof LICENSE_STATUS_LABEL;

@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { InviteUserSchema } from "@/contracts/inspections-admin";
+import { InviteUserSchema, PORTAL_MEMBER_ROLES as PORTAL_ROLES } from "@/contracts/inspections-admin";
 import { adminRoutes } from "@/lib/admin/routes";
 import { COOLDOWN_MESSAGE, decideResend, lastSentAt, RESET_RATE_MESSAGE, type ResendResult } from "@/lib/auth/access-rules";
 import { resendByUser } from "@/lib/auth/reset-limits";
@@ -26,6 +26,23 @@ type ActionWithMessage = { ok: true; message?: string } | { ok: false; message: 
 export async function inviteUser(fd: FormData): Promise<ActionWithMessage> {
   const gate = await requireAdminAction();
   if ("error" in gate) return gate.error;
+  return invite(fd);
+}
+
+/**
+ * Invitación de la pestaña Accesos: solo cuentas de cliente con rol de portal (Gerente o Lector).
+ * Se valida aquí, no en el formulario: un POST fabricado no puede dar otro rol (p. ej. piloto o personal).
+ */
+export async function invitePortalUser(fd: FormData): Promise<ActionWithMessage> {
+  const gate = await requireAdminAction();
+  if ("error" in gate) return gate.error;
+  const role = z.enum(PORTAL_ROLES).safeParse(str(fd, "member_role"));
+  if (str(fd, "kind") !== "client" || !role.success) return fail("Elige un rol del portal: Gerente o Lector.");
+  return invite(fd);
+}
+
+/** Cuerpo común de las invitaciones (quien llama ya comprobó que es admin). */
+async function invite(fd: FormData): Promise<ActionWithMessage> {
   const parsed = InviteUserSchema.safeParse({
     email: str(fd, "email")?.toLowerCase(),
     full_name: str(fd, "full_name"),
@@ -86,7 +103,6 @@ export async function removeMembership(fd: FormData): Promise<ActionResult> {
   return { ok: true };
 }
 
-const PORTAL_ROLES = ["client_manager", "client_viewer"] as const;
 const PILOT_ROLE_MESSAGE = "Para pilotos usa la pestaña Personal.";
 
 /**

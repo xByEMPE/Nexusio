@@ -5,16 +5,15 @@ import { ConfirmAction } from "@/components/admin/ConfirmAction";
 import { ActionForm, SelectField } from "@/components/inspections/admin/ActionForm";
 import { DeleteUserDialog } from "@/components/inspections/admin/DeleteUserDialog";
 import { UserRowActions } from "@/components/inspections/admin/UserRowActions";
+import { PORTAL_MEMBER_ROLES as PORTAL_ROLES, type PortalMemberRole } from "@/contracts/inspections-admin";
 import { getClient } from "@/lib/admin/client-data";
+import { PORTAL_ROLE_LABEL } from "@/lib/admin/labels";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
 import { createSessionClient } from "@/services/supabase/server";
-import { inviteUser, removeMembership, setMemberRole } from "@/app/admin/_actions/users";
+import { invitePortalUser, removeMembership, setMemberRole } from "@/app/admin/_actions/users";
 
 export const metadata = { title: "Accesos del cliente" };
-
-const PORTAL_ROLE_LABEL = { client_manager: "Gerente", client_viewer: "Lector" } as const;
-const PORTAL_ROLES = Object.keys(PORTAL_ROLE_LABEL) as (keyof typeof PORTAL_ROLE_LABEL)[];
 
 /** Pestaña Accesos (solo admin): usuarios del portal del cliente (Gerente y Lector). Los pilotos viven en Personal. */
 export default async function ClientAccessPage({ params }: { params: Promise<{ id: string }> }) {
@@ -28,7 +27,7 @@ export default async function ClientAccessPage({ params }: { params: Promise<{ i
   if (client.status === "error") return <p className="text-sm text-signal-critical">No fue posible cargar el cliente.</p>;
   const org = client.data;
   const sb = await createSessionClient();
-  if (!sb) notFound();
+  if (!sb) return <p className="text-sm text-signal-critical">No fue posible cargar los accesos.</p>;
 
   const { data, error } = await sb
     .from("organization_members")
@@ -57,7 +56,7 @@ export default async function ClientAccessPage({ params }: { params: Promise<{ i
                     <div className="min-w-0">
                       <div className="truncate font-medium">{name}</div>
                       <div className="text-xs text-foreground-subtle">
-                        {p?.email} · {PORTAL_ROLE_LABEL[m.role as keyof typeof PORTAL_ROLE_LABEL]} · {p?.is_active ? "activo" : "inactivo"}
+                        {p?.email} · {PORTAL_ROLE_LABEL[m.role as PortalMemberRole]} · {p?.is_active ? "activo" : "inactivo"}
                       </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -102,7 +101,7 @@ export default async function ClientAccessPage({ params }: { params: Promise<{ i
       <aside className="panel max-w-md p-5">
         <h2 className="label-caps">Invitar acceso al portal</h2>
         <p className="mt-2 text-xs text-foreground-subtle">Recibirá un correo para fijar su contraseña y podrá entrar al portal del cliente.</p>
-        <ActionForm action={inviteUser} submitLabel="Invitar acceso al portal" successMessage="Invitación enviada." className="mt-4 flex flex-col gap-4">
+        <ActionForm action={invitePortalUser} submitLabel="Invitar acceso al portal" successMessage="Invitación enviada." className="mt-4 flex flex-col gap-4">
           <input type="hidden" name="kind" value="client" />
           <input type="hidden" name="organization_id" value={id} />
           <label className="flex flex-col gap-2">
@@ -114,8 +113,8 @@ export default async function ClientAccessPage({ params }: { params: Promise<{ i
             <TextInput name="full_name" required minLength={2} maxLength={120} autoComplete="off" />
           </label>
           <SelectField label="Rol" name="member_role" required defaultValue="client_viewer">
-            <option value="client_viewer">Lector</option>
-            <option value="client_manager">Gerente</option>
+            <option value="client_viewer">{PORTAL_ROLE_LABEL.client_viewer}</option>
+            <option value="client_manager">{PORTAL_ROLE_LABEL.client_manager}</option>
           </SelectField>
         </ActionForm>
       </aside>

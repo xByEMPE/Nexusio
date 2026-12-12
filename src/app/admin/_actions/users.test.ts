@@ -222,3 +222,56 @@ describe("setMemberRole", () => {
     expect(m.createSessionClient).not.toHaveBeenCalled();
   });
 });
+
+describe("invitePortalUser", () => {
+  const ORG = "22222222-2222-4222-8222-222222222222";
+  const form = (fields: Record<string, string>) => {
+    const f = new FormData();
+    for (const [k, v] of Object.entries(fields)) f.set(k, v);
+    return f;
+  };
+  const base = { kind: "client", organization_id: ORG, email: "ger@cliente.mx", full_name: "Gerente Uno" };
+  const load = async () => {
+    vi.resetModules();
+    const invite = await import("@/lib/inspections/invite");
+    const mocked = vi.mocked(invite.inviteWithAccess);
+    mocked.mockResolvedValue({ ok: true } as never);
+    return { invitePortalUser: (await import("./users")).invitePortalUser, inviteWithAccess: mocked };
+  };
+  const ROLE_MESSAGE = "Elige un rol del portal: Gerente o Lector.";
+
+  beforeEach(() => {
+    m.createSessionClient.mockResolvedValue({});
+  });
+
+  it.each(["client_manager", "client_viewer"])("%s: invita con ese rol", async (role) => {
+    const { invitePortalUser, inviteWithAccess } = await load();
+    expect(await invitePortalUser(form({ ...base, member_role: role }))).toEqual({ ok: true });
+    expect(inviteWithAccess).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ member_role: role }), expect.anything());
+  });
+
+  it.each([["client_pilot"], [""], ["admin"]])("member_role %j fabricado: rechazado sin invitar", async (role) => {
+    const { invitePortalUser, inviteWithAccess } = await load();
+    expect(await invitePortalUser(form({ ...base, member_role: role }))).toEqual({ ok: false, message: ROLE_MESSAGE });
+    expect(inviteWithAccess).not.toHaveBeenCalled();
+  });
+
+  it("kind staff fabricado: rechazado sin invitar", async () => {
+    const { invitePortalUser, inviteWithAccess } = await load();
+    expect(await invitePortalUser(form({ ...base, kind: "staff", platform_role: "admin", member_role: "client_viewer" }))).toEqual({
+      ok: false,
+      message: ROLE_MESSAGE,
+    });
+    expect(inviteWithAccess).not.toHaveBeenCalled();
+  });
+
+  it("no-admin: rechaza antes de validar o invitar", async () => {
+    m.requireAdminAction.mockResolvedValue({ error: { ok: false, message: "No tienes permiso para esta acción." } });
+    const { invitePortalUser, inviteWithAccess } = await load();
+    expect(await invitePortalUser(form({ ...base, member_role: "client_pilot" }))).toEqual({
+      ok: false,
+      message: "No tienes permiso para esta acción.",
+    });
+    expect(inviteWithAccess).not.toHaveBeenCalled();
+  });
+});

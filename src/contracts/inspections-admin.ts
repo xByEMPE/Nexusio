@@ -24,6 +24,10 @@ export const LicenseInputSchema = z.object({
 });
 export type LicenseInput = z.infer<typeof LicenseInputSchema>;
 
+/** Roles de miembro con acceso al portal web (Gerente y Lector). El piloto (`client_pilot`) solo usa la app. */
+export const PORTAL_MEMBER_ROLES = ["client_manager", "client_viewer"] as const;
+export type PortalMemberRole = (typeof PORTAL_MEMBER_ROLES)[number];
+
 export const InviteUserSchema = z
   .object({
     email: z.email(),
