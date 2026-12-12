@@ -10,7 +10,7 @@ export const NEW_SITE = NEW_SITE_VALUE;
 
 type Option = { id: string; label: string; detail?: string; group: string };
 
-const GROUP_OWN = "Parques de la organización";
+const GROUP_OWN = "Parques del cliente";
 const GROUP_CATALOG = "Catálogo NEXUS";
 const GROUP_NEW = "Otro";
 

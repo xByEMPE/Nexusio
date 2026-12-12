@@ -3,6 +3,7 @@
  * Filtros, consulta, autorización y formato legible. Nada aquí toca la red: lo prueba vitest.
  * Solo se muestran columnas de una lista blanca por tabla (nunca correos, tokens ni hashes).
  */
+import { SERVICE_MODE_LABEL } from "@/lib/admin/labels";
 import { HISTORY_FIELD_LABEL, pickAllowedFields } from "./history";
 import { ASSET_KIND_LABEL, INSPECTION_STATUS_LABEL, PROJECT_STATUS_LABEL, SITE_KIND_LABEL } from "./labels";
 
@@ -40,8 +41,8 @@ export const ENTITY_GROUPS = [
   { key: "finding_type", label: "Tipo de daño", tables: ["finding_types"] },
   { key: "comment", label: "Comentario", tables: ["comments"] },
   { key: "user", label: "Usuario", tables: ["profiles"] },
-  { key: "organization", label: "Organización", tables: ["organizations"] },
-  { key: "membership", label: "Miembro de organización", tables: ["organization_members"] },
+  { key: "organization", label: "Cliente", tables: ["organizations"] },
+  { key: "membership", label: "Miembro del cliente", tables: ["organization_members"] },
   { key: "assignment", label: "Asignación a proyecto", tables: ["project_assignments"] },
   { key: "project_site", label: "Sitio del proyecto", tables: ["project_sites"] },
 ] as const;
@@ -203,7 +204,7 @@ const INSPECTION_KIND: Record<string, string> = { wind_blade: "Palas", solar: "S
 
 const FIELD_SPECS: Record<string, Record<string, FieldSpec>> = {
   projects: {
-    organization_id: { label: "Organización", ref: "organization" },
+    organization_id: { label: "Cliente", ref: "organization" },
     name: { label: "Nombre" },
     code: { label: "Código" },
     status: { label: "Estado", map: PROJECT_STATUS_LABEL },
@@ -212,14 +213,18 @@ const FIELD_SPECS: Record<string, Record<string, FieldSpec>> = {
   },
   project_sites: { site_id: { label: "Sitio", ref: "site" } },
   project_assignments: { user_id: { label: "Persona", ref: "user" } },
-  organizations: { name: { label: "Nombre" }, slug: { label: "Identificador" } },
+  organizations: {
+    name: { label: "Nombre" },
+    slug: { label: "Identificador" },
+    service_mode: { label: "Tipo de contrato", map: SERVICE_MODE_LABEL },
+  },
   organization_members: {
-    organization_id: { label: "Organización", ref: "organization" },
+    organization_id: { label: "Cliente", ref: "organization" },
     user_id: { label: "Persona", ref: "user" },
     role: { label: "Rol", map: MEMBER_ROLE },
   },
   sites: {
-    organization_id: { label: "Organización", ref: "organization" },
+    organization_id: { label: "Cliente", ref: "organization" },
     kind: { label: "Tipo", map: SITE_KIND_LABEL },
     name: { label: "Nombre" },
     lat: { label: "Latitud" },
@@ -228,7 +233,7 @@ const FIELD_SPECS: Record<string, Record<string, FieldSpec>> = {
     city: { label: "Municipio" },
   },
   assets: {
-    organization_id: { label: "Organización", ref: "organization" },
+    organization_id: { label: "Cliente", ref: "organization" },
     site_id: { label: "Sitio", ref: "site" },
     kind: { label: "Tipo", map: ASSET_KIND_LABEL },
     name: { label: "Nombre" },
@@ -409,7 +414,7 @@ function formatValue(spec: FieldSpec, value: unknown, l: ActivityLookups): strin
   if (typeof value === "string") {
     if (spec.map) return spec.map[value] ?? value;
     if (spec.ref === "user") return userName(value, l);
-    if (spec.ref === "organization") return l.organizations.get(value) ?? "organización eliminada";
+    if (spec.ref === "organization") return l.organizations.get(value) ?? "cliente eliminado";
     if (spec.ref === "site") return l.sites.get(value) ?? "sitio eliminado";
     if (spec.ref === "findingType") return l.findingTypes.get(value) ?? "tipo eliminado";
     return value;

@@ -131,24 +131,24 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
   let orgName: string;
   if (v.org.mode === "existing") {
     const { data: org, error } = await sb.from("organizations").select("id, name").eq("id", v.org.id).maybeSingle();
-    if (error || !org) return stop("organization", "Organización", "No se encontró la organización.");
+    if (error || !org) return stop("organization", "Cliente", "No se encontró el cliente.");
     orgId = org.id;
     orgName = org.name;
-    add("organization", "Organización", "reused", `«${org.name}» (existente).`);
+    add("organization", "Cliente", "reused", `«${org.name}» (existente).`);
   } else {
     const { data: found } = await sb.from("organizations").select("id, name").eq("slug", v.org.slug).maybeSingle();
     if (found) {
       const d = decideOrganization(found.name, v.org.name);
-      if (d.action === "stop") return stop("organization", "Organización", d.message);
+      if (d.action === "stop") return stop("organization", "Cliente", d.message);
       orgId = found.id;
       orgName = found.name;
-      add("organization", "Organización", "reused", `«${found.name}» ya existía con el identificador ${v.org.slug}.`);
+      add("organization", "Cliente", "reused", `«${found.name}» ya existía con el identificador ${v.org.slug}.`);
     } else {
       const { data, error } = await sb.from("organizations").insert({ name: v.org.name, slug: v.org.slug }).select("id").single();
-      if (error || !data) return stop("organization", "Organización", dupOr(error, "No se pudo crear la organización."));
+      if (error || !data) return stop("organization", "Cliente", dupOr(error, "No se pudo crear el cliente."));
       orgId = data.id;
       orgName = v.org.name;
-      add("organization", "Organización", "created", `«${v.org.name}» (${v.org.slug}).`);
+      add("organization", "Cliente", "created", `«${v.org.name}» (${v.org.slug}).`);
     }
   }
 
@@ -167,8 +167,8 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
       .eq("name", values.name)
       .maybeSingle();
     if (found) {
-      if (found.kind !== "wind_farm") return stop("site", "Sitio", `Ya existe «${found.name}» en la organización, pero no es un parque eólico.`);
-      add("site", "Sitio", "reused", `«${found.name}» ya existía en la organización.`);
+      if (found.kind !== "wind_farm") return stop("site", "Parque", `Ya existe «${found.name}» en el cliente, pero no es un parque eólico.`);
+      add("site", "Parque", "reused", `«${found.name}» ya existía en el cliente.`);
       return { id: found.id, created: false };
     }
     const { data, error } = await sb
@@ -184,39 +184,39 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
       })
       .select("id")
       .single();
-    if (error || !data) return stop("site", "Sitio", dupOr(error, "No se pudo crear el sitio."));
-    add("site", "Sitio", "created", createdDetail);
+    if (error || !data) return stop("site", "Parque", dupOr(error, "No se pudo crear el parque."));
+    add("site", "Parque", "created", createdDetail);
     return { id: data.id, created: true };
   };
   if (v.site.mode === "existing") {
     const { data: site } = await sb.from("sites").select("id, name, kind, organization_id").eq("id", v.site.id).maybeSingle();
-    if (!site) return stop("site", "Sitio", "No se encontró el sitio.");
-    if (site.organization_id !== orgId) return stop("site", "Sitio", "El sitio pertenece a otra organización.");
-    if (site.kind !== "wind_farm") return stop("site", "Sitio", "El sitio elegido no es un parque eólico.");
+    if (!site) return stop("site", "Parque", "No se encontró el parque.");
+    if (site.organization_id !== orgId) return stop("site", "Parque", "El parque pertenece a otro cliente.");
+    if (site.kind !== "wind_farm") return stop("site", "Parque", "El parque elegido no es un parque eólico.");
     siteId = site.id;
-    add("site", "Sitio", "reused", `«${site.name}» (existente).`);
+    add("site", "Parque", "reused", `«${site.name}» (existente).`);
   } else if (v.site.mode === "catalog") {
     // El parque debe pertenecer a la organización del catálogo (si no, se rechaza: no se copian parques ajenos).
     const { data: catOrg } = await sb.from("organizations").select("id, name").eq("slug", catalogOrgSlug()).maybeSingle();
-    if (!catOrg) return stop("site", "Sitio", "El catálogo de parques no está disponible.");
+    if (!catOrg) return stop("site", "Parque", "El catálogo de parques no está disponible.");
     const { data: src } = await sb
       .from("sites")
       .select("id, name, kind, organization_id, state, city, lat, lon")
       .eq("id", v.site.catalog_site_id)
       .maybeSingle();
     if (!src || src.organization_id !== catOrg.id || src.kind !== "wind_farm") {
-      return stop("site", "Sitio", "El parque elegido no pertenece al catálogo NEXUS.");
+      return stop("site", "Parque", "El parque elegido no pertenece al catálogo NEXUS.");
     }
     const { data: machines, error: machinesErr } = await sb
       .from("assets")
       .select("name, wind_turbine_specs(manufacturer, model, hub_height_m, blade_length_m, rotor_diameter_m, wtgm)")
       .eq("site_id", src.id)
       .eq("kind", "wind_turbine");
-    if (machinesErr) return stop("site", "Sitio", "No se pudieron leer las máquinas del parque del catálogo.");
+    if (machinesErr) return stop("site", "Parque", "No se pudieron leer las máquinas del parque del catálogo.");
     const specsByName = new Map((machines ?? []).map((m) => [m.name, m.wind_turbine_specs ?? null]));
     if (orgId === catOrg.id) {
       siteId = src.id;
-      add("site", "Sitio", "reused", `«${src.name}» (catálogo, misma organización).`);
+      add("site", "Parque", "reused", `«${src.name}» (catálogo, mismo cliente).`);
       catalog = { name: src.name, clone: false, siteCreated: false, specsByName };
     } else {
       const r = await findOrCreateSite(
@@ -235,11 +235,11 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
 
   // 3. Turbinas en lote (las que ya existen en el sitio se reutilizan)
   const { data: existing, error: existingErr } = await sb.from("assets").select("id, name, kind, code, lat, lon").eq("site_id", siteId);
-  if (existingErr) return stop("turbines", "Turbinas", "No se pudieron leer las turbinas del sitio.");
+  if (existingErr) return stop("turbines", "Turbinas", "No se pudieron leer las turbinas del parque.");
   const byName = new Map((existing ?? []).map((a) => [a.name, a]));
   const wrongKind = v.turbines.filter((t) => byName.get(t.name) && byName.get(t.name)!.kind !== "wind_turbine");
   if (wrongKind.length > 0) {
-    return stop("turbines", "Turbinas", `«${wrongKind[0]!.name}» ya existe en el sitio como otro tipo de activo.`);
+    return stop("turbines", "Turbinas", `«${wrongKind[0]!.name}» ya existe en el parque como otro tipo de activo.`);
   }
   const fresh = v.turbines.filter((t) => !byName.has(t.name));
   const reused = v.turbines.filter((t) => byName.has(t.name)).map((t) => ({ id: byName.get(t.name)!.id, name: t.name }));
@@ -314,7 +314,7 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
     "turbines",
     "Turbinas",
     fresh.length > 0 ? "created" : "reused",
-    `${fresh.length} creadas${reusedIds.length > 0 ? `, ${reusedIds.length} ya existían en el sitio` : ""}.`,
+    `${fresh.length} creadas${reusedIds.length > 0 ? `, ${reusedIds.length} ya existían en el parque` : ""}.`,
   );
   if (catalog) {
     const n = v.turbines.length;
@@ -324,7 +324,7 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
       "Catálogo",
       catalog.clone && (catalog.siteCreated || fresh.length > 0) ? "created" : "reused",
       catalog.clone
-        ? `Parque «${catalog.name}» ${catalog.siteCreated ? "copiado a" : "ya estaba en"} la organización «${orgName}», ${machines}${specsCopied > 0 ? `; especificaciones copiadas a ${specsCopied}` : ""}.`
+        ? `Parque «${catalog.name}» ${catalog.siteCreated ? "copiado al" : "ya estaba en el"} cliente «${orgName}», ${machines}${specsCopied > 0 ? `; especificaciones copiadas a ${specsCopied}` : ""}.`
         : `Parque «${catalog.name}» del catálogo usado directamente en «${orgName}», ${machines}.`,
     );
   }
@@ -397,13 +397,13 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
     .eq("project_id", projectId)
     .eq("site_id", siteId)
     .limit(1);
-  if (linkErr) return stop("link", "Sitio del proyecto", "No se pudo consultar el sitio del proyecto.");
+  if (linkErr) return stop("link", "Parque del proyecto", "No se pudo consultar el parque del proyecto.");
   if (linked?.length) {
-    add("link", "Sitio del proyecto", "reused", "El sitio ya estaba ligado al proyecto.");
+    add("link", "Parque del proyecto", "reused", "El parque ya estaba ligado al proyecto.");
   } else {
     const { error } = await sb.from("project_sites").insert({ project_id: projectId, site_id: siteId });
-    if (error) return stop("link", "Sitio del proyecto", "No se pudo ligar el sitio al proyecto.");
-    add("link", "Sitio del proyecto", "created", "Sitio ligado al proyecto.");
+    if (error) return stop("link", "Parque del proyecto", "No se pudo ligar el parque al proyecto.");
+    add("link", "Parque del proyecto", "created", "Parque ligado al proyecto.");
   }
 
   // 6. Cuenta de una persona: existente (se activa o promueve si no tiene rol) o invitación por correo.

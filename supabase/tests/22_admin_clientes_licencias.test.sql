@@ -1,6 +1,6 @@
 begin;
 \ir helpers.psql
-select plan(67);
+select plan(69);
 
 select w ->> 'org_a' as org_a, w ->> 'org_b' as org_b, w ->> 'project_a' as project_a, w ->> 'project_b' as project_b,
   w ->> 'asset_a' as asset_a, w ->> 'site_a' as site_a,
@@ -90,6 +90,12 @@ select is((public.admin_client_overview(:'org_a') -> 'totals' ->> 'active_contro
 select is((public.admin_client_overview(:'org_a') -> 'totals' ->> 'pilots')::int, 1, 'one pilot');
 select is((public.admin_client_overview(:'org_b') -> 'projects' -> 0 -> 'license'), 'null'::jsonb, 'org_b project without license');
 
+-- 'AC-1 ' (espacio al final) es el mismo dron que 'AC-1'
+select tests.logout();
+insert into public.pilot_flight_logs (id, user_id, seconds, started_at, source, project_id, aircraft_serial)
+  values (gen_random_uuid(), :'pilot_a', 60, '2026-12-01T16:00:00Z', 'app', :'project_a', 'AC-1 ');
+select tests.login_as(:'admin');
+select is(jsonb_array_length(public.admin_client_equipment(:'org_a') -> 'drones'), 2, 'trailing space: same drone');
 select is((select array_agg(d ->> 'aircraft_serial' order by d ->> 'aircraft_serial')
            from jsonb_array_elements(public.admin_client_equipment(:'org_a') -> 'drones') d),
           array['AC-1','AC-2'], 'client drones: no AC-9, no AC-0');
@@ -112,6 +118,10 @@ select isnt((select revoked_at from public.license_controllers where id = :'ctrl
 select is(tests.affected(format('update public.organizations set service_mode = ''app_only'' where id = %L', :'org_a')), 1::bigint,
   'admin edits service_mode');
 select tests.logout();
+select ok(exists(select 1 from public.change_log
+    where table_name = 'organizations' and action = 'update' and row_id = :'org_a'::uuid and actor_id = :'admin'::uuid
+      and old ->> 'service_mode' = 'full_platform' and new ->> 'service_mode' = 'app_only'),
+  'service_mode change reaches the activity log');
 
 -- Permisos: ni personal ni cliente ni piloto llaman las RPC de admin
 select tests.login_as(:'tech_a');

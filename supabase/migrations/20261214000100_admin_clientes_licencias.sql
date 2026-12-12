@@ -7,6 +7,11 @@ create type public.client_service_mode as enum ('app_only', 'full_platform');
 alter table public.organizations
   add column service_mode public.client_service_mode not null default 'full_platform';
 
+-- El cambio de tipo de contrato queda en el Registro de cambios (antes solo se auditaban name y slug)
+drop trigger organizations_audit on public.organizations;
+create trigger organizations_audit after insert or update or delete on public.organizations
+  for each row execute function private.audit_change('name', 'slug', 'service_mode');
+
 -- Saldo de la licencia de un proyecto. Sin licencia: todo en 0 y license null.
 create or replace function public.admin_license_overview(p_project uuid) returns jsonb
 language plpgsql stable security definer set search_path = '' as $$
@@ -112,7 +117,7 @@ begin
     'drones', coalesce((select jsonb_agg(jsonb_build_object('aircraft_serial', d.serial, 'last_seen_at', d.last_seen_at)
         order by d.last_seen_at desc nulls last, d.serial)
       from (
-        select s.serial, max(s.seen_at) as last_seen_at
+        select btrim(s.serial) as serial, max(s.seen_at) as last_seen_at
         from (
           select u.aircraft_serial as serial, coalesce(u.confirmed_at, u.completed_at, u.reserved_at) as seen_at
           from public.license_usages u
@@ -126,7 +131,7 @@ begin
           where pj.organization_id = p_org
         ) s
         where nullif(btrim(s.serial), '') is not null
-        group by s.serial
+        group by btrim(s.serial)
       ) d), '[]'::jsonb));
 end $$;
 

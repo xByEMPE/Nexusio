@@ -29,11 +29,11 @@ function titleFor(kind: DeletionKind, projectId: string | null): string {
 }
 
 const KEEPS: Record<DeletionKind, string> = {
-  inspection: "Se conservan la máquina, el sitio, el proyecto, la organización y el historial de cambios.",
+  inspection: "Se conservan la máquina, el parque, el proyecto, el cliente y el historial de cambios.",
   asset_inspections:
-    "Se conservan la máquina, el sitio, los proyectos, la organización y el historial de cambios.",
+    "Se conservan la máquina, el parque, los proyectos, el cliente y el historial de cambios.",
   project:
-    "Se conservan los sitios, las máquinas, la organización, los usuarios y el historial de cambios. Se borran el proyecto, sus sitios ligados, sus asignaciones y todas sus inspecciones.",
+    "Se conservan los parques, las máquinas, el cliente, los usuarios y el historial de cambios. Se borran el proyecto, sus parques ligados, sus asignaciones y todas sus inspecciones.",
 };
 
 export type DeleteDialogProps = {
@@ -235,7 +235,7 @@ export function DeleteDialog({ kind, id, projectId = null, label, pending = fals
                   <li>{preview.findings} {preview.findings === 1 ? "daño" : "daños"}</li>
                   <li>{preview.comments} {preview.comments === 1 ? "comentario" : "comentarios"}</li>
                   <li>{formatBytes(preview.bytes)} en archivos ({preview.objects})</li>
-                  {kind === "project" && <li>{preview.project_sites} sitios ligados</li>}
+                  {kind === "project" && <li>{preview.project_sites} parques ligados</li>}
                   {kind === "project" && <li>{preview.assignments} asignaciones</li>}
                 </ul>
                 {kind === "asset_inspections" && preview.projects.length > 0 && (

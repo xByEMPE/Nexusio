@@ -208,7 +208,7 @@ describe("createFieldProject con parque del catálogo", () => {
     expect(db.tables.assets!.filter((a) => a.site_id === VG)).toHaveLength(5);
     const step = r.steps.find((s) => s.key === "catalog")!;
     expect(step).toMatchObject({ status: "created" });
-    expect(step.detail).toContain("«Vicente Guerrero» copiado a la organización «Cliente Norte», 3 máquinas");
+    expect(step.detail).toContain("«Vicente Guerrero» copiado al cliente «Cliente Norte», 3 máquinas");
     expect(r.steps.find((s) => s.key === "site")).toMatchObject({ status: "created" });
   });
 
@@ -242,7 +242,7 @@ describe("createFieldProject con parque del catálogo", () => {
     expect(clientAssets().every((a) => a.site_id === CLIENT_SITE)).toBe(true);
     expect(clientAssets()).toHaveLength(3);
     expect(r.steps.find((s) => s.key === "site")).toMatchObject({ status: "reused" });
-    expect(r.steps.find((s) => s.key === "catalog")!.detail).toContain("ya estaba en la organización");
+    expect(r.steps.find((s) => s.key === "catalog")!.detail).toContain("ya estaba en el cliente");
   });
 
   it("máquinas ya existentes: conservan sus especificaciones; las que no tenían reciben las del catálogo", async () => {
@@ -309,7 +309,7 @@ describe("createFieldProject con parque del catálogo", () => {
     const link = db.tables.project_sites!;
     expect(link).toHaveLength(1);
     expect(link[0]!.site_id).toBe(VG);
-    expect(r.steps.find((s) => s.key === "site")!.detail).toContain("catálogo, misma organización");
+    expect(r.steps.find((s) => s.key === "site")!.detail).toContain("catálogo, mismo cliente");
     expect(r.steps.find((s) => s.key === "catalog")).toMatchObject({ status: "reused" });
   });
 

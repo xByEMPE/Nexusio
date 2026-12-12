@@ -19,7 +19,7 @@ export function decideOrganization(foundName: string, submittedName: string): De
   if (normalizeName(foundName) === normalizeName(submittedName)) return { action: "continue" };
   return {
     action: "stop",
-    message: `El identificador ya pertenece a “${foundName}”. Usa otro identificador o elige esa organización de la lista.`,
+    message: `El identificador ya pertenece a “${foundName}”. Usa otro identificador o elige ese cliente de la lista.`,
   };
 }
 
@@ -91,7 +91,7 @@ export function reusedTurbinesWarning(
   });
   const base = `${reused.length} ${reused.length === 1 ? "turbina ya existía y se reutilizó" : "turbinas ya existían y se reutilizaron"}; no se modificaron sus datos.`;
   return differ.length > 0
-    ? `${base} ${differ.length} traían código o coordenadas distintos (${differ.slice(0, 3).map((t) => t.name).join(", ")}${differ.length > 3 ? "…" : ""}): edítalas en el sitio si hace falta.`
+    ? `${base} ${differ.length} traían código o coordenadas distintos (${differ.slice(0, 3).map((t) => t.name).join(", ")}${differ.length > 3 ? "…" : ""}): edítalas en el parque si hace falta.`
     : base;
 }
 

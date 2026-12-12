@@ -201,12 +201,12 @@ export function FieldProjectForm({
                   {o.name}
                 </option>
               ))}
-              <option value={NEW}>+ Nueva organización</option>
+              <option value={NEW}>+ Nuevo cliente</option>
             </select>
           </Labeled>
           {orgIsNew && (
             <div className="grid gap-3 sm:grid-cols-2">
-              <Labeled label="Nombre de la organización">
+              <Labeled label="Nombre del cliente">
                 <TextInput name="org_name" required minLength={2} maxLength={120} />
               </Labeled>
               <Labeled label="Identificador" hint="Minúsculas, números y guiones.">
@@ -219,7 +219,7 @@ export function FieldProjectForm({
               label="Parque eólico"
               hint={
                 catalogSites.length > 0
-                  ? `Busca entre los parques de la organización y el catálogo NEXUS (${catalogSites.length} parques). Un parque del catálogo se copia a la organización con sus máquinas y especificaciones.`
+                  ? `Busca entre los parques del cliente y el catálogo NEXUS (${catalogSites.length} parques). Un parque del catálogo se copia al cliente con sus máquinas y especificaciones.`
                   : undefined
               }
             >
