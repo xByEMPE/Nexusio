@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
-import { homePathFor } from "./viewer";
+import { homePathFor, portalMemberships } from "./viewer";
 
 describe("homePathFor", () => {
   it("administración por correo sin rol de plataforma entra al panel de solicitudes", () => {
@@ -33,5 +33,32 @@ describe("homePathFor", () => {
     expect(
       homePathFor({ platformRole: null, memberships: [{ organizationId: "o", role: "client_manager" }], isAdminEmail: false }, false),
     ).toBeNull();
+  });
+  it("cuenta solo de piloto no entra al portal", () => {
+    expect(
+      homePathFor({ platformRole: null, memberships: [{ organizationId: "o", role: "client_pilot" }], isAdminEmail: false }, true),
+    ).toBeNull();
+  });
+  it("piloto y lector a la vez sí entra al portal", () => {
+    expect(
+      homePathFor(
+        {
+          platformRole: null,
+          memberships: [
+            { organizationId: "o", role: "client_pilot" },
+            { organizationId: "o2", role: "client_viewer" },
+          ],
+          isAdminEmail: false,
+        },
+        true,
+      ),
+    ).toBe("/portal");
+  });
+});
+
+describe("portalMemberships", () => {
+  it("descarta las membresías de piloto", () => {
+    const viewer = { organizationId: "o2", role: "client_viewer" as const };
+    expect(portalMemberships([{ organizationId: "o", role: "client_pilot" }, viewer])).toEqual([viewer]);
   });
 });

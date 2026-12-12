@@ -12,7 +12,7 @@ import { removeMembership } from "../../actions/users";
 
 export const metadata = { title: "Organización" };
 
-const ROLE_LABEL = { client_manager: "Gerente", client_viewer: "Lector" } as const;
+const ROLE_LABEL = { client_manager: "Gerente", client_viewer: "Lector", client_pilot: "Piloto" } as const;
 
 export default async function OrganizationDetailPage({ params }: { params: Promise<{ id: string }> }) {
   assertInspectionsEnabled();

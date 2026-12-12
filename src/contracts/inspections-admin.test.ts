@@ -42,6 +42,16 @@ describe("InviteUserSchema", () => {
     });
     expect(r.success).toBe(true);
   });
+  test("acepta cliente con rol de piloto", () => {
+    const r = InviteUserSchema.safeParse({
+      email: "a@b.co",
+      full_name: "Ana Pérez",
+      kind: "client",
+      organization_id: ORG,
+      member_role: "client_pilot",
+    });
+    expect(r.success).toBe(true);
+  });
   test("rechaza cliente sin organización", () => {
     const r = InviteUserSchema.safeParse({ email: "a@b.co", full_name: "Ana Pérez", kind: "client", member_role: "client_viewer" });
     expect(r.success).toBe(false);
