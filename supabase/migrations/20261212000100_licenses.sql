@@ -40,7 +40,8 @@ create table public.license_leases (
   status public.lease_status not null default 'open',
   issued_at timestamptz not null default now(),
   closed_at timestamptz,
-  returned int not null default 0 check (returned >= 0)
+  returned int not null default 0 check (returned >= 0),
+  unique (id, license_id)
 );
 -- Un solo lote abierto por control
 create unique index license_leases_one_open on public.license_leases (license_id, rc_serial) where status = 'open';
@@ -52,14 +53,16 @@ create table public.license_usages (
   asset_id uuid not null references public.assets (id),
   method public.flight_method,
   state public.license_usage_state not null,
-  lease_id uuid references public.license_leases (id),
+  lease_id uuid,
   rc_serial text,
   aircraft_serial text,
   overage boolean not null default false,
-  reserved_at timestamptz not null default now(),
+  reserved_at timestamptz,
   completed_at timestamptz,
   confirmed_at timestamptz,
-  unique (license_id, asset_id)
+  unique (license_id, asset_id),
+  -- El lote debe ser de la misma licencia (lease_id nulo: MATCH SIMPLE omite la comprobación)
+  foreign key (lease_id, license_id) references public.license_leases (id, license_id)
 );
 create index license_usages_lease_idx on public.license_usages (lease_id);
 
@@ -67,14 +70,15 @@ create index license_usages_lease_idx on public.license_usages (lease_id);
 create table public.license_events (
   client_event_id uuid primary key,
   license_id uuid not null references public.licenses (id) on delete cascade,
-  lease_id uuid references public.license_leases (id),
+  lease_id uuid,
   asset_id uuid,
   type text not null check (type in ('reserved', 'completed')),
   method public.flight_method,
   at timestamptz,
   aircraft_serial text,
   anomaly text,
-  received_at timestamptz not null default now()
+  received_at timestamptz not null default now(),
+  foreign key (lease_id, license_id) references public.license_leases (id, license_id)
 );
 
 create trigger licenses_updated_at before update on public.licenses
@@ -114,7 +118,7 @@ create or replace function public.license_release_forfeited(p_lease uuid) return
 language plpgsql security definer set search_path = '' as $$
 declare v_lease public.license_leases; v_free int;
 begin
-  if not private.is_admin() then raise exception 'solo el administrador' using errcode = '42501'; end if;
+  if not private.is_admin() then raise exception 'not_allowed' using errcode = '42501'; end if;
   select * into v_lease from public.license_leases where id = p_lease for update;
   if not found or v_lease.status <> 'forfeited' then
     raise exception 'lease_not_forfeited' using errcode = 'P0001';
@@ -127,7 +131,7 @@ end $$;
 create or replace function public.license_release_reservation(p_usage uuid) returns void
 language plpgsql security definer set search_path = '' as $$
 begin
-  if not private.is_admin() then raise exception 'solo el administrador' using errcode = '42501'; end if;
+  if not private.is_admin() then raise exception 'not_allowed' using errcode = '42501'; end if;
   delete from public.license_usages where id = p_usage and state = 'reserved';
   if not found then raise exception 'usage_not_reserved' using errcode = 'P0001'; end if;
 end $$;

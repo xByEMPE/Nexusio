@@ -1,6 +1,6 @@
 begin;
 \ir helpers.psql
-select plan(31);
+select plan(36);
 
 select w ->> 'org_a' as org_a, w ->> 'project_a' as project_a, w ->> 'project_b' as project_b,
   w ->> 'asset_a' as asset_a, w ->> 'site_a' as site_a, w ->> 'org_b' as org_b,
@@ -22,6 +22,12 @@ select id as wtg4 from public.assets where name = 'WTG-04' and site_id = :'site_
 insert into public.licenses (project_id, package, machines_total, max_controllers)
   values (:'project_a', 'b_integral', 4, 2) returning id as lic \gset
 
+-- Filas de apoyo (se borran tras las lecturas) para que las negaciones del piloto sean significativas
+insert into public.license_controllers (license_id, rc_serial, install_id) values (:'lic', 'RC-SEED', gen_random_uuid());
+insert into public.license_leases (license_id, rc_serial, install_id, permits) values (:'lic', 'RC-SEED', gen_random_uuid(), 0) returning id as seed_lease \gset
+insert into public.license_usages (license_id, project_id, asset_id, state) values (:'lic', :'project_a', :'asset_a', 'reserved');
+insert into public.license_events (client_event_id, license_id, type) values (gen_random_uuid(), :'lic', 'reserved');
+
 -- Lectura y escritura por rol
 select tests.login_as(:'pilot_a');
 select is((select count(*) from public.licenses), 1::bigint, 'pilot_a lee la licencia de su proyecto');
@@ -34,6 +40,16 @@ select throws_ok(format('insert into public.license_usages (license_id, project_
   '42501', null, 'pilot_a no inserta usos');
 select throws_ok(format('select public.license_release_forfeited(%L)', gen_random_uuid()), '42501', null, 'pilot_a no libera lotes perdidos');
 select tests.logout();
+select tests.login_as(:'admin');
+select ok((select count(*) from public.license_controllers) > 0, 'admin lee controles');
+select ok((select count(*) from public.license_leases) > 0, 'admin lee lotes');
+select ok((select count(*) from public.license_usages) > 0, 'admin lee usos');
+select ok((select count(*) from public.license_events) > 0, 'admin lee eventos');
+select tests.logout();
+delete from public.license_events;
+delete from public.license_usages;
+delete from public.license_leases;
+delete from public.license_controllers;
 select tests.login_as(:'tech_a');
 select is((select count(*) from public.licenses), 1::bigint, 'tech_a lee la licencia de su proyecto');
 select tests.logout();
@@ -58,6 +74,8 @@ select is(private.license_available(:'lic'), 4, 'sin nada, saldo = total');
 insert into public.license_leases (license_id, rc_serial, install_id, permits) values (:'lic', 'RC-1', gen_random_uuid(), 3) returning id as lease \gset
 insert into public.license_usages (license_id, project_id, asset_id, state, lease_id, method)
   values (:'lic', :'project_a', :'asset_a', 'reserved', :'lease', 'three_stop') returning id as u1 \gset
+select throws_ok(format('insert into public.license_usages (license_id, project_id, asset_id, state, lease_id) values (%L, %L, %L, ''reserved'', %L)',
+  (select id from public.licenses where project_id = :'project_b'), :'project_b', :'wtg3', :'lease'), '23503', null, 'un uso no usa el lote de otra licencia');
 select is(private.lease_consumed(:'lease'), 1, 'un uso consume del lote');
 select is(private.license_available(:'lic'), 1, 'lote abierto de 3 con 1 uso: 4 - 1 - 2 = 1');
 update public.license_leases set status = 'forfeited' where id = :'lease';
