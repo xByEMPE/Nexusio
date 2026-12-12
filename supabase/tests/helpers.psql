@@ -75,7 +75,7 @@ begin
   insert into public.projects (organization_id, name, code) values (v_org_b, 'Proyecto B', 'PB') returning id into v_project_b;
   insert into public.project_sites (project_id, site_id) values (v_project_a, v_site_a), (v_project_b, v_site_b);
   insert into public.project_assignments (project_id, user_id) values
-    (v_project_a, v_tech_a), (v_project_a, v_service_a), (v_project_b, v_tech_b);
+    (v_project_a, v_tech_a), (v_project_a, v_service_a), (v_project_b, v_tech_b), (v_project_a, v_viewer_a);
   insert into public.inspections (project_id, asset_id, kind, blade_length_m) values (v_project_a, v_asset_a, 'wind_blade', 61.2) returning id into v_insp_a;
   insert into public.inspections (project_id, asset_id, kind, blade_length_m) values (v_project_b, v_asset_b, 'wind_blade', 61.2) returning id into v_insp_b;
 
