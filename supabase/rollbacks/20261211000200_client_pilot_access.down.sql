@@ -1,5 +1,21 @@
 -- Revierte 20261211000200_client_pilot_access.sql: restaura las definiciones de 20261111000100/20261111000200.
--- Las asignaciones de pilotos que existan se borran (la política anterior no las deja ver ni el guardia las admite).
+-- Se borran las membresías y asignaciones de pilotos que existan.
+-- Se borran las membresías client_pilot: con is_org_member restaurado (roles null = cualquier rol) un piloto
+-- leería todo lo de su organización, incluidos los daños confirmados.
+delete from public.organization_members where role = 'client_pilot';
+
+drop policy if exists comments_select on public.comments;
+create policy comments_select on public.comments for select to authenticated
+  using (private.can_read_project(project_id) and not private.inspection_hidden(inspection_id)
+    and (finding_id is null or exists (select 1 from public.findings f where f.id = finding_id)));
+drop policy if exists comments_update on public.comments;
+create policy comments_update on public.comments for update to authenticated
+  using (author_id = (select auth.uid()) and private.can_read_project(project_id)
+    and not private.inspection_is_deleting(inspection_id)
+    and (finding_id is null or exists (select 1 from public.findings f where f.id = comments.finding_id)))
+  with check (author_id = (select auth.uid())
+    and (finding_id is null or exists (select 1 from public.findings f where f.id = comments.finding_id)));
+
 drop trigger if exists organization_members_drop_pilot_assignments on public.organization_members;
 drop function if exists private.drop_pilot_assignments();
 

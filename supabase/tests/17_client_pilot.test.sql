@@ -1,6 +1,6 @@
 begin;
 \ir helpers.psql
-select plan(27);
+select plan(33);
 
 select w ->> 'org_a' as org_a, w ->> 'org_b' as org_b, w ->> 'project_a' as project_a, w ->> 'project_b' as project_b,
   w ->> 'inspection_a' as insp_a, w ->> 'asset_a' as asset_a, w ->> 'site_a' as site_a, w ->> 'capture_a' as cap_a,
@@ -18,10 +18,21 @@ insert into public.project_assignments (project_id, user_id) values (:'project_a
 
 -- Un daño confirmado en una inspección aprobada: lo ve el cliente, no el piloto
 select id as t_crack from public.finding_types where code = 'crack' \gset
+-- Piloto en dos organizaciones, asignado en ambas; piloto inactivo asignado a A
+select tests.create_user('pilot_multi@w.test') as pilot_multi \gset
+select tests.create_user('pilot_off@w.test') as pilot_off \gset
+select tests.add_member(:'org_a', :'pilot_multi', 'client_pilot');
+select tests.add_member(:'org_b', :'pilot_multi', 'client_pilot');
+select tests.add_member(:'org_a', :'pilot_off', 'client_pilot');
+insert into public.project_assignments (project_id, user_id) values
+  (:'project_a', :'pilot_multi'), (:'project_b', :'pilot_multi'), (:'project_a', :'pilot_off');
+update public.profiles set is_active = false where id = :'pilot_off';
 select tests.login_as(:'admin');
 update public.inspections set status = 'approved' where id = :'insp_a';
 insert into public.findings (project_id, inspection_id, capture_id, type_id, severity, region, status)
   values (:'project_a', :'insp_a', :'cap_a', :'t_crack', 3, '{"type":"box","points":[[0.1,0.1],[0.2,0.2]]}', 'confirmed');
+insert into public.comments (project_id, inspection_id, author_id, author_name, body)
+  values (:'project_a', :'insp_a', :'admin', 'Admin', 'nota interna');
 select tests.logout();
 
 -- Piloto asignado: solo lectura de su proyecto
@@ -35,6 +46,7 @@ select results_eq('select id from public.organizations', format('values (%L::uui
 select is((select count(*) from public.project_assignments where user_id = :'pilot_a'), 1::bigint, 'pilot_a ve su propia asignación');
 select is(tests.affected(format('update public.inspections set status = ''captured'' where id = %L', :'insp_a')), 0::bigint, 'pilot_a no edita inspecciones');
 select is((select count(*) from public.findings), 0::bigint, 'pilot_a no ve daños');
+select is((select count(*) from public.comments), 0::bigint, 'pilot_a no lee comentarios');
 select throws_ok(format('insert into public.comments (project_id, inspection_id, author_id, author_name, body) values (%L, %L, %L, ''P'', ''hola'')', :'project_a', :'insp_a', :'pilot_a'), '42501', null, 'pilot_a no comenta');
 select tests.logout();
 
@@ -49,6 +61,16 @@ select tests.logout();
 -- El cliente sí ve el daño confirmado (la aserción de 0 del piloto es significativa)
 select tests.login_as(:'mgr_a');
 select is((select count(*) from public.findings), 1::bigint, 'mgr_a ve el daño confirmado');
+select is((select count(*) from public.comments), 1::bigint, 'mgr_a lee el comentario');
+select tests.logout();
+select tests.login_as(:'viewer_a');
+select is((select count(*) from public.findings), 1::bigint, 'viewer_a ve el daño confirmado');
+select tests.logout();
+select tests.login_as(:'pilot_off');
+select is_empty('select 1 from public.projects', 'un piloto inactivo no ve proyectos');
+select tests.logout();
+select tests.login_as(:'pilot_multi');
+select is((select count(*) from public.projects), 2::bigint, 'pilot_multi ve sus dos proyectos asignados');
 select tests.logout();
 
 -- Reglas de asignación
@@ -64,6 +86,9 @@ update public.organization_members set role = 'client_pilot' where user_id = :'p
 insert into public.project_assignments (project_id, user_id) values (:'project_a', :'pilot_a');
 delete from public.organization_members where user_id = :'pilot_a';
 select is((select count(*) from public.project_assignments where user_id = :'pilot_a'), 0::bigint, 'al salir de la organización se borran las asignaciones');
+-- Salir de la organización A no toca la asignación del piloto en la organización B
+delete from public.organization_members where user_id = :'pilot_multi' and organization_id = :'org_a';
+select results_eq(format('select project_id from public.project_assignments where user_id = %L', :'pilot_multi'), format('values (%L::uuid)', :'project_b'), 'la asignación en otra organización sobrevive');
 select tests.logout();
 
 -- Regresión

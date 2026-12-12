@@ -85,3 +85,19 @@ begin
 end $$;
 create trigger organization_members_drop_pilot_assignments after update of role or delete on public.organization_members
   for each row execute function private.drop_pilot_assignments();
+
+-- El piloto no lee ni edita comentarios (no ve daños ni al personal de NEXUS): se sustituye can_read_project
+-- por admin, personal asignado o miembro de lectura de la organización (definiciones vigentes: 20261117000100).
+drop policy comments_select on public.comments;
+create policy comments_select on public.comments for select to authenticated
+  using ((private.is_admin() or private.is_assigned(project_id) or private.is_org_member(private.org_of_project(project_id)))
+    and not private.inspection_hidden(inspection_id)
+    and (finding_id is null or exists (select 1 from public.findings f where f.id = finding_id)));
+drop policy comments_update on public.comments;
+create policy comments_update on public.comments for update to authenticated
+  using (author_id = (select auth.uid())
+    and (private.is_admin() or private.is_assigned(project_id) or private.is_org_member(private.org_of_project(project_id)))
+    and not private.inspection_is_deleting(inspection_id)
+    and (finding_id is null or exists (select 1 from public.findings f where f.id = comments.finding_id)))
+  with check (author_id = (select auth.uid())
+    and (finding_id is null or exists (select 1 from public.findings f where f.id = comments.finding_id)));
