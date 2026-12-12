@@ -103,6 +103,15 @@ describe("saveLicense", () => {
     expect(upd.update).toHaveBeenCalledWith({ package: "a_one_stop", machines_total: 8, max_controllers: 2, lease_size: 10 });
   });
 
+  it("licencia existente y lote vacío: conserva el lote actual (no lo manda en la actualización)", async () => {
+    useTable("projects", query({ data: { organization_id: ORG, licenses: { id: LICENSE, status: "active", machines_total: 5 } }, error: null }));
+    const upd = query({ data: [{ id: LICENSE }], error: null });
+    useTable("licenses", upd);
+    const { saveLicense } = await load();
+    expect(await saveLicense(form({ ...base, lease_size: "" }))).toEqual({ ok: true });
+    expect(upd.update).toHaveBeenCalledWith({ package: "a_one_stop", machines_total: 8, max_controllers: 2 });
+  });
+
   it("no-admin: rechazado antes de tocar la base", async () => {
     m.requireAdminAction.mockResolvedValue({ error: { ok: false, message: "No tienes permiso para esta acción." } });
     const { saveLicense } = await load();
@@ -198,6 +207,22 @@ describe("saldo", () => {
       message: "Este lote ya se devolvió o ya no está perdido.",
     });
     expect(m.rpc).toHaveBeenCalledWith("license_release_forfeited", { p_lease: LEASE });
+  });
+  it("releaseForfeited con la RPC devolviendo 0: «ya se devolvió»", async () => {
+    useTable("license_leases", query(scope));
+    m.rpc.mockResolvedValue({ data: 0, error: null });
+    const { releaseForfeited } = await load();
+    expect(await releaseForfeited(form({ lease_id: LEASE }))).toEqual({
+      ok: false,
+      message: "Este lote ya se devolvió o ya no está perdido.",
+    });
+    expect(m.revalidatePath).not.toHaveBeenCalled();
+  });
+  it("releaseForfeited con la RPC devolviendo 3: ok", async () => {
+    useTable("license_leases", query(scope));
+    m.rpc.mockResolvedValue({ data: 3, error: null });
+    const { releaseForfeited } = await load();
+    expect(await releaseForfeited(form({ lease_id: LEASE }))).toEqual({ ok: true });
   });
   it("releaseReservation: llama la RPC con el uso", async () => {
     useTable("license_usages", query({ data: { project_id: PROJECT, projects: { organization_id: ORG } }, error: null }));

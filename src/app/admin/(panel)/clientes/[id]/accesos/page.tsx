@@ -65,7 +65,7 @@ export default async function ClientAccessPage({ params }: { params: Promise<{ i
                         fields={{ organization_id: id, user_id: m.user_id }}
                         label="Quitar del cliente"
                         title="Quitar del cliente"
-                        message={`${name} deja de tener acceso al portal de ${org.name}. La cuenta no se elimina: queda en «Cuentas sin acceso» del Equipo NEXUS.`}
+                        message={`${name} deja de tener acceso al portal de ${org.name}. La cuenta no se elimina: si no tiene otro acceso, quedará en «Cuentas sin acceso» del Equipo NEXUS.`}
                         confirmLabel="Quitar del cliente"
                       />
                       {p?.email && <DeleteUserDialog userId={p.id} email={p.email} name={name} />}

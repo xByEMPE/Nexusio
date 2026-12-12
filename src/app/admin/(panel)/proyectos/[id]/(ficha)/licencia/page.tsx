@@ -133,11 +133,12 @@ export default async function ProjectLicensePage({
   const activeControllers = controllers?.filter((c) => !c.revoked_at).length ?? 0;
 
   // Turbinas sin usar de cada lote perdido = permisos − consumidos (usos del lote) − devueltos.
+  // Si el conteo falla, `unused` es null: se muestra «—» y no se ofrece devolver.
   const lostLeases = leases.data
     ? await Promise.all(
         leases.data.map(async (l) => {
-          const { count } = await sb.from("license_usages").select("id", { count: "exact", head: true }).eq("lease_id", l.id);
-          return { ...l, unused: Math.max(0, l.permits - (count ?? 0) - l.returned) };
+          const { count, error } = await sb.from("license_usages").select("id", { count: "exact", head: true }).eq("lease_id", l.id);
+          return { ...l, unused: error || count === null ? null : Math.max(0, l.permits - count - l.returned) };
         }),
       )
     : null;
@@ -315,7 +316,7 @@ export default async function ProjectLicensePage({
                       fields={{ usage_id: u.id }}
                       label="Liberar reserva"
                       title="Liberar reserva"
-                      message={`${u.assets?.name ?? "La turbina"} deja de estar reservada y vuelve al saldo disponible.`}
+                      message={`${u.assets?.name ?? "La turbina"} deja de estar reservada. El permiso vuelve al lote del control que la reservó o, si ese lote ya se cerró o se devolvió, al saldo disponible.`}
                       confirmLabel="Liberar reserva"
                     />
                   )}
@@ -355,12 +356,13 @@ export default async function ProjectLicensePage({
             {lostLeases.map((l) => (
               <li key={l.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
                 <div className="min-w-0 text-sm">
-                  Lote del <LocalTime iso={l.issued_at} />
+                  Perdido el <LocalTime iso={l.closed_at ?? l.issued_at} />
                   <div className="text-xs text-foreground-subtle">
-                    control <span className="font-mono">{l.rc_serial}</span> · {turbinas(l.unused)} sin usar
+                    control <span className="font-mono">{l.rc_serial}</span> · lote del <LocalTime iso={l.issued_at} /> ·{" "}
+                    {l.unused === null ? "—" : `${turbinas(l.unused)} sin usar`}
                   </div>
                 </div>
-                {l.unused > 0 ? (
+                {l.unused === null ? null : l.unused > 0 ? (
                   <ActionForm action={releaseForfeited} submitLabel="Devolver al saldo" successMessage="Turbinas devueltas al saldo." variant="secondary" inline>
                     <input type="hidden" name="lease_id" value={l.id} />
                   </ActionForm>

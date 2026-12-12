@@ -70,9 +70,12 @@ export async function saveLicense(fd: FormData): Promise<ActionResult> {
     }
   } else {
     const reopen = current.status === "finished" && contract.machines_total > current.machines_total;
+    // Lote vacío en una licencia existente: conserva el actual (el 10 por defecto es solo para crear).
+    const { lease_size, ...rest } = contract;
+    const fields = num(fd, "lease_size") === undefined ? rest : { ...rest, lease_size };
     const { data, error } = await sb
       .from("licenses")
-      .update(reopen ? { ...contract, status: "active" as const } : contract)
+      .update(reopen ? { ...fields, status: "active" as const } : fields)
       .eq("id", current.id)
       .select("id");
     if (error) return fail(licenseErrorMessage(error, "No se pudo guardar la licencia."));
@@ -154,7 +157,7 @@ export async function setControllerLabel(fd: FormData): Promise<ActionResult> {
   return { ok: true };
 }
 
-/** Liberar una turbina reservada: vuelve al saldo. */
+/** Liberar una turbina reservada: vuelve al lote del control que la reservó o, si ese lote ya se cerró o se devolvió, al saldo disponible. */
 export async function releaseReservation(fd: FormData): Promise<ActionResult> {
   const gate = await requireAdminAction();
   if ("error" in gate) return gate.error;
@@ -181,8 +184,10 @@ export async function releaseForfeited(fd: FormData): Promise<ActionResult> {
   if (!sb) return fail("El servicio no está configurado.");
   const scope = await scopeViaLicense(sb, "license_leases", id.data);
   if (!scope) return fail("Este lote ya se devolvió o ya no está perdido.");
-  const { error } = await sb.rpc("license_release_forfeited", { p_lease: id.data });
+  const { data, error } = await sb.rpc("license_release_forfeited", { p_lease: id.data });
   if (error) return fail(licenseErrorMessage(error, "No se pudo devolver el lote al saldo."));
+  // 0 devueltas: otro admin ya lo devolvió (o no quedaba nada sin usar).
+  if (!data) return fail("Este lote ya se devolvió o ya no está perdido.");
   revalidateLicense(scope);
   return { ok: true };
 }
