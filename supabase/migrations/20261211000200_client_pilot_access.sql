@@ -1,0 +1,87 @@
+-- Piloto del cliente (client_pilot): miembro de una organización cliente que solo lee los proyectos
+-- a los que el admin lo asignó (y el sitio, activos e inspecciones de esos proyectos). No ve daños ni comenta.
+
+-- Sin lista de roles, is_org_member equivale a los roles de lectura del cliente: el piloto queda fuera
+-- de toda regla que use el valor por defecto (can_see_finding, comentarios, etc.).
+create or replace function private.is_org_member(o uuid, roles public.org_member_role[] default null) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (
+    select 1 from public.organization_members m
+    join public.profiles p on p.id = m.user_id
+    where m.organization_id = o and m.user_id = (select auth.uid()) and p.is_active
+      and m.role = any (coalesce(roles, array['client_manager', 'client_viewer']::public.org_member_role[])));
+$$;
+
+-- Piloto activo, miembro client_pilot de la organización del proyecto y asignado a él
+create or replace function private.is_client_pilot_assigned(p uuid) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (
+    select 1 from public.project_assignments a
+    join public.projects pj on pj.id = a.project_id
+    join public.organization_members m on m.organization_id = pj.organization_id and m.user_id = a.user_id
+    join public.profiles pr on pr.id = a.user_id
+    where a.project_id = p and a.user_id = (select auth.uid()) and pr.is_active
+      and m.role = 'client_pilot');
+$$;
+revoke execute on function private.is_client_pilot_assigned(uuid) from public, anon;
+grant execute on function private.is_client_pilot_assigned(uuid) to authenticated;
+
+create or replace function private.can_read_project(p uuid) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select private.is_admin() or private.is_assigned(p)
+    or private.is_org_member(private.org_of_project(p))
+    or private.is_client_pilot_assigned(p);
+$$;
+
+create or replace function private.can_read_org(o uuid) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select private.is_admin() or private.is_org_member(o) or exists (
+    select 1 from public.project_assignments a
+    join public.projects pj on pj.id = a.project_id
+    join public.profiles pr on pr.id = a.user_id
+    where a.user_id = (select auth.uid()) and pr.is_active
+      and pr.platform_role in ('technician', 'service') and pj.organization_id = o)
+  or exists (
+    select 1 from public.project_assignments a
+    join public.projects pj on pj.id = a.project_id
+    join public.profiles pr on pr.id = a.user_id
+    join public.organization_members m on m.organization_id = pj.organization_id and m.user_id = a.user_id
+    where a.user_id = (select auth.uid()) and pr.is_active
+      and m.role = 'client_pilot' and pj.organization_id = o);
+$$;
+
+create or replace function private.guard_assignment() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if not exists (select 1 from public.profiles p where p.id = new.user_id and p.platform_role in ('technician', 'service'))
+     and not exists (
+       select 1 from public.organization_members m
+       join public.projects pj on pj.organization_id = m.organization_id
+       where pj.id = new.project_id and m.user_id = new.user_id and m.role = 'client_pilot') then
+    raise exception 'solo se asigna personal técnico o de servicio, o un piloto de la organización del proyecto' using errcode = 'P0001';
+  end if;
+  return new;
+end $$;
+
+drop policy assignments_select on public.project_assignments;
+create policy assignments_select on public.project_assignments for select to authenticated
+  using (private.is_admin() or (user_id = (select auth.uid()) and (
+    exists (select 1 from public.profiles pr where pr.id = user_id and pr.is_active
+      and pr.platform_role in ('technician', 'service'))
+    or exists (select 1 from public.profiles pr
+      join public.organization_members m on m.user_id = pr.id
+      where pr.id = user_id and pr.is_active and m.role = 'client_pilot'))));
+
+-- Al dejar de ser piloto (cambio de rol o salida de la organización) se borran sus asignaciones en ella
+create or replace function private.drop_pilot_assignments() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if old.role = 'client_pilot' and (tg_op = 'DELETE' or new.role <> 'client_pilot') then
+    delete from public.project_assignments a
+    using public.projects pj
+    where pj.id = a.project_id and pj.organization_id = old.organization_id and a.user_id = old.user_id;
+  end if;
+  return null;
+end $$;
+create trigger organization_members_drop_pilot_assignments after update of role or delete on public.organization_members
+  for each row execute function private.drop_pilot_assignments();
