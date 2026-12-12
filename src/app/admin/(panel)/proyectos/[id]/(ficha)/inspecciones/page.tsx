@@ -1,9 +1,10 @@
-import { adminRoutes } from "@/lib/admin/routes";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { z } from "zod";
 import { ActionForm, SelectField } from "@/components/inspections/admin/ActionForm";
 import { DeleteDialog } from "@/components/inspections/admin/DeleteDialog";
+import { getProject } from "@/lib/admin/project-data";
+import { adminRoutes } from "@/lib/admin/routes";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled, deleteEnabled } from "@/lib/inspections/flag";
 import { INSPECTION_KIND_LABEL, INSPECTION_STATUS_LABEL } from "@/lib/inspections/labels";
@@ -26,7 +27,7 @@ export default async function ProjectInspectionsPage({ params }: { params: Promi
   const sb = await createSessionClient();
   if (!sb) notFound();
 
-  const { data: project } = await sb.from("projects").select("id").eq("id", id).maybeSingle();
+  const project = await getProject(id);
   if (!project) notFound();
 
   const [linked, inspections] = await Promise.all([

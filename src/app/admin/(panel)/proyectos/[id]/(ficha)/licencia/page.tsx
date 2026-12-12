@@ -7,6 +7,8 @@ import { ActionForm, SelectField } from "@/components/inspections/admin/ActionFo
 import { LocalTime } from "@/components/inspections/admin/LocalTime";
 import { Button } from "@/components/ui/Button";
 import { LICENSE_STATUS_LABEL, PACKAGE_LABEL, type LicensePackage, type LicenseStatus } from "@/lib/admin/labels";
+import { getClientEquipment } from "@/lib/admin/client-data";
+import { getProject } from "@/lib/admin/project-data";
 import { adminRoutes } from "@/lib/admin/routes";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
@@ -52,18 +54,6 @@ type LicenseOverview = {
   available: number;
 };
 
-/** Un control de `admin_client_equipment(p_org).controllers`. */
-type Controller = {
-  id: string;
-  rc_serial: string;
-  label: string | null;
-  project_id: string;
-  activated_at: string;
-  last_seen_at: string | null;
-  revoked_at: string | null;
-  open_permits: number;
-};
-
 const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
 const turbinas = (n: number) => `${n} ${n === 1 ? "turbina" : "turbinas"}`;
 
@@ -88,7 +78,7 @@ export default async function ProjectLicensePage({
   const estado = USAGE_STATES.find((s) => s === estadoParam) ?? null;
   const pagina = Math.max(1, Number.parseInt(one(sp.pagina) ?? "1", 10) || 1);
 
-  const { data: project } = await sb.from("projects").select("id, organization_id").eq("id", id).maybeSingle();
+  const project = await getProject(id);
   if (!project) notFound();
 
   const { data: overviewData, error: overviewError } = await sb.rpc("admin_license_overview", { p_project: id });
@@ -113,7 +103,7 @@ export default async function ProjectLicensePage({
   if (estado) usagesQuery = usagesQuery.eq("state", estado);
 
   const [equipment, usages, leases] = await Promise.all([
-    sb.rpc("admin_client_equipment", { p_org: project.organization_id }),
+    getClientEquipment(project.organization_id),
     usagesQuery
       .order("reserved_at", { ascending: false, nullsFirst: false })
       .order("completed_at", { ascending: false, nullsFirst: false })
@@ -124,23 +114,27 @@ export default async function ProjectLicensePage({
       .select("id, rc_serial, permits, returned, issued_at, closed_at")
       .eq("license_id", license.id)
       .eq("status", "forfeited")
+      .order("closed_at", { ascending: false, nullsFirst: false })
       .order("issued_at", { ascending: false }),
   ]);
 
-  const controllers = equipment.error
-    ? null
-    : ((equipment.data as unknown as { controllers: Controller[] }).controllers ?? []).filter((c) => c.project_id === id);
+  const controllers = equipment ? equipment.controllers.filter((c) => c.project_id === id) : null;
   const activeControllers = controllers?.filter((c) => !c.revoked_at).length ?? 0;
 
   // Turbinas sin usar de cada lote perdido = permisos − consumidos (usos del lote) − devueltos.
+  // Los consumidos salen de una sola consulta para todos los lotes (como mucho `permits` filas por lote).
   // Si el conteo falla, `unused` es null: se muestra «—» y no se ofrece devolver.
+  const lostIds = (leases.data ?? []).map((l) => l.id);
+  const consumed = lostIds.length
+    ? await sb.from("license_usages").select("lease_id").in("lease_id", lostIds)
+    : { data: [] as { lease_id: string | null }[], error: null };
+  const consumedBy = new Map<string, number>();
+  for (const u of consumed.data ?? []) if (u.lease_id) consumedBy.set(u.lease_id, (consumedBy.get(u.lease_id) ?? 0) + 1);
   const lostLeases = leases.data
-    ? await Promise.all(
-        leases.data.map(async (l) => {
-          const { count, error } = await sb.from("license_usages").select("id", { count: "exact", head: true }).eq("lease_id", l.id);
-          return { ...l, unused: error || count === null ? null : Math.max(0, l.permits - count - l.returned) };
-        }),
-      )
+    ? leases.data.map((l) => ({
+        ...l,
+        unused: consumed.error ? null : Math.max(0, l.permits - (consumedBy.get(l.id) ?? 0) - l.returned),
+      }))
     : null;
 
   // Una página más allá del final: PostgREST responde PGRST103 (rango no satisfacible); es una página vacía.
@@ -182,7 +176,6 @@ export default async function ProjectLicensePage({
             <ActionForm
               action={setLicenseStatus}
               submitLabel={license.status === "active" ? "Suspender" : "Reactivar"}
-              successMessage={license.status === "active" ? "Licencia suspendida." : "Licencia reactivada."}
               variant="secondary"
               inline
             >

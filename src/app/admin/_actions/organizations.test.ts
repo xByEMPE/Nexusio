@@ -25,6 +25,14 @@ const form = (fields: Record<string, string>) => {
   return f;
 };
 
+/** Consulta encadenable que al esperarse da `result`. */
+const chain = (result: unknown) => {
+  const q: Record<string, unknown> = {};
+  for (const k of ["select", "eq", "in"]) q[k] = vi.fn(() => q);
+  q.then = (ok: (v: unknown) => unknown, ko: (e: unknown) => unknown) => Promise.resolve(result).then(ok, ko);
+  return q as Record<"select" | "eq" | "in", ReturnType<typeof vi.fn>>;
+};
+
 async function load() {
   vi.resetModules();
   return await import("./organizations");
@@ -37,7 +45,7 @@ beforeEach(() => {
   m.eq.mockReturnValue({ select: m.select });
   m.update.mockReturnValue({ eq: m.eq });
   m.insert.mockResolvedValue({ error: null });
-  m.from.mockReturnValue({ update: m.update, insert: m.insert });
+  m.from.mockImplementation((t: string) => (t === "organizations" ? { update: m.update, insert: m.insert } : chain({ data: [], error: null })));
   m.createSessionClient.mockResolvedValue({ from: m.from });
 });
 
@@ -49,6 +57,53 @@ describe("setServiceMode", () => {
     expect(m.update).toHaveBeenCalledWith({ service_mode: "app_only" });
     expect(m.eq).toHaveBeenCalledWith("id", ID);
   });
+  describe("aviso de Lectores al pasar a «solo apps»", () => {
+    const V1 = "33333333-3333-4333-8333-333333333333";
+    const V2 = "44444444-4444-4444-8444-444444444444";
+    let members: ReturnType<typeof chain>;
+    let assignments: ReturnType<typeof chain>;
+    const setup = (viewerIds: string[], rows: { user_id: string }[]) => {
+      members = chain({ data: viewerIds.map((user_id) => ({ user_id })), error: null });
+      assignments = chain({ data: rows, error: null });
+      m.from.mockImplementation((t: string) =>
+        t === "organizations" ? { update: m.update } : t === "organization_members" ? members : t === "project_assignments" ? assignments : null,
+      );
+    };
+
+    it("2 Lectores registrados: avisa con (2)", async () => {
+      setup([V1, V2], [{ user_id: V1 }, { user_id: V2 }]);
+      const { setServiceMode } = await load();
+      expect(await setServiceMode(form({ id: ID, service_mode: "app_only" }))).toEqual({
+        ok: true,
+        message: "Los Lectores de este cliente (2) dejan de ver sus proyectos hasta que vuelva a «App + plataforma».",
+      });
+      expect(members.eq).toHaveBeenCalledWith("organization_id", ID);
+      expect(members.eq).toHaveBeenCalledWith("role", "client_viewer");
+      expect(assignments.eq).toHaveBeenCalledWith("projects.organization_id", ID);
+      expect(assignments.in).toHaveBeenCalledWith("user_id", [V1, V2]);
+    });
+
+    it("sin registros de Lectores: sin aviso", async () => {
+      setup([V1], []);
+      const { setServiceMode } = await load();
+      expect(await setServiceMode(form({ id: ID, service_mode: "app_only" }))).toEqual({ ok: true });
+    });
+
+    it("sin Lectores: sin aviso y sin consultar asignaciones", async () => {
+      setup([], []);
+      const { setServiceMode } = await load();
+      expect(await setServiceMode(form({ id: ID, service_mode: "app_only" }))).toEqual({ ok: true });
+      expect(m.from).not.toHaveBeenCalledWith("project_assignments");
+    });
+
+    it("a «App + plataforma»: no cuenta Lectores", async () => {
+      setup([V1], [{ user_id: V1 }]);
+      const { setServiceMode } = await load();
+      expect(await setServiceMode(form({ id: ID, service_mode: "full_platform" }))).toEqual({ ok: true });
+      expect(m.from).not.toHaveBeenCalledWith("organization_members");
+    });
+  });
+
   it("valor no válido: falla sin tocar la base", async () => {
     const { setServiceMode } = await load();
     const r = await setServiceMode(form({ id: ID, service_mode: "premium" }));

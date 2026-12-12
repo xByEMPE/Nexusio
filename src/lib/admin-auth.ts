@@ -18,14 +18,14 @@ export function isAdminEmail(email: string | undefined | null): boolean {
 /**
  * Exige un usuario con sesión válida y correo autorizado. Se llama al inicio
  * de cada página y acción del panel: no se confía solo en el proxy.
+ * `sessionUser`: usuario ya leído de la sesión en esta misma petición (p. ej. por `getViewer`),
+ * para no volver a consultar Auth.
  */
-export async function requireAdmin(): Promise<User> {
+export async function requireAdmin(sessionUser?: User | null): Promise<User> {
   const supabase = await createSessionClient();
   if (!supabase) redirect("/admin/login?error=config");
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const user = sessionUser ?? (await supabase.auth.getUser()).data.user;
   if (!user) redirect("/admin/login");
 
   if (!isAdminEmail(user.email)) {

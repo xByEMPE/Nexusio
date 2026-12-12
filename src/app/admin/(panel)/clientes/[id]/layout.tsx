@@ -18,8 +18,21 @@ export default async function ClientLayout({ children, params }: { children: Rea
   if (!z.uuid().safeParse(id).success) notFound();
   const viewer = await requireStaff();
   const isAdmin = viewer.platformRole === "admin";
-  const org = await getClient(id);
-  if (!org) notFound();
+  const client = await getClient(id);
+  if (client.status === "not_found") notFound();
+  if (client.status === "error") {
+    return (
+      <div className="max-w-4xl">
+        <nav aria-label="Migas" className="text-xs text-foreground-muted">
+          <Link href={adminRoutes.clients} className="hover:text-foreground">
+            Clientes
+          </Link>
+        </nav>
+        <p className="mt-3 text-sm text-signal-critical">No fue posible cargar el cliente.</p>
+      </div>
+    );
+  }
+  const org = client.data;
 
   const tabs: (Tab & { adminOnly?: boolean })[] = [
     { href: adminRoutes.client(id), label: "Resumen" },

@@ -761,9 +761,7 @@ isOneToOne: true
 { Args: { "p_controller": string }; Returns: undefined
                            },
 "ai_pending_captures":
-{ Args: { "p_limit"?: number }; Returns: {
-              "asset_id": string,"attempts": number,"blade": Database["public"]['Enums']["blade_position"],"capture_id": string,"face": Database["public"]['Enums']["blade_face"],"file_name": string,"gsd_mm_px": number,"height_px": number,"inspection_id": string,"inspection_kind": Database["public"]['Enums']["inspection_kind"],"original_path": string,"project_id": string,"radius_center_m": number,"width_px": number
-            }[]
+{ Args: { "p_limit"?: number }; Returns: { "asset_id": string,"attempts": number,"blade": Database["public"]['Enums']["blade_position"] | null,"capture_id": string,"face": Database["public"]['Enums']["blade_face"] | null,"file_name": string,"gsd_mm_px": number | null,"height_px": number,"inspection_id": string,"inspection_kind": Database["public"]['Enums']["inspection_kind"],"original_path": string,"project_id": string,"radius_center_m": number | null,"width_px": number }[]
                            },
 "ai_record_run":
 { Args: { "p_capture_id": string,"p_error"?: string,"p_manifest": Json,"p_model": string,"p_version": string }; Returns: Json
@@ -821,6 +819,15 @@ isOneToOne: true
                            },
 "mark_finding_reviewed":
 { Args: { "p_finding_id": string }; Returns: undefined
+                           },
+"portal_client_credits":
+{ Args: { "p_org": string }; Returns: Json
+                           },
+"portal_client_equipment":
+{ Args: { "p_org": string }; Returns: Json
+                           },
+"portal_client_pilots":
+{ Args: { "p_org": string }; Returns: Json
                            }
           }
           Enums: {

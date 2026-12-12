@@ -1,10 +1,10 @@
-import { adminRoutes } from "@/lib/admin/routes";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { z } from "zod";
 import { TextArea, TextInput } from "@/components/assessment/fields";
 import { ActionForm } from "@/components/inspections/admin/ActionForm";
 import { DeleteDialog } from "@/components/inspections/admin/DeleteDialog";
+import { adminRoutes } from "@/lib/admin/routes";
 import { deleteEnabled } from "@/lib/inspections/flag";
 import { InspectionTabContent } from "@/components/inspections/viewer/InspectionTabContent";
 import { InspectionTabs, resolveTab } from "@/components/inspections/viewer/InspectionTabs";

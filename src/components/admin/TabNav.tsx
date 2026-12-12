@@ -2,21 +2,15 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { activeTab, type Tab } from "@/lib/admin/tabs";
 import { cn } from "@/lib/cn";
 
-export type Tab = { href: string; label: string };
+export type { Tab };
 
-const matches = (pathname: string, href: string) => pathname === href || pathname.startsWith(`${href}/`);
-
-/**
- * Pestañas de una ficha (cliente, proyecto). Activa la pestaña cuyo `href` coincide con la ruta
- * de forma más larga, para que la pestaña base («Resumen») no quede activa en sus hermanas.
- */
+/** Pestañas de una ficha (cliente, proyecto). La activa la decide `activeTab` (coincidencia más larga). */
 export function TabNav({ tabs }: { tabs: Tab[] }) {
   const pathname = usePathname();
-  const active = tabs
-    .filter((t) => matches(pathname, t.href))
-    .reduce<Tab | undefined>((best, t) => (!best || t.href.length > best.href.length ? t : best), undefined);
+  const active = activeTab(pathname, tabs);
   return (
     <nav aria-label="Secciones" className="mt-6 border-b border-border-subtle">
       <ul className="flex gap-1 overflow-x-auto pb-2">

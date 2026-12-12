@@ -145,11 +145,22 @@ describe("LicenseInputSchema", () => {
 describe("setLicenseStatus", () => {
   it("suspende la licencia", async () => {
     const look = query({ data: { project_id: PROJECT, projects: { organization_id: ORG } }, error: null });
-    const upd = query({ data: [{ id: LICENSE }], error: null });
+    const upd = query({ data: [{ id: LICENSE, status: "suspended" }], error: null });
     useTable("licenses", look, upd);
     const { setLicenseStatus } = await load();
-    expect(await setLicenseStatus(form({ license_id: LICENSE, status: "suspended" }))).toEqual({ ok: true });
+    expect(await setLicenseStatus(form({ license_id: LICENSE, status: "suspended" }))).toEqual({ ok: true, message: "Licencia suspendida." });
     expect(upd.update).toHaveBeenCalledWith({ status: "suspended" });
+  });
+  it("reactivar: si el trigger la deja terminada, el aviso dice el estado real", async () => {
+    const look = query({ data: { project_id: PROJECT, projects: { organization_id: ORG } }, error: null });
+    const upd = query({ data: [{ id: LICENSE, status: "finished" }], error: null });
+    useTable("licenses", look, upd);
+    const { setLicenseStatus } = await load();
+    expect(await setLicenseStatus(form({ license_id: LICENSE, status: "active" }))).toEqual({
+      ok: true,
+      message: "La licencia quedó terminada: ya tiene todas sus máquinas confirmadas.",
+    });
+    expect(upd.update).toHaveBeenCalledWith({ status: "active" });
   });
   it("finished no se acepta como estado", async () => {
     const { setLicenseStatus } = await load();

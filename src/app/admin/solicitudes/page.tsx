@@ -4,19 +4,20 @@ import { AdminNav } from "@/components/admin/AdminNav";
 import { adminRoutes } from "@/lib/admin/routes";
 import { requireAdmin } from "@/lib/admin-auth";
 import { getViewer } from "@/lib/auth/viewer";
+import { cn } from "@/lib/cn";
 import { inspectionsEnabled } from "@/lib/inspections/flag";
 import { formatDate, labelService, STATUS, STATUS_ORDER, type TriageStatus } from "@/lib/request-labels";
 import { createServiceClient } from "@/services/supabase/server";
-import { cn } from "@/lib/cn";
 
 export const dynamic = "force-dynamic";
 
 const PAGE_SIZE = 50;
 
 export default async function RequestsPage({ searchParams }: { searchParams: Promise<{ estado?: string }> }) {
-  const user = await requireAdmin();
   // El personal de NEXUS (con inspecciones encendidas) también ve el menú del panel.
+  // La sesión se lee una sola vez: requireAdmin reutiliza el usuario que ya trajo getViewer.
   const viewer = inspectionsEnabled() ? await getViewer() : null;
+  const user = await requireAdmin(viewer?.user);
   const staffNav =
     viewer?.platformRole === "admin" || viewer?.platformRole === "technician" ? (
       <AdminNav isAdmin={viewer.platformRole === "admin"} showRequests />

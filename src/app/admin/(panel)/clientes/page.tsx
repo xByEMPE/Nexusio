@@ -1,9 +1,10 @@
-import { adminRoutes } from "@/lib/admin/routes";
 import Link from "next/link";
+import { ServiceModeSelect } from "@/components/admin/ServiceModeSelect";
 import { TextInput } from "@/components/assessment/fields";
-import { ActionForm, SelectField } from "@/components/inspections/admin/ActionForm";
+import { ActionForm } from "@/components/inspections/admin/ActionForm";
 import { getClientOverview } from "@/lib/admin/client-data";
 import { SERVICE_MODE_LABEL } from "@/lib/admin/labels";
+import { adminRoutes } from "@/lib/admin/routes";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
 import { createSessionClient } from "@/services/supabase/server";
@@ -24,11 +25,13 @@ export default async function ClientsPage() {
     : { data: null, error: { message: "sin cliente" } };
   // Créditos por cliente: una RPC de admin por fila (la RPC rechaza a técnicos, así que solo para admin).
   const credits = new Map<string, number>();
+  let creditsFailed = false;
   if (isAdmin && data) {
     const results = await Promise.all(data.map((o) => getClientOverview(o.id)));
     data.forEach((o, i) => {
       const r = results[i];
       if (r?.status === "ok") credits.set(o.id, r.data.totals.available_active);
+      else creditsFailed = true;
     });
   }
 
@@ -37,6 +40,9 @@ export default async function ClientsPage() {
       <section>
         <h1 className="text-2xl font-medium">Clientes</h1>
         {error && <p className="mt-4 text-sm text-signal-critical">No fue posible cargar los clientes.</p>}
+        {creditsFailed && (
+          <p className="mt-4 text-sm text-signal-critical">No fue posible cargar los créditos de algunos clientes.</p>
+        )}
         {data && data.length === 0 && (
           <div className="panel mt-6 p-10 text-center text-sm text-foreground-muted">
             {isAdmin ? "Aún no hay clientes." : "Tu cuenta no administra clientes."}
@@ -77,13 +83,7 @@ export default async function ClientsPage() {
               <TextInput name="slug" required pattern="[a-z0-9\-]{2,60}" placeholder="cliente-c" />
               <span className="text-xs text-foreground-subtle">Minúsculas, números y guiones.</span>
             </label>
-            <SelectField label="Tipo de contrato" name="service_mode" required defaultValue="full_platform">
-              {Object.entries(SERVICE_MODE_LABEL).map(([v, l]) => (
-                <option key={v} value={v}>
-                  {l}
-                </option>
-              ))}
-            </SelectField>
+            <ServiceModeSelect />
           </ActionForm>
         </aside>
       )}

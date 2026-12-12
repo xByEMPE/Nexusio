@@ -2,29 +2,12 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { z } from "zod";
 import { LocalTime } from "@/components/inspections/admin/LocalTime";
+import { getClientEquipment } from "@/lib/admin/client-data";
 import { adminRoutes } from "@/lib/admin/routes";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
-import { createSessionClient } from "@/services/supabase/server";
 
 export const metadata = { title: "Equipos del cliente" };
-
-/** Forma de `admin_client_equipment(p_org)` (jsonb). */
-type Equipment = {
-  controllers: {
-    id: string;
-    rc_serial: string;
-    label: string | null;
-    license_id: string;
-    project_id: string;
-    project_name: string;
-    activated_at: string;
-    last_seen_at: string | null;
-    revoked_at: string | null;
-    open_permits: number;
-  }[];
-  drones: { aircraft_serial: string; last_seen_at: string | null }[];
-};
 
 const TH = "label-caps px-4 py-3 font-normal";
 const TD = "px-4 py-3";
@@ -36,12 +19,9 @@ export default async function ClientEquipmentPage({ params }: { params: Promise<
   if (!z.uuid().safeParse(id).success) notFound();
   const viewer = await requireStaff();
   if (viewer.platformRole !== "admin") notFound();
-  const sb = await createSessionClient();
-  if (!sb) notFound();
-
-  const { data, error } = await sb.rpc("admin_client_equipment", { p_org: id });
-  if (error || !data) return <p className="text-sm text-signal-critical">No fue posible cargar los equipos.</p>;
-  const { controllers = [], drones = [] } = data as unknown as Equipment;
+  const equipment = await getClientEquipment(id);
+  if (!equipment) return <p className="text-sm text-signal-critical">No fue posible cargar los equipos.</p>;
+  const { controllers, drones } = equipment;
 
   return (
     <div className="flex flex-col gap-8">

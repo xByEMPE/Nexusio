@@ -143,12 +143,14 @@ describe("setMemberRole", () => {
     return q as Record<"select" | "eq" | "in" | "update" | "maybeSingle", ReturnType<typeof vi.fn>>;
   }
   let queue: ReturnType<typeof query>[];
+  let orgQueue: ReturnType<typeof query>[];
   const sessionFrom = vi.fn();
   const form = (fields: Record<string, string>) => {
     const f = new FormData();
     for (const [k, v] of Object.entries(fields)) f.set(k, v);
     return f;
   };
+  const org = (mode: string) => query({ error: null }, { data: { service_mode: mode }, error: null });
   const loadSet = async () => {
     vi.resetModules();
     return (await import("./users")).setMemberRole;
@@ -156,8 +158,14 @@ describe("setMemberRole", () => {
 
   beforeEach(() => {
     queue = [];
+    orgQueue = [];
     sessionFrom.mockReset();
     sessionFrom.mockImplementation((t: string) => {
+      if (t === "organizations") {
+        const o = orgQueue.shift();
+        if (!o) throw new Error("consulta de organización sin preparar");
+        return o;
+      }
       if (t !== "organization_members") throw new Error(`tabla inesperada: ${t}`);
       const q = queue.shift();
       if (!q) throw new Error("consulta sin preparar");
@@ -179,6 +187,36 @@ describe("setMemberRole", () => {
     expect(upd.eq).toHaveBeenCalledWith("user_id", ID);
     expect(upd.in).toHaveBeenCalledWith("role", ["client_manager", "client_viewer"]);
     expect(upd.select).toHaveBeenCalledWith("user_id");
+  });
+
+  it("Gerente → Lector en cliente «App + plataforma»: consulta el cliente y actualiza", async () => {
+    const o = org("full_platform");
+    const upd = query({ data: [{ user_id: ID }], error: null });
+    queue.push(query({ data: null, error: null }, { data: { role: "client_manager" }, error: null }), upd);
+    orgQueue.push(o);
+    const act = await loadSet();
+    expect(await act(form({ organization_id: ORG, user_id: ID, role: "client_viewer" }))).toEqual({ ok: true });
+    expect(o.eq).toHaveBeenCalledWith("id", ORG);
+    expect(upd.update).toHaveBeenCalledWith({ role: "client_viewer" });
+  });
+
+  it("Gerente → Lector en cliente «Solo apps»: rechazado sin actualizar", async () => {
+    queue.push(query({ data: null, error: null }, { data: { role: "client_manager" }, error: null }));
+    orgQueue.push(org("app_only"));
+    const act = await loadSet();
+    expect(await act(form({ organization_id: ORG, user_id: ID, role: "client_viewer" }))).toEqual({
+      ok: false,
+      message: "Este cliente es «Solo apps»: no admite Lectores.",
+    });
+    expect(sessionFrom).toHaveBeenCalledTimes(2);
+    expect(queue).toHaveLength(0);
+  });
+
+  it("Lector → Gerente en cliente «Solo apps»: se permite sin consultar el cliente", async () => {
+    queue.push(query({ data: null, error: null }, { data: { role: "client_viewer" }, error: null }), query({ data: [{ user_id: ID }], error: null }));
+    const act = await loadSet();
+    expect(await act(form({ organization_id: ORG, user_id: ID, role: "client_manager" }))).toEqual({ ok: true });
+    expect(sessionFrom).not.toHaveBeenCalledWith("organizations");
   });
 
   it("rol destino client_pilot: mensaje fijo y no toca la base", async () => {
@@ -204,6 +242,7 @@ describe("setMemberRole", () => {
 
   it("la actualización no afecta filas (filtrada por RLS o carrera): no reporta éxito", async () => {
     queue.push(query({ data: null, error: null }, { data: { role: "client_manager" }, error: null }), query({ data: [], error: null }));
+    orgQueue.push(org("full_platform"));
     const act = await loadSet();
     expect(await act(form({ organization_id: ORG, user_id: ID, role: "client_viewer" }))).toEqual({ ok: false, message: "No se encontró la membresía." });
   });
@@ -220,5 +259,189 @@ describe("setMemberRole", () => {
     const act = await loadSet();
     expect(await act(form({ organization_id: ORG, user_id: ID, role: "client_manager" }))).toEqual({ ok: false, message: "No tienes permiso para esta acción." });
     expect(m.createSessionClient).not.toHaveBeenCalled();
+  });
+});
+
+describe("invitePortalUser", () => {
+  const ORG = "22222222-2222-4222-8222-222222222222";
+  const form = (fields: Record<string, string>) => {
+    const f = new FormData();
+    for (const [k, v] of Object.entries(fields)) f.set(k, v);
+    return f;
+  };
+  const base = { kind: "client", organization_id: ORG, email: "ger@cliente.mx", full_name: "Gerente Uno" };
+  const load = async () => {
+    vi.resetModules();
+    const invite = await import("@/lib/inspections/invite");
+    const mocked = vi.mocked(invite.inviteWithAccess);
+    mocked.mockResolvedValue({ ok: true } as never);
+    return { invitePortalUser: (await import("./users")).invitePortalUser, inviteWithAccess: mocked };
+  };
+  const ROLE_MESSAGE = "Elige un rol del portal: Gerente o Lector.";
+  const P1 = "44444444-4444-4444-8444-444444444444";
+  const P2 = "55555555-5555-4555-8555-555555555555";
+  const NEW_USER = "66666666-6666-4666-8666-666666666666";
+
+  beforeEach(() => {
+    m.createSessionClient.mockResolvedValue({});
+  });
+
+  it("client_manager: invita con ese rol", async () => {
+    const { invitePortalUser, inviteWithAccess } = await load();
+    expect(await invitePortalUser(form({ ...base, member_role: "client_manager" }))).toEqual({ ok: true });
+    expect(inviteWithAccess).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ member_role: "client_manager" }),
+      expect.anything(),
+    );
+  });
+
+  it("Gerente: ignora project_ids (no consulta proyectos ni registra asignaciones)", async () => {
+    const sessionFrom = vi.fn(() => {
+      throw new Error("no debe consultar la base");
+    });
+    m.createSessionClient.mockResolvedValue({ from: sessionFrom });
+    const { invitePortalUser, inviteWithAccess } = await load();
+    const f = form({ ...base, member_role: "client_manager" });
+    f.append("project_ids", P1);
+    f.append("project_ids", "no-uuid");
+    expect(await invitePortalUser(f)).toEqual({ ok: true });
+    expect(inviteWithAccess).toHaveBeenCalled();
+    expect(sessionFrom).not.toHaveBeenCalled();
+  });
+
+  describe("Lector", () => {
+    type Res = { data?: unknown; error: { code?: string; message?: string } | null };
+    function query(result: Res, single: Res = result) {
+      const q: Record<string, unknown> = {};
+      for (const k of ["select", "eq", "in", "insert"]) q[k] = vi.fn(() => q);
+      q.maybeSingle = vi.fn(async () => single);
+      q.then = (ok: (v: Res) => unknown, ko: (e: unknown) => unknown) => Promise.resolve(result).then(ok, ko);
+      return q as Record<"select" | "eq" | "in" | "insert" | "maybeSingle", ReturnType<typeof vi.fn>>;
+    }
+    let queue: { table: string; q: ReturnType<typeof query> }[];
+    const sessionFrom = vi.fn();
+    const viewerForm = (ids: string[]) => {
+      const f = form({ ...base, member_role: "client_viewer" });
+      for (const pid of ids) f.append("project_ids", pid);
+      return f;
+    };
+    const org = (mode: string) => ({ table: "organizations", q: query({ error: null }, { data: { service_mode: mode }, error: null }) });
+    const projects = (ids: string[]) => ({ table: "projects", q: query({ data: ids.map((id) => ({ id })), error: null }) });
+
+    beforeEach(() => {
+      queue = [];
+      sessionFrom.mockReset();
+      sessionFrom.mockImplementation((t: string) => {
+        const next = queue.shift();
+        if (!next) throw new Error(`consulta sin preparar: ${t}`);
+        if (next.table !== t) throw new Error(`tabla inesperada: ${t} (se esperaba ${next.table})`);
+        return next.q;
+      });
+      m.createSessionClient.mockResolvedValue({ from: sessionFrom });
+    });
+
+    it.each([[[]], [["no-uuid"]], [[P1, "no-uuid"]]])("project_ids %j: pide elegir un proyecto sin invitar", async (ids) => {
+      const { invitePortalUser, inviteWithAccess } = await load();
+      expect(await invitePortalUser(viewerForm(ids))).toEqual({ ok: false, message: "Elige al menos un proyecto para el Lector." });
+      expect(inviteWithAccess).not.toHaveBeenCalled();
+      expect(sessionFrom).not.toHaveBeenCalled();
+    });
+
+    it("cliente «solo apps»: rechazado sin invitar", async () => {
+      queue.push(org("app_only"));
+      const { invitePortalUser, inviteWithAccess } = await load();
+      expect(await invitePortalUser(viewerForm([P1]))).toEqual({ ok: false, message: "Este cliente es «Solo apps»: no admite Lectores." });
+      expect(inviteWithAccess).not.toHaveBeenCalled();
+    });
+
+    it("un proyecto de otro cliente: solicitud no válida sin invitar", async () => {
+      const p = projects([P1]);
+      queue.push(org("full_platform"), p);
+      const { invitePortalUser, inviteWithAccess } = await load();
+      expect(await invitePortalUser(viewerForm([P1, P2]))).toEqual({ ok: false, message: "Solicitud no válida." });
+      expect(p.q.in).toHaveBeenCalledWith("id", [P1, P2]);
+      expect(p.q.eq).toHaveBeenCalledWith("organization_id", ORG);
+      expect(inviteWithAccess).not.toHaveBeenCalled();
+    });
+
+    it("camino feliz: invita y registra una asignación por proyecto", async () => {
+      const ins = query({ error: null });
+      queue.push(org("full_platform"), projects([P1, P2]), { table: "project_assignments", q: ins });
+      const { invitePortalUser, inviteWithAccess } = await load();
+      inviteWithAccess.mockResolvedValue({ ok: true, userId: NEW_USER } as never);
+      expect(await invitePortalUser(viewerForm([P1, P2]))).toEqual({ ok: true });
+      expect(inviteWithAccess).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.objectContaining({ member_role: "client_viewer" }),
+        expect.anything(),
+      );
+      expect(ins.insert).toHaveBeenCalledWith([
+        { project_id: P1, user_id: NEW_USER },
+        { project_id: P2, user_id: NEW_USER },
+      ]);
+    });
+
+    it("la invitación conserva su mensaje (cuenta reutilizada) si los proyectos se registran", async () => {
+      queue.push(org("full_platform"), projects([P1]), { table: "project_assignments", q: query({ error: null }) });
+      const { invitePortalUser, inviteWithAccess } = await load();
+      inviteWithAccess.mockResolvedValue({ ok: true, userId: NEW_USER, reused: true, message: "Cuenta reutilizada." } as never);
+      expect(await invitePortalUser(viewerForm([P1]))).toEqual({ ok: true, message: "Cuenta reutilizada." });
+    });
+
+    it("falla el registro de proyectos: éxito con aviso", async () => {
+      queue.push(org("full_platform"), projects([P1]), { table: "project_assignments", q: query({ error: { code: "P0001", message: "x" } }) });
+      const { invitePortalUser, inviteWithAccess } = await load();
+      inviteWithAccess.mockResolvedValue({ ok: true, userId: NEW_USER } as never);
+      expect(await invitePortalUser(viewerForm([P1]))).toEqual({
+        ok: true,
+        message: "Invitación enviada, pero no se pudieron registrar sus proyectos. Agrégalos en Accesos.",
+      });
+    });
+
+    it("falla el registro de proyectos con mensaje de la invitación: une ambos mensajes", async () => {
+      queue.push(org("full_platform"), projects([P1]), { table: "project_assignments", q: query({ error: { code: "P0001", message: "x" } }) });
+      const { invitePortalUser, inviteWithAccess } = await load();
+      inviteWithAccess.mockResolvedValue({ ok: true, userId: NEW_USER, reused: true, message: "Cuenta reutilizada." } as never);
+      expect(await invitePortalUser(viewerForm([P1]))).toEqual({
+        ok: true,
+        message: "Cuenta reutilizada. Invitación enviada, pero no se pudieron registrar sus proyectos. Agrégalos en Accesos.",
+      });
+    });
+
+    it("la invitación falla: no registra proyectos", async () => {
+      queue.push(org("full_platform"), projects([P1]));
+      const { invitePortalUser, inviteWithAccess } = await load();
+      inviteWithAccess.mockResolvedValue({ ok: false, message: "Ya existe una cuenta con ese correo." } as never);
+      expect(await invitePortalUser(viewerForm([P1]))).toEqual({ ok: false, message: "Ya existe una cuenta con ese correo." });
+      expect(sessionFrom).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it.each([["client_pilot"], [""], ["admin"]])("member_role %j fabricado: rechazado sin invitar", async (role) => {
+    const { invitePortalUser, inviteWithAccess } = await load();
+    expect(await invitePortalUser(form({ ...base, member_role: role }))).toEqual({ ok: false, message: ROLE_MESSAGE });
+    expect(inviteWithAccess).not.toHaveBeenCalled();
+  });
+
+  it("kind staff fabricado: rechazado sin invitar", async () => {
+    const { invitePortalUser, inviteWithAccess } = await load();
+    expect(await invitePortalUser(form({ ...base, kind: "staff", platform_role: "admin", member_role: "client_viewer" }))).toEqual({
+      ok: false,
+      message: ROLE_MESSAGE,
+    });
+    expect(inviteWithAccess).not.toHaveBeenCalled();
+  });
+
+  it("no-admin: rechaza antes de validar o invitar", async () => {
+    m.requireAdminAction.mockResolvedValue({ error: { ok: false, message: "No tienes permiso para esta acción." } });
+    const { invitePortalUser, inviteWithAccess } = await load();
+    expect(await invitePortalUser(form({ ...base, member_role: "client_pilot" }))).toEqual({
+      ok: false,
+      message: "No tienes permiso para esta acción.",
+    });
+    expect(inviteWithAccess).not.toHaveBeenCalled();
   });
 });

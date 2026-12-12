@@ -129,8 +129,9 @@ select ok(:'pva'::jsonb @> '{"inspections":2,"captures":3,"objects":4,"bytes":36
 select deletion_preview as pvf from public.deletion_preview('asset_inspections', :'asset_a', :'project_a') \gset
 select ok(:'pvf'::jsonb @> '{"inspections":1,"bytes":3100}' and jsonb_array_length((:'pvf'::jsonb) -> 'projects') = 1,
   'vista previa por máquina con filtro de proyecto');
+-- tech_a, service_a y viewer_a (el Lector queda registrado en A desde 20261215000100)
 select deletion_preview as pvp from public.deletion_preview('project', :'project_a') \gset
-select ok(:'pvp'::jsonb @> '{"inspections":2,"project_sites":1,"assignments":2,"confirm_name":"Proyecto A"}',
+select ok(:'pvp'::jsonb @> '{"inspections":2,"project_sites":1,"assignments":3,"confirm_name":"Proyecto A"}',
   'vista previa de un proyecto: inspecciones, sitios ligados y asignaciones');
 select throws_ok(format('select public.deletion_preview(%L, %L)', 'inspection', gen_random_uuid()), 'P0002', 'not_found', 'id inexistente');
 select throws_ok(format('select public.deletion_preview(%L, %L)', 'otro', :'insp_a'), '22023', 'invalid_kind', 'tipo no válido');

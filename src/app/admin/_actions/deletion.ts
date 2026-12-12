@@ -1,7 +1,7 @@
 "use server";
 
-import { adminRoutes } from "@/lib/admin/routes";
 import { revalidatePath } from "next/cache";
+import { adminRoutes } from "@/lib/admin/routes";
 import {
   ConfirmSchema,
   TargetSchema,
@@ -94,8 +94,10 @@ async function step(
   revalidatePath(adminRoutes.parks);
   revalidatePath(adminRoutes.clients);
   if (kind !== "project") {
+    // Pestañas de la ficha que muestran la cabecera del proyecto (mismas que revalidateProjectPaths).
     revalidatePath(adminRoutes.project(projectId ?? ""));
     revalidatePath(adminRoutes.project(projectId ?? "", "inspecciones"));
+    revalidatePath(adminRoutes.project(projectId ?? "", "pilotos"));
   }
   if (kind === "project") revalidatePath(adminRoutes.project(id));
   // El portal de clientes muestra los mismos proyectos e inspecciones.

@@ -1,0 +1,87 @@
+import "server-only";
+import { cache } from "react";
+import { z } from "zod";
+import { LICENSE_PACKAGES } from "@/contracts/inspections-admin";
+import { createSessionClient } from "@/services/supabase/server";
+
+/*
+ * Lectura de Créditos, Personal y Equipos del portal. Las RPC `portal_client_*` solo responden al Gerente
+ * del cliente (42501 para cualquier otro); el llamador ya pasó por `requirePortalManager`.
+ * Filas con `z.strictObject`: una clave de más o de menos (p. ej. un dato interno filtrado) no pasa en silencio.
+ */
+
+/** Forma de `portal_client_credits(p_org)` (jsonb). */
+const PortalCreditsSchema = z.strictObject({
+  projects: z.array(
+    z.strictObject({
+      project_id: z.string(),
+      name: z.string(),
+      license: z.strictObject({ package: z.enum(LICENSE_PACKAGES), status: z.enum(["active", "suspended", "finished"]) }).nullable(),
+      contracted: z.number(),
+      confirmed: z.number(),
+      available: z.number(),
+    }),
+  ),
+  available_active: z.number(),
+});
+export type PortalCredits = z.infer<typeof PortalCreditsSchema>;
+
+/** Un piloto de `portal_client_pilots(p_org)` (jsonb). */
+const PortalPilotSchema = z.strictObject({
+  user_id: z.string(),
+  full_name: z.string().nullable(),
+  email: z.string().nullable(),
+  is_active: z.boolean(),
+  license_number: z.string().nullable(),
+  flight_seconds: z.number(),
+  projects: z.array(z.strictObject({ id: z.string(), name: z.string() })),
+});
+export type PortalPilot = z.infer<typeof PortalPilotSchema>;
+
+/** Forma de `portal_client_equipment(p_org)` (jsonb). */
+const PortalEquipmentSchema = z.strictObject({
+  controllers: z.array(
+    z.strictObject({
+      rc_serial: z.string(),
+      label: z.string().nullable(),
+      project_name: z.string(),
+      status: z.enum(["active", "revoked"]),
+      activated_at: z.string(),
+      last_seen_at: z.string().nullable(),
+      open_permits: z.number(),
+    }),
+  ),
+  drones: z.array(z.strictObject({ aircraft_serial: z.string(), last_seen_at: z.string().nullable() })),
+});
+export type PortalEquipment = z.infer<typeof PortalEquipmentSchema>;
+
+export type PortalResult<T> = { status: "ok"; data: T } | { status: "error" };
+
+/** Error de la RPC, sin cliente de sesión o forma inesperada → `error`, y la página muestra su aviso. */
+async function portalRpc<T>(
+  fn: "portal_client_credits" | "portal_client_pilots" | "portal_client_equipment",
+  orgId: string,
+  schema: z.ZodType<T>,
+): Promise<PortalResult<T>> {
+  const sb = await createSessionClient();
+  if (!sb) return { status: "error" };
+  const { data, error } = await sb.rpc(fn, { p_org: orgId });
+  if (error) return { status: "error" };
+  const parsed = schema.safeParse(data);
+  return parsed.success ? { status: "ok", data: parsed.data } : { status: "error" };
+}
+
+/** Créditos por proyecto y disponibles en licencias activas (solo Gerente). */
+export const getPortalCredits = cache(
+  (orgId: string): Promise<PortalResult<PortalCredits>> => portalRpc("portal_client_credits", orgId, PortalCreditsSchema),
+);
+
+/** Pilotos del cliente con sus horas de vuelo y proyectos (solo Gerente). */
+export const getPortalPilots = cache(
+  (orgId: string): Promise<PortalResult<PortalPilot[]>> => portalRpc("portal_client_pilots", orgId, z.array(PortalPilotSchema)),
+);
+
+/** Controles y drones del cliente (solo Gerente). */
+export const getPortalEquipment = cache(
+  (orgId: string): Promise<PortalResult<PortalEquipment>> => portalRpc("portal_client_equipment", orgId, PortalEquipmentSchema),
+);

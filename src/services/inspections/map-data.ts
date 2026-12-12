@@ -1,5 +1,5 @@
-import { adminRoutes } from "@/lib/admin/routes";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { adminRoutes } from "@/lib/admin/routes";
 import type { MapStatus } from "@/lib/inspections/map";
 import type { Database } from "@/services/supabase/database.types";
 import { captureVersion, mediaUrl } from "@/lib/inspections/media-url";

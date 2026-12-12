@@ -85,8 +85,18 @@ export async function saveLicense(fd: FormData): Promise<ActionResult> {
   return { ok: true };
 }
 
-/** Suspender o reactivar. Una licencia terminada no cambia aquí: se reabre subiendo las máquinas. */
-export async function setLicenseStatus(fd: FormData): Promise<ActionResult> {
+const STATUS_RESULT_MESSAGE = {
+  active: "Licencia reactivada.",
+  suspended: "Licencia suspendida.",
+  // Reactivar con todas las máquinas confirmadas: el trigger licenses_finish_on_update la deja terminada.
+  finished: "La licencia quedó terminada: ya tiene todas sus máquinas confirmadas.",
+} as const;
+
+/**
+ * Suspender o reactivar. Una licencia terminada no cambia aquí: se reabre subiendo las máquinas.
+ * El mensaje de éxito sale del estado que quedó guardado (no del pedido).
+ */
+export async function setLicenseStatus(fd: FormData): Promise<ActionResult | { ok: true; message: string }> {
   const gate = await requireAdminAction();
   if ("error" in gate) return gate.error;
   const id = z.uuid().safeParse(text(fd, "license_id"));
@@ -102,11 +112,12 @@ export async function setLicenseStatus(fd: FormData): Promise<ActionResult> {
     .update({ status: status.data })
     .eq("id", id.data)
     .neq("status", "finished")
-    .select("id");
+    .select("id, status");
   if (error) return fail(licenseErrorMessage(error, "No se pudo cambiar el estado de la licencia."));
-  if (!data?.length) return fail("La licencia ya está terminada: sube las máquinas contratadas para reabrirla.");
+  const saved = data?.[0];
+  if (!saved) return fail("La licencia ya está terminada: sube las máquinas contratadas para reabrirla.");
   revalidateLicense(scope);
-  return { ok: true };
+  return { ok: true, message: STATUS_RESULT_MESSAGE[saved.status] };
 }
 
 async function controllerRpc(fd: FormData, fn: "admin_revoke_controller" | "admin_restore_controller", fallback: string): Promise<ActionResult> {

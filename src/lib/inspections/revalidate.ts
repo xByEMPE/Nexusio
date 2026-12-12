@@ -1,5 +1,5 @@
-import { adminRoutes } from "@/lib/admin/routes";
 import { revalidatePath } from "next/cache";
+import { adminRoutes } from "@/lib/admin/routes";
 
 /**
  * Invalida las páginas de un proyecto (y, si se indica, de una inspección) en el portal de administración

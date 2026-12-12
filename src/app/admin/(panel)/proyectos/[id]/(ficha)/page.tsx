@@ -1,23 +1,32 @@
-import { adminRoutes } from "@/lib/admin/routes";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { z } from "zod";
+import { ConfirmAction } from "@/components/admin/ConfirmAction";
 import { ActionForm, SelectField } from "@/components/inspections/admin/ActionForm";
 import { ParkMapLoader } from "@/components/inspections/map/ParkMapLoader";
 import { ProjectFields } from "@/components/inspections/admin/ProjectFields";
+import { getClient } from "@/lib/admin/client-data";
+import { getProject } from "@/lib/admin/project-data";
+import { adminRoutes } from "@/lib/admin/routes";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
 import { formatContacts } from "@/lib/inspections/form";
 import { loadProjectMap } from "@/services/inspections/map-data";
 import { createSessionClient } from "@/services/supabase/server";
 import { linkProjectSite, unlinkProjectSite, upsertProject } from "@/app/admin/_actions/projects";
+import { addViewerProject, removeViewerProject } from "@/app/admin/_actions/viewers";
 
-export const metadata = { title: "Proyecto" };
+/** Título con el nombre del proyecto (misma consulta memorizada que la cabecera); «Proyecto» si no se ve. */
+export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const project = z.uuid().safeParse(id).success ? await getProject(id) : null;
+  return { title: project?.name ?? "Proyecto" };
+}
 
 // La cabecera (layout) muestra «Eliminar proyecto» en esta pestaña: sus acciones heredan este límite.
 export const maxDuration = 300;
 
-/** Pestaña Resumen del proyecto: edición y contactos, mapa y parques ligados. */
+/** Pestaña Resumen del proyecto: edición y contactos, quién lo ve en el portal (admin), mapa y parques ligados. */
 export default async function ProjectSummaryPage({ params }: { params: Promise<{ id: string }> }) {
   assertInspectionsEnabled();
   const { id } = await params;
@@ -27,17 +36,14 @@ export default async function ProjectSummaryPage({ params }: { params: Promise<{
   const sb = await createSessionClient();
   if (!sb) notFound();
 
-  const { data: project } = await sb
-    .from("projects")
-    .select("id, name, code, status, start_date, end_date, contacts, organization_id, default_pilot_name, default_assistant_name, default_drone_model")
-    .eq("id", id)
-    .maybeSingle();
+  const project = await getProject(id);
   if (!project) notFound();
 
-  const [linked, orgSites, mapTurbines] = await Promise.all([
+  const [linked, orgSites, mapTurbines, audience] = await Promise.all([
     sb.from("project_sites").select("site_id, sites(id, name)").eq("project_id", id),
     isAdmin ? sb.from("sites").select("id, name").eq("organization_id", project.organization_id).order("name") : null,
     loadProjectMap(sb, id, "admin"),
+    isAdmin ? loadAudience(sb, project.id, project.organization_id) : null,
   ]);
 
   const linkedSet = new Set((linked.data ?? []).map((l) => l.site_id));
@@ -74,6 +80,8 @@ export default async function ProjectSummaryPage({ params }: { params: Promise<{
           <pre className="panel mt-3 whitespace-pre-wrap p-5 text-xs text-foreground-muted">{formatContacts(project.contacts)}</pre>
         </section>
       )}
+
+      {audience && <ProjectAudience projectId={project.id} projectName={project.name} audience={audience} />}
 
       {mapTurbines.length > 0 && (
         <section className="mt-8">
@@ -119,5 +127,129 @@ export default async function ProjectSummaryPage({ params }: { params: Promise<{
         )}
       </section>
     </div>
+  );
+}
+
+type SessionClient = NonNullable<Awaited<ReturnType<typeof createSessionClient>>>;
+type Person = { id: string; name: string; active: boolean };
+type Audience =
+  | { status: "error" }
+  | { status: "app_only" }
+  | { status: "ok"; managers: Person[]; registered: Person[]; available: Person[] };
+
+/**
+ * Gerentes y Lectores del cliente, y cuáles Lectores están registrados en este proyecto. Solo admin: solo el admin
+ * lee `organization_members` y todas las filas de `project_assignments`.
+ */
+async function loadAudience(sb: SessionClient, projectId: string, orgId: string): Promise<Audience> {
+  const client = await getClient(orgId);
+  if (client.status !== "ok") return { status: "error" };
+  if (client.data.service_mode === "app_only") return { status: "app_only" };
+
+  const { data: members, error } = await sb
+    .from("organization_members")
+    .select("user_id, role, profiles(email, full_name, is_active)")
+    .eq("organization_id", orgId)
+    .in("role", ["client_manager", "client_viewer"])
+    .order("created_at");
+  if (error) return { status: "error" };
+  const person = (m: (typeof members)[number]): Person => ({
+    id: m.user_id,
+    name: m.profiles?.full_name || m.profiles?.email || "Usuario",
+    active: m.profiles?.is_active ?? false,
+  });
+  const viewers = members.filter((m) => m.role === "client_viewer").map(person);
+
+  let registeredIds = new Set<string>();
+  if (viewers.length) {
+    const { data: rows, error: rowsError } = await sb
+      .from("project_assignments")
+      .select("user_id")
+      .eq("project_id", projectId)
+      .in("user_id", viewers.map((v) => v.id));
+    if (rowsError) return { status: "error" };
+    registeredIds = new Set(rows.map((r) => r.user_id));
+  }
+  return {
+    status: "ok",
+    managers: members.filter((m) => m.role === "client_manager").map(person),
+    registered: viewers.filter((v) => registeredIds.has(v.id)),
+    // Un Lector inactivo no se ofrece para agregar: no vería el proyecto.
+    available: viewers.filter((v) => !registeredIds.has(v.id) && v.active),
+  };
+}
+
+/** Marca «inactivo» (misma palabra que en Accesos del cliente) junto al nombre de una cuenta desactivada. */
+function Inactive({ active }: { active: boolean }) {
+  return active ? null : <span className="text-xs text-foreground-subtle"> · inactivo</span>;
+}
+
+/** «Quién ve este proyecto»: Gerentes (solo lectura) y Lectores registrados, con «Quitar» y «Agregar Lector». */
+function ProjectAudience({ projectId, projectName, audience }: { projectId: string; projectName: string; audience: Audience }) {
+  return (
+    <section className="mt-8 max-w-4xl">
+      <h2 className="label-caps">Quién ve este proyecto</h2>
+      {audience.status === "error" && <p className="mt-3 text-sm text-signal-critical">No fue posible cargar quién ve este proyecto.</p>}
+      {audience.status === "app_only" && (
+        <div className="panel mt-3 p-6 text-sm text-foreground-muted">Cliente «Solo apps»: nadie del cliente ve este proyecto en el portal.</div>
+      )}
+      {audience.status === "ok" && (
+        <div className="panel mt-3 flex flex-col gap-5 p-5">
+          <div className="flex flex-col gap-2">
+            <span className="label-caps">Gerentes</span>
+            {audience.managers.length === 0 ? (
+              <p className="text-xs text-foreground-subtle">Este cliente no tiene Gerentes.</p>
+            ) : (
+              <ul className="flex flex-col gap-1.5 text-sm">
+                {audience.managers.map((m) => (
+                  <li key={m.id} className="truncate">
+                    {m.name}
+                    <Inactive active={m.active} />
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          <div className="flex flex-col gap-2">
+            <span className="label-caps">Lectores</span>
+            {audience.registered.length === 0 ? (
+              <p className="text-xs text-foreground-subtle">Ningún Lector registrado.</p>
+            ) : (
+              <ul className="flex flex-col gap-1.5">
+                {audience.registered.map((v) => (
+                  <li key={v.id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                    <span className="min-w-0 truncate">
+                      {v.name}
+                      <Inactive active={v.active} />
+                    </span>
+                    <ConfirmAction
+                      action={removeViewerProject}
+                      fields={{ project_id: projectId, user_id: v.id }}
+                      label="Quitar"
+                      title="Quitar Lector"
+                      message={`${v.name} deja de ver el proyecto ${projectName} en el portal.`}
+                      confirmLabel="Quitar"
+                    />
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          {audience.available.length > 0 && (
+            <ActionForm action={addViewerProject} submitLabel="Agregar" successMessage="Lector agregado." className="flex flex-col gap-4 sm:flex-row sm:items-end">
+              <input type="hidden" name="project_id" value={projectId} />
+              <SelectField label="Agregar Lector" name="user_id" required>
+                <option value="">Elige…</option>
+                {audience.available.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.name}
+                  </option>
+                ))}
+              </SelectField>
+            </ActionForm>
+          )}
+        </div>
+      )}
+    </section>
   );
 }

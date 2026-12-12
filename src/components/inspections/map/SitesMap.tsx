@@ -1,12 +1,12 @@
 "use client";
 
-import { adminRoutes } from "@/lib/admin/routes";
 import "maplibre-gl/dist/maplibre-gl.css";
 import * as maplibregl from "maplibre-gl";
 import type { GeoJSONSource, Map as MlMap, MapLayerMouseEvent } from "maplibre-gl";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { adminRoutes } from "@/lib/admin/routes";
 import { boundsOf } from "@/lib/inspections/map";
 import { groupSitesByLocation, siteGroupsGeoJSON, siteTooltip, type MapSite, type SiteGroup } from "@/lib/inspections/site-map";
 import { isFatalMapError, mapErrorDetail } from "@/lib/maplibre/map-errors";
