@@ -12,7 +12,7 @@ import { inviteUser, removeMembership, resendAccess, setUserActive } from "../ac
 export const metadata = { title: "Usuarios" };
 
 const PLATFORM_LABEL = { admin: "Administrador", technician: "Técnico", service: "Servicio" } as const;
-const MEMBER_LABEL = { client_manager: "Gerente", client_viewer: "Lector", client_pilot: "Piloto" } as const;
+const MEMBER_LABEL = { client_manager: "Gerente", client_viewer: "Lector", client_pilot: "Piloto (app de vuelo)" } as const;
 
 export default async function UsersPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   assertInspectionsEnabled();
