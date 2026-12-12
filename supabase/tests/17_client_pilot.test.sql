@@ -40,17 +40,17 @@ select tests.logout();
 
 -- Piloto asignado: solo lectura de su proyecto
 select tests.login_as(:'pilot_a');
-select results_eq('select id from public.projects', format('values (%L::uuid)', :'project_a'), 'pilot_a ve solo el proyecto A');
-select is((select count(*) from public.sites where id = :'site_a'), 1::bigint, 'pilot_a ve el sitio A');
-select is((select count(*) from public.assets where id = :'asset_a'), 1::bigint, 'pilot_a ve el activo A');
-select is((select count(*) from public.wind_turbine_specs), 1::bigint, 'pilot_a ve las specs de A');
-select is((select count(*) from public.inspections where id = :'insp_a'), 1::bigint, 'pilot_a ve la inspección A');
-select results_eq('select id from public.organizations', format('values (%L::uuid)', :'org_a'), 'pilot_a ve solo su organización');
+select is((select count(*) from public.projects), 0::bigint, 'pilot_a ve proyectos por tabla no; usa las RPC de la app');
+select is((select count(*) from public.sites), 0::bigint, 'pilot_a ve sitios por tabla no; usa las RPC de la app');
+select is((select count(*) from public.assets), 0::bigint, 'pilot_a ve activos por tabla no; usa las RPC de la app');
+select is((select count(*) from public.wind_turbine_specs), 0::bigint, 'pilot_a ve specs por tabla no; usa las RPC de la app');
+select is((select count(*) from public.inspections), 0::bigint, 'pilot_a ve inspecciones por tabla no; usa las RPC de la app');
+select is((select count(*) from public.organizations), 0::bigint, 'pilot_a ve organizaciones por tabla no; usa las RPC de la app');
 select is((select count(*) from public.project_assignments where user_id = :'pilot_a'), 1::bigint, 'pilot_a ve su propia asignación');
 select is(tests.affected(format('update public.inspections set status = ''captured'' where id = %L', :'insp_a')), 0::bigint, 'pilot_a no edita inspecciones');
 select is((select count(*) from public.findings), 0::bigint, 'pilot_a no ve daños');
 select is((select count(*) from public.comments), 0::bigint, 'pilot_a no lee comentarios');
-select is((select count(*) from public.captures where id = :'cap_a'), 1::bigint, 'pilot_a ve la foto de A');
+select is((select count(*) from public.captures), 0::bigint, 'pilot_a ve fotos por tabla no; usa las RPC de la app');
 select is((select count(*) from public.ai_runs), 0::bigint, 'pilot_a no ve los runs de la IA (conteo de daños)');
 select throws_ok(format('insert into public.comments (project_id, inspection_id, author_id, author_name, body) values (%L, %L, %L, ''P'', ''hola'')', :'project_a', :'insp_a', :'pilot_a'), '42501', null, 'pilot_a no comenta');
 select tests.logout();
@@ -76,7 +76,7 @@ select tests.login_as(:'pilot_off');
 select is_empty('select 1 from public.projects', 'un piloto inactivo no ve proyectos');
 select tests.logout();
 select tests.login_as(:'pilot_multi');
-select is((select count(*) from public.projects), 2::bigint, 'pilot_multi ve sus dos proyectos asignados');
+select is(jsonb_array_length(public.app_flight_projects()), 2, 'pilot_multi ve sus dos proyectos asignados por la RPC');
 select tests.logout();
 
 -- Reglas de asignación
