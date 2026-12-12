@@ -157,7 +157,7 @@ export async function setControllerLabel(fd: FormData): Promise<ActionResult> {
   return { ok: true };
 }
 
-/** Liberar una turbina reservada: vuelve al lote del control que la reservó o, si ese lote ya se cerró o se devolvió, al saldo disponible. */
+/** Liberar una turbina reservada: vuelve al lote del control que la reservó; si ese lote se perdió, queda en Lotes perdidos para devolverlo; si ya se cerró, vuelve al saldo disponible. */
 export async function releaseReservation(fd: FormData): Promise<ActionResult> {
   const gate = await requireAdminAction();
   if ("error" in gate) return gate.error;

@@ -316,7 +316,7 @@ export default async function ProjectLicensePage({
                       fields={{ usage_id: u.id }}
                       label="Liberar reserva"
                       title="Liberar reserva"
-                      message={`${u.assets?.name ?? "La turbina"} deja de estar reservada. El permiso vuelve al lote del control que la reservó o, si ese lote ya se cerró o se devolvió, al saldo disponible.`}
+                      message={`${u.assets?.name ?? "La turbina"} deja de estar reservada. El permiso vuelve al lote del control que la reservó; si ese lote se perdió, queda en Lotes perdidos para devolverlo; si ya se cerró, vuelve al saldo disponible.`}
                       confirmLabel="Liberar reserva"
                     />
                   )}
