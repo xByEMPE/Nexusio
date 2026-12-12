@@ -6,8 +6,8 @@ vi.mock("@/services/supabase/server", () => ({
   createSessionClient: vi.fn(async () => ({ auth: { verifyOtp } })),
 }));
 vi.mock("@/lib/inspections/flag", () => ({ inspectionsEnabled: () => true }));
-const resolveLoginDestination = vi.fn();
-vi.mock("@/app/admin/login/actions", () => ({ resolveLoginDestination: (...a: unknown[]) => resolveLoginDestination(...a) }));
+const resolveActivationDestination = vi.fn();
+vi.mock("@/app/admin/login/actions", () => ({ resolveActivationDestination: (...a: unknown[]) => resolveActivationDestination(...a) }));
 
 import { GET } from "./route";
 
@@ -23,8 +23,8 @@ describe("GET /auth/confirm", () => {
     delete process.env.SITE_URL;
     verifyOtp.mockReset();
     verifyOtp.mockResolvedValue({ error: null });
-    resolveLoginDestination.mockReset();
-    resolveLoginDestination.mockResolvedValue({ path: "/admin/inspecciones" });
+    resolveActivationDestination.mockReset();
+    resolveActivationDestination.mockResolvedValue({ path: "/admin/inspecciones" });
   });
   afterEach(() => {
     if (saved === undefined) delete process.env.SITE_URL;
@@ -118,22 +118,34 @@ describe("GET /auth/confirm", () => {
   });
 
   describe("cuenta sin acceso tras canjear el token", () => {
-    it.each(["invite", "recovery"])("%s con perfil inactivo/sin rol: cierra sesión (resolveLoginDestination) y va a /admin/login?error=forbidden", async (type) => {
-      resolveLoginDestination.mockResolvedValue({ error: "forbidden" });
+    it.each(["invite", "recovery"])("%s con perfil inactivo/sin rol: cierra sesión (resolveActivationDestination) y va a /admin/login?error=forbidden", async (type) => {
+      resolveActivationDestination.mockResolvedValue({ error: "forbidden" });
       const res = await call(`?token_hash=abc&type=${type}&next=/auth/set-password`);
-      expect(resolveLoginDestination).toHaveBeenCalledTimes(1);
+      expect(resolveActivationDestination).toHaveBeenCalledTimes(1);
       expect(res.headers.get("location")).toBe(`${PUBLIC}/admin/login?error=forbidden`);
       expect(res.headers.get("cache-control")).toBe("private, no-store");
     });
     it.each(["invite", "recovery"])("%s con acceso (técnico o cliente): flujo normal a set-password", async (type) => {
-      resolveLoginDestination.mockResolvedValue({ path: "/portal" });
+      resolveActivationDestination.mockResolvedValue({ path: "/portal" });
       const res = await call(`?token_hash=abc&type=${type}&next=/auth/set-password`);
+      expect(res.headers.get("location")).toBe(`${PUBLIC}/auth/set-password`);
+    });
+    it.each(["invite", "recovery"])("%s de cuenta solo de piloto: canjea y va a set-password (no se cierra la sesión)", async (type) => {
+      resolveActivationDestination.mockResolvedValue({ appOnly: true });
+      const res = await call(`?token_hash=abc&type=${type}&next=/auth/set-password`);
+      const want = type === "recovery" ? "/auth/set-password?modo=recuperar" : "/auth/set-password";
+      expect(res.headers.get("location")).toBe(`${PUBLIC}${want}`);
+      expect(res.headers.get("cache-control")).toBe("private, no-store");
+    });
+    it("cuenta solo de piloto con next del portal: va a set-password, nunca al portal", async () => {
+      resolveActivationDestination.mockResolvedValue({ appOnly: true });
+      const res = await call("?token_hash=abc&type=invite&next=/portal");
       expect(res.headers.get("location")).toBe(`${PUBLIC}/auth/set-password`);
     });
     it("token inválido: no consulta el acceso", async () => {
       verifyOtp.mockResolvedValue({ error: { message: "expired" } });
       await call("?token_hash=abc&type=recovery");
-      expect(resolveLoginDestination).not.toHaveBeenCalled();
+      expect(resolveActivationDestination).not.toHaveBeenCalled();
     });
   });
 });

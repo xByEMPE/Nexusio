@@ -45,6 +45,19 @@ export function portalMemberships(memberships: Viewer["memberships"]): Viewer["m
   return memberships.filter((m) => m.role !== "client_pilot");
 }
 
+/**
+ * Cuenta solo de app: su único acceso es una membresía de piloto de cliente (sin rol de plataforma ni
+ * membresía de portal). Puede activar su cuenta y fijar contraseña, pero no entra al portal web.
+ * Perfil inactivo: platformRole llega null y la RLS de organization_members no devuelve membresías → false.
+ */
+export function isAppOnlyAccount(v: Pick<Viewer, "platformRole" | "memberships">): boolean {
+  return (
+    v.platformRole === null &&
+    v.memberships.some((m) => m.role === "client_pilot") &&
+    portalMemberships(v.memberships).length === 0
+  );
+}
+
 /** Personal de NEXUS: admin o técnico activo. */
 export async function requireStaff(): Promise<Viewer> {
   const viewer = await getViewer();
