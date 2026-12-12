@@ -43,7 +43,7 @@ describe("runDeletionStep", () => {
   test("inspección: borra y redirige al proyecto", async () => {
     const { d, calls } = deps();
     const r = await runDeletionStep(d, { kind: "inspection", id: A, projectId: null }, "WTG-01", "motivo");
-    expect(r).toEqual({ ok: true, done: true, remaining: 0, redirectTo: `/admin/proyectos/${P}` });
+    expect(r).toEqual({ ok: true, done: true, remaining: 0, redirectTo: `/admin/proyectos/${P}/inspecciones` });
     expect(calls).toEqual(["beginOne", "finishOne"]);
     expect(d.beginOne).toHaveBeenCalledWith(A, "motivo");
   });

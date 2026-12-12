@@ -7,6 +7,9 @@ import { revalidatePath } from "next/cache";
  * vea al recargar en ambos. No usa Realtime: la actualización ocurre en la siguiente carga o navegación.
  */
 export function revalidateProjectPaths(projectId: string, inspectionId?: string): void {
+  // Pestañas de la ficha del proyecto en el panel (Resumen, Inspecciones, Pilotos asignados).
+  revalidatePath(adminRoutes.project(projectId, "inspecciones"));
+  revalidatePath(adminRoutes.project(projectId, "pilotos"));
   for (const root of [adminRoutes.projects, "/portal/proyectos"]) {
     revalidatePath(`${root}/${projectId}`);
     if (inspectionId) {

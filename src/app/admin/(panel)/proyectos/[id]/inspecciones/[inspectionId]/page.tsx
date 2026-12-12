@@ -58,7 +58,7 @@ export default async function InspectionPage({
 
   return (
     <div>
-      <Link href={adminRoutes.project(id)} className="text-xs text-foreground-muted hover:text-foreground">
+      <Link href={adminRoutes.project(id, "inspecciones")} className="text-xs text-foreground-muted hover:text-foreground">
         ← {inspection.projects?.name ?? "Proyecto"}
       </Link>
       <div className="mt-3 flex flex-wrap items-start justify-between gap-4">

@@ -64,7 +64,7 @@ export async function runDeletionStep(
   const redirectFor = (): string | undefined => {
     if (target.kind === "inspection") {
       const p = preview.projects[0]?.id;
-      return p ? adminRoutes.project(p) : adminRoutes.projects;
+      return p ? adminRoutes.project(p, "inspecciones") : adminRoutes.projects;
     }
     if (target.kind === "project") return adminRoutes.projects;
     return undefined;

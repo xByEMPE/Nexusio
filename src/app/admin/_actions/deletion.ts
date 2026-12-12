@@ -93,7 +93,10 @@ async function step(
   revalidatePath(adminRoutes.projects);
   revalidatePath(adminRoutes.parks);
   revalidatePath(adminRoutes.clients);
-  if (kind !== "project") revalidatePath(adminRoutes.project(projectId ?? ""));
+  if (kind !== "project") {
+    revalidatePath(adminRoutes.project(projectId ?? ""));
+    revalidatePath(adminRoutes.project(projectId ?? "", "inspecciones"));
+  }
   if (kind === "project") revalidatePath(adminRoutes.project(id));
   // El portal de clientes muestra los mismos proyectos e inspecciones.
   revalidatePath("/portal");
