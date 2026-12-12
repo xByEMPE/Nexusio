@@ -1,10 +1,18 @@
 -- license_sync: la app de vuelo entrega su bitácora de usos (reporte) y recibe un lote de permisos.
 -- security definer: el piloto no escribe directo en las tablas de licencias. Todo pasa con la fila de la licencia
 -- bloqueada (for update), así que dos llamadas sobre la misma licencia se ejecutan una tras otra.
+-- Respuesta (siempre las tres claves):
+--   { "report": { applied, duplicates, anomalies, overage, returned } | null,
+--     "lease": { v, lease_id, license_id, project_id, package, rc_serial, install_id, permits, machines_total,
+--                machines_used, available, held: [{ asset_id, state }], issued_at } | null,
+--     "refused": null | "license_inactive" | "controller_limit" | "controller_revoked" }
 -- Errores: 22023 input_invalid | report_invalid; P0001 license_missing, forbidden_project, lease_not_found,
 --   license_inactive, controller_limit, controller_revoked.
 -- Si vino un reporte, ya aplicado, y luego la licencia o el control rechazan el lote, no se lanza error
--- (se perdería el reporte con el rollback): se devuelve { report, lease: null, refused: '<código>' }.
+-- (se perdería el reporte con el rollback): se devuelve lease = null y refused = '<código>'.
+-- Un uso nuevo sin permiso libre en su lote queda con overage = true.
+-- Si el reporte crea usos en un lote que ya no estaba abierto (respuesta perdida), el lote abierto de esa
+-- instalación no se devuelve tal cual: se cierra y se emite uno nuevo con el saldo actual.
 
 create or replace function public.license_sync(p_project uuid, p_rc_serial text, p_install_id uuid,
   p_report jsonb default null, p_label text default null) returns jsonb
@@ -13,20 +21,25 @@ declare
   v_lic public.licenses;
   v_lease public.license_leases;
   v_ctrl public.license_controllers;
+  v_usage public.license_usages;
   v_events jsonb;
   v_ev record;
   v_anomaly text;
   v_state public.license_usage_state;
+  v_over boolean;
   v_n int;
   v_applied int := 0;
   v_dups int := 0;
   v_anoms int := 0;
+  v_overs int := 0;
+  v_stale boolean := false;
   v_report jsonb;
   v_refused text;
-  v_reuse boolean;
+  v_has_open boolean;
 begin
   -- 1. Entradas, licencia (bloqueada) y acceso
-  if p_project is null or p_install_id is null or p_rc_serial is null or length(p_rc_serial) not between 1 and 64 then
+  if p_project is null or p_install_id is null or p_rc_serial is null or length(p_rc_serial) not between 1 and 64
+     or length(p_label) > 128 then
     raise exception 'input_invalid' using errcode = '22023';
   end if;
   if p_report is not null then
@@ -34,14 +47,16 @@ begin
       v_events := p_report -> 'events';
       if jsonb_typeof(p_report) <> 'object' or (p_report ->> 'lease_id')::uuid is null
          or jsonb_typeof(v_events) is distinct from 'array'
+         or jsonb_array_length(v_events) > 500
          or exists (select 1 from jsonb_array_elements(v_events) e
            where jsonb_typeof(e) <> 'object'
              or (e ->> 'client_event_id')::uuid is null
              or (e ->> 'asset_id')::uuid is null
              or coalesce(e ->> 'type', '') not in ('reserved', 'completed')
              or (e ->> 'method')::public.flight_method is null
-             or (e ->> 'at')::timestamptz is null
-             or coalesce(jsonb_typeof(e -> 'aircraft_serial'), 'null') not in ('string', 'null')) then
+             or not coalesce(isfinite((e ->> 'at')::timestamptz), false)
+             or coalesce(jsonb_typeof(e -> 'aircraft_serial'), 'null') not in ('string', 'null')
+             or length(e ->> 'aircraft_serial') > 128) then
         raise exception 'report_invalid' using errcode = '22023';
       end if;
     exception when data_exception then
@@ -101,17 +116,31 @@ begin
       -- Crear o avanzar el uso; nunca baja de estado. En el paquete A, completed confirma.
       v_state := case when v_ev.type = 'reserved' then 'reserved'
         when v_lic.package = 'b_integral' then 'completed' else 'confirmed' end;
-      insert into public.license_usages as u (license_id, project_id, asset_id, method, state, lease_id, rc_serial,
-        aircraft_serial, reserved_at, completed_at, confirmed_at)
-      values (v_lic.id, v_lic.project_id, v_ev.asset_id, v_ev.method, v_state, v_lease.id, p_rc_serial,
-        v_ev.aircraft_serial, v_ev.at,
-        case when v_state >= 'completed' then v_ev.at end,
-        case when v_state = 'confirmed' then v_ev.at end)
-      on conflict (license_id, asset_id) do update set
-        state = excluded.state,
-        completed_at = coalesce(u.completed_at, excluded.completed_at),
-        confirmed_at = coalesce(u.confirmed_at, excluded.confirmed_at)
-      where excluded.state > u.state;
+      select * into v_usage from public.license_usages
+      where license_id = v_lic.id and asset_id = v_ev.asset_id
+      for update;
+      if not found then
+        -- v_lease es el lote tal como llegó (aún sin cerrar): sin permiso libre, el uso es overage
+        v_over := private.lease_consumed(v_lease.id) >= v_lease.permits - v_lease.returned;
+        insert into public.license_usages (license_id, project_id, asset_id, method, state, lease_id, rc_serial,
+          aircraft_serial, overage, reserved_at, completed_at, confirmed_at)
+        values (v_lic.id, v_lic.project_id, v_ev.asset_id, v_ev.method, v_state, v_lease.id, p_rc_serial,
+          v_ev.aircraft_serial, v_over, v_ev.at,
+          case when v_state >= 'completed' then v_ev.at end,
+          case when v_state = 'confirmed' then v_ev.at end);
+        if v_over then
+          v_overs := v_overs + 1;
+        end if;
+        if v_lease.status <> 'open' then
+          v_stale := true;
+        end if;
+      elsif v_state > v_usage.state then
+        update public.license_usages
+        set state = v_state,
+          completed_at = coalesce(completed_at, case when v_state >= 'completed' then v_ev.at end),
+          confirmed_at = coalesce(confirmed_at, case when v_state = 'confirmed' then v_ev.at end)
+        where id = v_usage.id;
+      end if;
     end loop;
 
     if v_lease.status = 'open' then
@@ -122,7 +151,8 @@ begin
     end if;
     perform private.license_refresh_status(v_lic.id);
     select * into v_lic from public.licenses where id = v_lic.id;
-    v_report := jsonb_build_object('applied', v_applied, 'duplicates', v_dups, 'anomalies', v_anoms, 'returned', v_lease.returned);
+    v_report := jsonb_build_object('applied', v_applied, 'duplicates', v_dups, 'anomalies', v_anoms,
+      'overage', v_overs, 'returned', v_lease.returned);
   end if;
 
   -- 3 y 4. Estado de la licencia y control
@@ -155,15 +185,23 @@ begin
     return jsonb_build_object('report', v_report, 'lease', null, 'refused', v_refused);
   end if;
 
-  -- 5 y 6. Lote abierto de la misma instalación, o uno nuevo (el de otra instalación se pierde)
+  -- 5 y 6. El lote abierto de la misma instalación se devuelve tal cual, salvo que el reporte haya creado usos
+  -- en un lote que ya no estaba abierto: entonces se cierra. El de otra instalación se pierde. Si no queda
+  -- lote abierto, se emite uno nuevo con el saldo actual.
   select * into v_lease from public.license_leases
   where license_id = v_lic.id and rc_serial = p_rc_serial and status = 'open'
   for update;
-  v_reuse := found and v_lease.install_id = p_install_id;
-  if found and not v_reuse then
+  v_has_open := found;
+  if v_has_open and v_lease.install_id <> p_install_id then
     update public.license_leases set status = 'forfeited', closed_at = now() where id = v_lease.id;
+    v_has_open := false;
+  elsif v_has_open and v_stale then
+    update public.license_leases
+    set status = 'closed', closed_at = now(), returned = greatest(0, permits - private.lease_consumed(id))
+    where id = v_lease.id;
+    v_has_open := false;
   end if;
-  if not v_reuse then
+  if not v_has_open then
     insert into public.license_leases (license_id, rc_serial, install_id, permits)
     values (v_lic.id, p_rc_serial, p_install_id,
       least(v_lic.lease_size, greatest(private.license_available(v_lic.id), 0)))
@@ -171,7 +209,7 @@ begin
   end if;
 
   -- 7. Respuesta (Task 4 la firma)
-  return jsonb_build_object('report', v_report, 'lease', jsonb_build_object(
+  return jsonb_build_object('report', v_report, 'refused', null, 'lease', jsonb_build_object(
     'v', 1,
     'lease_id', v_lease.id,
     'license_id', v_lic.id,
