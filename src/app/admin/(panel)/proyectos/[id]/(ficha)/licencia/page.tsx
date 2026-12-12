@@ -125,6 +125,7 @@ export default async function ProjectLicensePage({
       .select("id, rc_serial, permits, returned, issued_at, closed_at")
       .eq("license_id", license.id)
       .eq("status", "forfeited")
+      .order("closed_at", { ascending: false, nullsFirst: false })
       .order("issued_at", { ascending: false }),
   ]);
 
@@ -134,14 +135,19 @@ export default async function ProjectLicensePage({
   const activeControllers = controllers?.filter((c) => !c.revoked_at).length ?? 0;
 
   // Turbinas sin usar de cada lote perdido = permisos − consumidos (usos del lote) − devueltos.
+  // Los consumidos salen de una sola consulta para todos los lotes (como mucho `permits` filas por lote).
   // Si el conteo falla, `unused` es null: se muestra «—» y no se ofrece devolver.
+  const lostIds = (leases.data ?? []).map((l) => l.id);
+  const consumed = lostIds.length
+    ? await sb.from("license_usages").select("lease_id").in("lease_id", lostIds)
+    : { data: [] as { lease_id: string | null }[], error: null };
+  const consumedBy = new Map<string, number>();
+  for (const u of consumed.data ?? []) if (u.lease_id) consumedBy.set(u.lease_id, (consumedBy.get(u.lease_id) ?? 0) + 1);
   const lostLeases = leases.data
-    ? await Promise.all(
-        leases.data.map(async (l) => {
-          const { count, error } = await sb.from("license_usages").select("id", { count: "exact", head: true }).eq("lease_id", l.id);
-          return { ...l, unused: error || count === null ? null : Math.max(0, l.permits - count - l.returned) };
-        }),
-      )
+    ? leases.data.map((l) => ({
+        ...l,
+        unused: consumed.error ? null : Math.max(0, l.permits - (consumedBy.get(l.id) ?? 0) - l.returned),
+      }))
     : null;
 
   // Una página más allá del final: PostgREST responde PGRST103 (rango no satisfacible); es una página vacía.
@@ -183,7 +189,6 @@ export default async function ProjectLicensePage({
             <ActionForm
               action={setLicenseStatus}
               submitLabel={license.status === "active" ? "Suspender" : "Reactivar"}
-              successMessage={license.status === "active" ? "Licencia suspendida." : "Licencia reactivada."}
               variant="secondary"
               inline
             >
