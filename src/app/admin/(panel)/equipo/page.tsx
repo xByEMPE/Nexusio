@@ -5,11 +5,12 @@ import { z } from "zod";
 import { TextInput } from "@/components/assessment/fields";
 import { ActionForm, SelectField } from "@/components/inspections/admin/ActionForm";
 import { DeleteUserDialog } from "@/components/inspections/admin/DeleteUserDialog";
+import { ResendAccess, ToggleActive } from "@/components/inspections/admin/UserRowActions";
 import { InviteKindFields } from "@/components/inspections/admin/InviteKindFields";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
 import { createSessionClient } from "@/services/supabase/server";
-import { inviteUser, removeMembership, resendAccess, setUserActive } from "@/app/admin/_actions/users";
+import { inviteUser, removeMembership } from "@/app/admin/_actions/users";
 
 export const metadata = { title: "Equipo NEXUS" };
 
@@ -191,28 +192,5 @@ export default async function TeamPage({ searchParams }: { searchParams: Promise
         </aside>
       )}
     </div>
-  );
-}
-
-function ToggleActive({ userId, active }: { userId: string; active: boolean }) {
-  return (
-    <ActionForm
-      action={setUserActive}
-      submitLabel={active ? "Desactivar" : "Activar"}
-      successMessage="Cuenta actualizada."
-      variant="secondary"
-      inline
-    >
-      <input type="hidden" name="user_id" value={userId} />
-      <input type="hidden" name="active" value={active ? "false" : "true"} />
-    </ActionForm>
-  );
-}
-
-function ResendAccess({ userId }: { userId: string }) {
-  return (
-    <ActionForm action={resendAccess} submitLabel="Reenviar acceso" variant="secondary" inline>
-      <input type="hidden" name="user_id" value={userId} />
-    </ActionForm>
   );
 }
