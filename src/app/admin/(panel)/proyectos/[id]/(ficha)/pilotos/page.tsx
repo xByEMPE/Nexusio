@@ -4,7 +4,7 @@ import { ActionForm, SelectField } from "@/components/inspections/admin/ActionFo
 import { getProject } from "@/lib/admin/project-data";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
-import { assignableUsers } from "@/lib/inspections/assignable";
+import { assignableUsers, withoutViewers } from "@/lib/inspections/assignable";
 import { createSessionClient } from "@/services/supabase/server";
 import { assignUser, unassignUser } from "@/app/admin/_actions/projects";
 import { resendAccess } from "@/app/admin/_actions/users";
@@ -30,7 +30,10 @@ export default async function ProjectPilotsPage({ params }: { params: Promise<{ 
   const project = await getProject(id);
   if (!project) notFound();
 
-  const [assigned, staff, orgPilots] = await Promise.all([
+  // Los Lectores registrados en el proyecto también son filas de `project_assignments`: se quitan de esta lista
+  // (se gestionan en «Quién ve este proyecto», en Resumen). Solo el admin lee `organization_members`; el resto
+  // del personal solo ve su propia asignación, así que nunca recibe filas de Lectores.
+  const [assignedRes, staff, orgPilots, orgViewers] = await Promise.all([
     sb.from("project_assignments").select("user_id, profiles!project_assignments_user_id_fkey(email, full_name, platform_role)").eq("project_id", id),
     isAdmin
       ? sb.from("profiles").select("id, email, full_name, platform_role").in("platform_role", ["technician", "service"]).eq("is_active", true).order("email")
@@ -43,7 +46,17 @@ export default async function ProjectPilotsPage({ params }: { params: Promise<{ 
           .eq("role", "client_pilot")
           .eq("profiles.is_active", true)
       : null,
+    isAdmin
+      ? sb.from("organization_members").select("user_id").eq("organization_id", project.organization_id).eq("role", "client_viewer")
+      : null,
   ]);
+
+  // Si no se pudo saber quién es Lector, no se muestra una lista que podría incluirlos.
+  const viewersFailed = Boolean(orgViewers?.error);
+  const assigned = {
+    data: assignedRes.data && !viewersFailed ? withoutViewers(assignedRes.data, (orgViewers?.data ?? []).map((m) => m.user_id)) : null,
+    error: assignedRes.error ?? orgViewers?.error ?? null,
+  };
 
   const assignedSet = new Set((assigned.data ?? []).map((a) => a.user_id));
   const pilots = (orgPilots?.data ?? []).flatMap((m) => (m.profiles ? [{ id: m.profiles.id, email: m.profiles.email ?? "", full_name: m.profiles.full_name }] : []));
@@ -52,6 +65,7 @@ export default async function ProjectPilotsPage({ params }: { params: Promise<{ 
   return (
     <section>
       <h2 className="label-caps">Pilotos asignados</h2>
+      {assigned.error && <p className="mt-3 text-sm text-signal-critical">No fue posible cargar las asignaciones.</p>}
       {assigned.data && assigned.data.length === 0 && <div className="panel mt-3 p-6 text-sm text-foreground-muted">Nadie asignado todavía.</div>}
       {assigned.data && assigned.data.length > 0 && (
         <ul className="panel mt-3 divide-y divide-border-subtle">

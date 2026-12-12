@@ -13,3 +13,12 @@ export function assignableUsers<S extends Person>(
     .filter((u) => !assigned.has(u.id))
     .sort((a, b) => a.email.localeCompare(b.email));
 }
+
+/**
+ * Filas de `project_assignments` sin los Lectores (`client_viewer`) del cliente: un Lector registrado en el proyecto
+ * solo lo ve en el portal, no es personal ni piloto, así que no aparece en «Pilotos asignados».
+ */
+export function withoutViewers<A extends { user_id: string }>(assigned: A[], viewerIds: Iterable<string>): A[] {
+  const viewers = new Set(viewerIds);
+  return assigned.filter((a) => !viewers.has(a.user_id));
+}
