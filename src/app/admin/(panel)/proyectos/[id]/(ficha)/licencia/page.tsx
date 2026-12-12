@@ -7,6 +7,7 @@ import { ActionForm, SelectField } from "@/components/inspections/admin/ActionFo
 import { LocalTime } from "@/components/inspections/admin/LocalTime";
 import { Button } from "@/components/ui/Button";
 import { LICENSE_STATUS_LABEL, PACKAGE_LABEL, type LicensePackage, type LicenseStatus } from "@/lib/admin/labels";
+import { getClientEquipment } from "@/lib/admin/client-data";
 import { getProject } from "@/lib/admin/project-data";
 import { adminRoutes } from "@/lib/admin/routes";
 import { requireStaff } from "@/lib/auth/viewer";
@@ -51,18 +52,6 @@ type LicenseOverview = {
   forfeited_pending: number;
   overage: number;
   available: number;
-};
-
-/** Un control de `admin_client_equipment(p_org).controllers`. */
-type Controller = {
-  id: string;
-  rc_serial: string;
-  label: string | null;
-  project_id: string;
-  activated_at: string;
-  last_seen_at: string | null;
-  revoked_at: string | null;
-  open_permits: number;
 };
 
 const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
@@ -114,7 +103,7 @@ export default async function ProjectLicensePage({
   if (estado) usagesQuery = usagesQuery.eq("state", estado);
 
   const [equipment, usages, leases] = await Promise.all([
-    sb.rpc("admin_client_equipment", { p_org: project.organization_id }),
+    getClientEquipment(project.organization_id),
     usagesQuery
       .order("reserved_at", { ascending: false, nullsFirst: false })
       .order("completed_at", { ascending: false, nullsFirst: false })
@@ -129,9 +118,7 @@ export default async function ProjectLicensePage({
       .order("issued_at", { ascending: false }),
   ]);
 
-  const controllers = equipment.error
-    ? null
-    : ((equipment.data as unknown as { controllers: Controller[] }).controllers ?? []).filter((c) => c.project_id === id);
+  const controllers = equipment ? equipment.controllers.filter((c) => c.project_id === id) : null;
   const activeControllers = controllers?.filter((c) => !c.revoked_at).length ?? 0;
 
   // Turbinas sin usar de cada lote perdido = permisos − consumidos (usos del lote) − devueltos.

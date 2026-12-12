@@ -5,27 +5,15 @@ import { TextInput } from "@/components/assessment/fields";
 import { ConfirmAction } from "@/components/admin/ConfirmAction";
 import { ActionForm } from "@/components/inspections/admin/ActionForm";
 import { UserRowActions } from "@/components/inspections/admin/UserRowActions";
-import { getClient } from "@/lib/admin/client-data";
+import { getClient, getClientPilots } from "@/lib/admin/client-data";
 import { formatFlightTime } from "@/lib/admin/labels";
 import { adminRoutes } from "@/lib/admin/routes";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
-import { createSessionClient } from "@/services/supabase/server";
 import { setPilotLicenseNumber } from "@/app/admin/_actions/pilots";
 import { inviteUser, removeMembership } from "@/app/admin/_actions/users";
 
 export const metadata = { title: "Personal del cliente" };
-
-/** Un piloto de `admin_client_pilots(p_org)` (jsonb). */
-type Pilot = {
-  user_id: string;
-  full_name: string | null;
-  email: string | null;
-  is_active: boolean;
-  license_number: string | null;
-  flight_seconds: number;
-  projects: { id: string; name: string }[];
-};
 
 /** Pestaña Personal (solo admin): pilotos del cliente con su número de licencia, horas de vuelo y proyectos. */
 export default async function ClientStaffPage({ params }: { params: Promise<{ id: string }> }) {
@@ -38,11 +26,7 @@ export default async function ClientStaffPage({ params }: { params: Promise<{ id
   if (client.status === "not_found") notFound();
   if (client.status === "error") return <p className="text-sm text-signal-critical">No fue posible cargar el cliente.</p>;
   const org = client.data;
-  const sb = await createSessionClient();
-  if (!sb) notFound();
-
-  const { data, error } = await sb.rpc("admin_client_pilots", { p_org: id });
-  const pilots = error ? null : ((data as unknown as Pilot[] | null) ?? []);
+  const pilots = await getClientPilots(id);
 
   return (
     <div className="flex flex-col gap-8">

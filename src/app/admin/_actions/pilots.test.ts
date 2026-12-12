@@ -109,6 +109,17 @@ describe("setPilotLicenseNumber", () => {
     expect(m.revalidatePath).not.toHaveBeenCalled();
   });
 
+  it("error al buscar la membresía: devuelve mensaje y no escribe", async () => {
+    useTable("organization_members", query({ data: null, error: { code: "42501" } }));
+    const { setPilotLicenseNumber } = await load();
+    expect(await setPilotLicenseNumber(form({ organization_id: ORG, user_id: USER, license_number: "AFAC 1" }))).toEqual({
+      ok: false,
+      message: "No se pudo guardar el número de licencia.",
+    });
+    expect(m.from).not.toHaveBeenCalledWith("pilot_profiles");
+    expect(m.revalidatePath).not.toHaveBeenCalled();
+  });
+
   it("ids no válidos: mensaje fijo sin tocar la base", async () => {
     const { setPilotLicenseNumber } = await load();
     expect(await setPilotLicenseNumber(form({ organization_id: "x", user_id: USER, license_number: "A" }))).toEqual({ ok: false, message: NOT_PILOT });

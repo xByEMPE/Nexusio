@@ -2,11 +2,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
-const { requireStaff, createSessionClient, getClient, getClientOverview } = vi.hoisted(() => ({
+const { requireStaff, createSessionClient, ...clientData } = vi.hoisted(() => ({
   requireStaff: vi.fn(),
   createSessionClient: vi.fn(),
   getClient: vi.fn(),
   getClientOverview: vi.fn(),
+  getClientPilots: vi.fn(),
+  getClientEquipment: vi.fn(),
 }));
 
 // notFound() de Next corta la ejecución lanzando; aquí lanza un marcador para comprobarlo.
@@ -23,7 +25,8 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/lib/auth/viewer", () => ({ requireStaff }));
 vi.mock("@/lib/inspections/flag", () => ({ assertInspectionsEnabled: () => {}, inspectionsEnabled: () => true }));
 vi.mock("@/services/supabase/server", () => ({ createSessionClient, createServiceClient: vi.fn() }));
-vi.mock("@/lib/admin/client-data", () => ({ getClient, getClientOverview }));
+vi.mock("@/lib/admin/client-data", () => clientData);
+vi.mock("@/lib/admin/project-data", () => ({ getProject: vi.fn() }));
 
 import ClientAccessPage from "./clientes/[id]/accesos/page";
 import ClientEquipmentPage from "./clientes/[id]/equipos/page";
@@ -50,8 +53,7 @@ describe("pestañas solo de admin", () => {
     requireStaff.mockResolvedValue({ user: { email: "t@nexus.test" }, platformRole: "technician", memberships: [] });
     await expect(page(params)).rejects.toThrow("NOT_FOUND");
     expect(createSessionClient).not.toHaveBeenCalled();
-    expect(getClient).not.toHaveBeenCalled();
-    expect(getClientOverview).not.toHaveBeenCalled();
+    for (const fn of Object.values(clientData)) expect(fn).not.toHaveBeenCalled();
   });
 
   it.each(ADMIN_ONLY)("%s: un id que no es UUID da 404 antes de leer la sesión", async (_name, page) => {
