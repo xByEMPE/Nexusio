@@ -1,6 +1,6 @@
 begin;
 \ir helpers.psql
-select plan(22);
+select plan(31);
 
 select w ->> 'org_a' as org_a, w ->> 'project_a' as project_a, w ->> 'project_b' as project_b,
   w ->> 'site_a' as site_a, w ->> 'asset_a' as asset_a, w ->> 'asset_b' as asset_b,
@@ -78,9 +78,11 @@ select is((select state from public.license_usages where license_id = :'lic_a' a
   'un uso completed pasa a confirmed con la captura');
 
 -- 3. Paquete A: no crea usos
+select count(*) as usages_before from public.license_usages \gset
 select tests.login_as(:'tech_b');
 select tests.add_cap(:'project_b', :'insp_b', '5');
 select tests.logout();
+select is((select count(*) from public.license_usages), :'usages_before'::bigint, 'a_three_stop: el total de usos no cambia');
 select is((select count(*) from public.license_usages where license_id = :'lic_b'), 0::bigint, 'a_three_stop: subir fotos no crea usos');
 select is((select count(*) from public.captures where inspection_id = :'insp_b' and sha256 = repeat('5', 64)), 1::bigint, 'la captura del paquete A entra');
 
@@ -114,10 +116,37 @@ select is(private.license_available(:'lic_a'), :'avail0'::int, 'el saldo no baja
 select is((select count(*) from public.license_usages where lease_id = :'lease_old'), 1::bigint, 'el lote antiguo sin sobrante no recibió otro uso');
 
 -- 6. Proyecto sin licencia
+select count(*) as usages_before_c from public.license_usages \gset
 select tests.login_as(:'tech_a');
 select lives_ok(format('select tests.add_cap(%L, %L, ''8'')', :'project_c', :'insp_c'), 'proyecto sin licencia: la captura entra');
 select tests.logout();
+select is((select count(*) from public.license_usages), :'usages_before_c'::bigint, 'sin licencia: el total de usos no cambia');
 select is((select count(*) from public.license_usages where project_id = :'project_c'), 0::bigint, 'proyecto sin licencia: no hay usos');
+
+-- 7. Lote: UN insert con varias capturas de 4 turbinas nuevas (2 de saldo + 1 permiso perdido libre)
+insert into public.projects (organization_id, name, code) values (:'org_a', 'Proyecto D', 'PD') returning id as project_d \gset
+insert into public.project_sites (project_id, site_id) values (:'project_d', :'site_a');
+insert into public.project_assignments (project_id, user_id) values (:'project_d', :'tech_a');
+insert into public.licenses (project_id, package, machines_total, max_controllers) values (:'project_d', 'b_integral', 2, 2) returning id as lic_d \gset
+insert into public.license_leases (license_id, rc_serial, install_id, permits, status)
+  values (:'lic_d', 'RCZ', gen_random_uuid(), 1, 'forfeited') returning id as lease_d \gset
+insert into public.assets (organization_id, site_id, kind, name)
+  select :'org_a', :'site_a', 'wind_turbine', 'WTG-D' || n from generate_series(1, 4) n;
+insert into public.inspections (project_id, asset_id, kind, blade_length_m)
+  select :'project_d', a.id, 'wind_blade', 61.2 from public.assets a where a.name like 'WTG-D_' and a.site_id = :'site_a';
+select tests.login_as(:'tech_a');
+select lives_ok(format($q$
+  insert into public.captures (project_id, inspection_id, spectrum, sha256, file_name, original_path, width_px, height_px)
+  select %L, i.id, 'rgb', md5(i.id::text || g) || md5(g::text || i.id::text), 'f.jpg', 'o/' || i.id || g, 5280, 3956
+  from public.inspections i cross join generate_series(1, 3) g where i.project_id = %L
+$q$, :'project_d', :'project_d'), 'lote: el insert multi-fila de capturas no falla');
+select tests.logout();
+select is((select count(*) from public.captures where project_id = :'project_d'), 12::bigint, 'lote: 12 capturas guardadas');
+select is((select count(*) from public.license_usages where license_id = :'lic_d'), 4::bigint, 'lote: un uso por turbina (4)');
+select is((select count(*) from public.license_usages where license_id = :'lic_d' and state = 'confirmed'), 4::bigint, 'lote: los 4 usos confirmed');
+select is((select count(*) from public.license_usages where license_id = :'lic_d' and lease_id = :'lease_d'), 1::bigint, 'lote: exactamente un uso atado al lote perdido');
+select is((select count(*) from public.license_usages where license_id = :'lic_d' and overage), 2::bigint, 'lote: exactamente 2 usos con overage (el saldo baja turbina a turbina)');
+select is((select status from public.licenses where id = :'lic_d'), 'finished'::public.license_status, 'lote: la licencia queda finished');
 
 select * from finish();
 rollback;

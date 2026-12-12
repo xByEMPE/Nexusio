@@ -15,6 +15,7 @@ begin
     join public.inspections i on i.id = c.inspection_id
     join public.licenses l on l.project_id = i.project_id and l.package = 'b_integral'
     group by l.id, l.project_id, i.asset_id
+    -- Orden estable: en un lote, qué turbinas reciben lote perdido/saldo y cuáles overage sigue este orden (licencia, turbina)
     order by l.id, i.asset_id
   loop
     -- R10: bloquear la licencia antes de leer el saldo o escribir usos (orden estable por id)
