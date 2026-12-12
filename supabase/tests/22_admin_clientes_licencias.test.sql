@@ -1,6 +1,6 @@
 begin;
 \ir helpers.psql
-select plan(69);
+select plan(77);
 
 select w ->> 'org_a' as org_a, w ->> 'org_b' as org_b, w ->> 'project_a' as project_a, w ->> 'project_b' as project_b,
   w ->> 'asset_a' as asset_a, w ->> 'site_a' as site_a,
@@ -61,7 +61,13 @@ select is((public.admin_client_overview(:'org_a') -> 'totals' ->> 'active_contro
 select lives_ok(format('select public.admin_revoke_controller(%L)', :'ctrl_b'), 'revoke B');
 select is((select status::text from public.license_leases where id = :'lease_b'), 'forfeited', 'B lease is now forfeited');
 select isnt((select revoked_at from public.license_controllers where id = :'ctrl_b'), null, 'B is revoked');
+-- Fecha de revocación conocida (now() es fijo en la transacción): el segundo revoke no debe moverla
+select tests.logout();
+update public.license_controllers set revoked_at = '2026-01-01T00:00:00Z' where id = :'ctrl_b';
+select tests.login_as(:'admin');
 select lives_ok(format('select public.admin_revoke_controller(%L)', :'ctrl_b'), 'revoking again does nothing');
+select is((select revoked_at from public.license_controllers where id = :'ctrl_b'), '2026-01-01T00:00:00Z'::timestamptz,
+  'second revoke keeps revoked_at');
 select throws_ok(format('select public.admin_revoke_controller(%L)', gen_random_uuid()), 'P0002', 'controller_not_found', 'revoke: missing controller');
 select throws_ok(format('select public.admin_restore_controller(%L)', gen_random_uuid()), 'P0002', 'controller_not_found', 'restore: missing controller');
 select is((public.admin_license_overview(:'project_a') ->> 'forfeited_pending')::int, 2, 'forfeited pending');
@@ -99,6 +105,18 @@ select is(jsonb_array_length(public.admin_client_equipment(:'org_a') -> 'drones'
 select is((select array_agg(d ->> 'aircraft_serial' order by d ->> 'aircraft_serial')
            from jsonb_array_elements(public.admin_client_equipment(:'org_a') -> 'drones') d),
           array['AC-1','AC-2'], 'client drones: no AC-9, no AC-0');
+-- last_seen_at: AC-2 solo aparece en un registro de vuelo; AC-1 toma el más reciente entre uso y registro
+select is((select (d ->> 'last_seen_at')::timestamptz
+           from jsonb_array_elements(public.admin_client_equipment(:'org_a') -> 'drones') d where d ->> 'aircraft_serial' = 'AC-2'),
+          '2026-12-01T10:00:00Z'::timestamptz, 'drone last_seen_at from flight log');
+select is((select (d ->> 'last_seen_at')::timestamptz
+           from jsonb_array_elements(public.admin_client_equipment(:'org_a') -> 'drones') d where d ->> 'aircraft_serial' = 'AC-1'),
+          greatest(now(), '2026-12-01T16:00:00Z'::timestamptz), 'drone last_seen_at: latest of usage and flight log');
+select tests.logout();
+update public.license_controllers set last_seen_at = '2026-12-05T08:00:00Z' where id = :'ctrl_a';
+select tests.login_as(:'admin');
+select is((public.admin_client_equipment(:'org_a') -> 'controllers' -> 0 ->> 'last_seen_at')::timestamptz,
+  '2026-12-05T08:00:00Z'::timestamptz, 'controller last_seen_at');
 
 -- restaurar: con RC-A activo y máximo 2 hay espacio
 select lives_ok(format('select public.admin_restore_controller(%L)', :'ctrl_b'), 'restore B');
@@ -155,6 +173,26 @@ select tests.logout();
 
 -- El cambio del admin sigue en pie (mgr_a no lo pisó)
 select is((select service_mode::text from public.organizations where id = :'org_a'), 'app_only', 'service_mode stays app_only');
+
+-- available_active solo suma licencias activas: un segundo proyecto de A con licencia suspendida no cuenta
+insert into public.projects (organization_id, name, code) values (:'org_a', 'Proyecto A2', 'PA2') returning id as project_a2 \gset
+insert into public.licenses (project_id, package, machines_total, max_controllers, status)
+  values (:'project_a2', 'a_one_stop', 7, 1, 'suspended');
+-- Un uso con dron en la licencia de otro cliente (B) no debe aparecer en los equipos de A
+insert into public.licenses (project_id, package, machines_total, max_controllers)
+  values (:'project_b', 'a_one_stop', 3, 1) returning id as lic_b \gset
+insert into public.license_usages (license_id, project_id, asset_id, state, aircraft_serial, confirmed_at)
+  values (:'lic_b', :'project_b', (select id from public.assets where organization_id = :'org_b' limit 1), 'confirmed', 'AC-B', now());
+select tests.login_as(:'admin');
+select is((select (p ->> 'available')::int from jsonb_array_elements(public.admin_client_overview(:'org_a') -> 'projects') p
+           where p ->> 'project_id' = :'project_a2'), 7, 'suspended license still shows its own available');
+select is((public.admin_client_overview(:'org_a') -> 'totals' ->> 'available_active')::int,
+  (public.admin_license_overview(:'project_a') ->> 'available')::int, 'available_active ignores the suspended license');
+select ok(not exists(select 1 from jsonb_array_elements(public.admin_client_equipment(:'org_a') -> 'drones') d
+                     where d ->> 'aircraft_serial' = 'AC-B'), 'drones from another client usages are excluded');
+select ok(exists(select 1 from jsonb_array_elements(public.admin_client_equipment(:'org_b') -> 'drones') d
+                 where d ->> 'aircraft_serial' = 'AC-B'), 'drone from usages shows up for its own client');
+select tests.logout();
 
 select * from finish();
 rollback;
