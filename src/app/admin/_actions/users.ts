@@ -86,6 +86,49 @@ export async function removeMembership(fd: FormData): Promise<ActionResult> {
   return { ok: true };
 }
 
+const PORTAL_ROLES = ["client_manager", "client_viewer"] as const;
+const PILOT_ROLE_MESSAGE = "Para pilotos usa la pestaña Personal.";
+
+/**
+ * Rol de acceso al portal (Gerente ↔ Lector) de un miembro del cliente. Solo admin.
+ * El alcance sale de la base: la membresía debe existir y ser ya de portal; nunca convierte de o a `client_pilot`.
+ */
+export async function setMemberRole(fd: FormData): Promise<ActionResult> {
+  const gate = await requireAdminAction();
+  if ("error" in gate) return gate.error;
+  const rawRole = str(fd, "role");
+  if (rawRole === "client_pilot") return fail(PILOT_ROLE_MESSAGE);
+  const orgId = z.uuid().safeParse(str(fd, "organization_id"));
+  const userId = z.uuid().safeParse(str(fd, "user_id"));
+  const role = z.enum(PORTAL_ROLES).safeParse(rawRole);
+  if (!orgId.success || !userId.success || !role.success) return fail("Solicitud no válida.");
+  const sb = await createSessionClient();
+  if (!sb) return fail("El servicio no está configurado.");
+
+  const { data: member, error: lookupError } = await sb
+    .from("organization_members")
+    .select("role")
+    .eq("organization_id", orgId.data)
+    .eq("user_id", userId.data)
+    .maybeSingle();
+  if (lookupError) return fail(dbErrorMessage(lookupError, "No se pudo cambiar el rol."));
+  if (!member) return fail("No se encontró la membresía.");
+  if (member.role === "client_pilot") return fail(PILOT_ROLE_MESSAGE);
+  if (!(PORTAL_ROLES as readonly string[]).includes(member.role)) return fail("Solicitud no válida.");
+
+  const { data, error } = await sb
+    .from("organization_members")
+    .update({ role: role.data })
+    .eq("organization_id", orgId.data)
+    .eq("user_id", userId.data)
+    .in("role", [...PORTAL_ROLES])
+    .select("user_id");
+  if (error) return fail(dbErrorMessage(error, "No se pudo cambiar el rol."));
+  if (!data?.length) return fail("No se encontró la membresía.");
+  revalidateUsers();
+  return { ok: true };
+}
+
 /**
  * «Eliminar usuario»: borra la cuenta por completo (datos en la base y usuario de Auth) y deja el correo libre.
  * Solo admin; pide escribir el correo. Ver `deleteUserAccount` para las guardas y la idempotencia.

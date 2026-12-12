@@ -4,21 +4,18 @@ import { notFound } from "next/navigation";
 import { z } from "zod";
 import { TextInput } from "@/components/assessment/fields";
 import { ActionForm, SelectField } from "@/components/inspections/admin/ActionForm";
-import { DeleteUserDialog } from "@/components/inspections/admin/DeleteUserDialog";
 import { getClient, getClientOverview } from "@/lib/admin/client-data";
 import { SERVICE_MODE_LABEL, formatFlightTime } from "@/lib/admin/labels";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
 import { createSessionClient } from "@/services/supabase/server";
 import { renameOrganization, setServiceMode } from "@/app/admin/_actions/organizations";
-import { removeMembership } from "@/app/admin/_actions/users";
 
 export const metadata = { title: "Cliente" };
 
-const ROLE_LABEL = { client_manager: "Gerente", client_viewer: "Lector", client_pilot: "Piloto (app de vuelo)" } as const;
 const RECENT = 5;
 
-/** Pestaña Resumen del cliente. Admin: tarjetas de la RPC, edición y miembros. Técnico: solo sus proyectos. */
+/** Pestaña Resumen del cliente. Admin: tarjetas de la RPC y edición. Técnico: solo sus proyectos. */
 export default async function ClientSummaryPage({ params }: { params: Promise<{ id: string }> }) {
   assertInspectionsEnabled();
   const { id } = await params;
@@ -32,16 +29,6 @@ export default async function ClientSummaryPage({ params }: { params: Promise<{ 
 
   const overview = await getClientOverview(id);
   if (overview.status === "not_found") notFound();
-  const sb = await createSessionClient();
-  const members = sb
-    ? (
-        await sb
-          .from("organization_members")
-          .select("user_id, role, profiles(id, email, full_name, is_active)")
-          .eq("organization_id", id)
-          .order("created_at")
-      ).data
-    : null;
 
   return (
     <div className="flex flex-col gap-8">
@@ -100,36 +87,6 @@ export default async function ClientSummaryPage({ params }: { params: Promise<{ 
             </SelectField>
           </div>
         </ActionForm>
-      </section>
-
-      {/* Temporal: los miembros pasan a Personal y Accesos (tareas 6 y 7). */}
-      <section>
-        <h2 className="label-caps">Miembros</h2>
-        {(!members || members.length === 0) && (
-          <div className="panel mt-3 p-6 text-sm text-foreground-muted">Este cliente aún no tiene miembros. Invítalos desde Equipo NEXUS.</div>
-        )}
-        {members && members.length > 0 && (
-          <ul className="panel mt-3 divide-y divide-border-subtle">
-            {members.map((m) => (
-              <li key={m.user_id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
-                <div className="min-w-0">
-                  <div className="truncate font-medium">{m.profiles?.full_name || m.profiles?.email}</div>
-                  <div className="text-xs text-foreground-subtle">
-                    {m.profiles?.email} · {ROLE_LABEL[m.role]}
-                    {m.profiles && !m.profiles.is_active && " · inactivo"}
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <ActionForm action={removeMembership} submitLabel="Quitar del cliente" successMessage="Miembro quitado." variant="secondary" inline>
-                    <input type="hidden" name="organization_id" value={org.id} />
-                    <input type="hidden" name="user_id" value={m.user_id} />
-                  </ActionForm>
-                  {m.profiles?.email && <DeleteUserDialog userId={m.user_id} email={m.profiles.email} name={m.profiles.full_name || m.profiles.email} />}
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
       </section>
     </div>
   );

@@ -27,6 +27,7 @@ export default async function ClientLayout({ children, params }: { children: Rea
     { href: adminRoutes.client(id, "licencias"), label: "Licencias", adminOnly: true },
     { href: adminRoutes.client(id, "personal"), label: "Personal", adminOnly: true },
     { href: adminRoutes.client(id, "equipos"), label: "Equipos", adminOnly: true },
+    { href: adminRoutes.client(id, "accesos"), label: "Accesos", adminOnly: true },
   ];
 
   return (

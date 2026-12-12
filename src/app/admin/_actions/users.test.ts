@@ -128,3 +128,97 @@ describe("resendAccess", () => {
     expect(await act(fd())).toEqual({ ok: false, message: "El servicio no está configurado." });
   });
 });
+
+describe("setMemberRole", () => {
+  type Res = { data?: unknown; error: { code?: string; message?: string } | null };
+  const ORG = "22222222-2222-4222-8222-222222222222";
+  const PILOT_MSG = "Para pilotos usa la pestaña Personal.";
+
+  /** Consulta encadenable: cada método devuelve la misma consulta; `await` da `result`, `maybeSingle` da `single`. */
+  function query(result: Res, single: Res = result) {
+    const q: Record<string, unknown> = {};
+    for (const k of ["select", "eq", "in", "update"]) q[k] = vi.fn(() => q);
+    q.maybeSingle = vi.fn(async () => single);
+    q.then = (ok: (v: Res) => unknown, ko: (e: unknown) => unknown) => Promise.resolve(result).then(ok, ko);
+    return q as Record<"select" | "eq" | "in" | "update" | "maybeSingle", ReturnType<typeof vi.fn>>;
+  }
+  let queue: ReturnType<typeof query>[];
+  const sessionFrom = vi.fn();
+  const form = (fields: Record<string, string>) => {
+    const f = new FormData();
+    for (const [k, v] of Object.entries(fields)) f.set(k, v);
+    return f;
+  };
+  const loadSet = async () => {
+    vi.resetModules();
+    return (await import("./users")).setMemberRole;
+  };
+
+  beforeEach(() => {
+    queue = [];
+    sessionFrom.mockReset();
+    sessionFrom.mockImplementation((t: string) => {
+      if (t !== "organization_members") throw new Error(`tabla inesperada: ${t}`);
+      const q = queue.shift();
+      if (!q) throw new Error("consulta sin preparar");
+      return q;
+    });
+    m.createSessionClient.mockResolvedValue({ from: sessionFrom });
+  });
+
+  it("Lector → Gerente: confirma la membresía y actualiza con ambas llaves", async () => {
+    const look = query({ data: null, error: null }, { data: { role: "client_viewer" }, error: null });
+    const upd = query({ data: [{ user_id: ID }], error: null });
+    queue.push(look, upd);
+    const act = await loadSet();
+    expect(await act(form({ organization_id: ORG, user_id: ID, role: "client_manager" }))).toEqual({ ok: true });
+    expect(look.eq).toHaveBeenCalledWith("organization_id", ORG);
+    expect(look.eq).toHaveBeenCalledWith("user_id", ID);
+    expect(upd.update).toHaveBeenCalledWith({ role: "client_manager" });
+    expect(upd.eq).toHaveBeenCalledWith("organization_id", ORG);
+    expect(upd.eq).toHaveBeenCalledWith("user_id", ID);
+    expect(upd.in).toHaveBeenCalledWith("role", ["client_manager", "client_viewer"]);
+    expect(upd.select).toHaveBeenCalledWith("user_id");
+  });
+
+  it("rol destino client_pilot: mensaje fijo y no toca la base", async () => {
+    const act = await loadSet();
+    expect(await act(form({ organization_id: ORG, user_id: ID, role: "client_pilot" }))).toEqual({ ok: false, message: PILOT_MSG });
+    expect(sessionFrom).not.toHaveBeenCalled();
+  });
+
+  it("la membresía actual es client_pilot: mensaje fijo y no actualiza", async () => {
+    const look = query({ data: null, error: null }, { data: { role: "client_pilot" }, error: null });
+    queue.push(look);
+    const act = await loadSet();
+    expect(await act(form({ organization_id: ORG, user_id: ID, role: "client_viewer" }))).toEqual({ ok: false, message: PILOT_MSG });
+    expect(sessionFrom).toHaveBeenCalledTimes(1);
+  });
+
+  it("membresía inexistente: no se encontró y no actualiza", async () => {
+    queue.push(query({ data: null, error: null }, { data: null, error: null }));
+    const act = await loadSet();
+    expect(await act(form({ organization_id: ORG, user_id: ID, role: "client_viewer" }))).toEqual({ ok: false, message: "No se encontró la membresía." });
+    expect(sessionFrom).toHaveBeenCalledTimes(1);
+  });
+
+  it("la actualización no afecta filas (filtrada por RLS o carrera): no reporta éxito", async () => {
+    queue.push(query({ data: null, error: null }, { data: { role: "client_manager" }, error: null }), query({ data: [], error: null }));
+    const act = await loadSet();
+    expect(await act(form({ organization_id: ORG, user_id: ID, role: "client_viewer" }))).toEqual({ ok: false, message: "No se encontró la membresía." });
+  });
+
+  it("datos inválidos: solicitud no válida sin tocar la base", async () => {
+    const act = await loadSet();
+    expect(await act(form({ organization_id: "x", user_id: ID, role: "client_viewer" }))).toEqual({ ok: false, message: "Solicitud no válida." });
+    expect(await act(form({ organization_id: ORG, user_id: ID, role: "admin" }))).toEqual({ ok: false, message: "Solicitud no válida." });
+    expect(sessionFrom).not.toHaveBeenCalled();
+  });
+
+  it("no-admin: rechaza antes de abrir la sesión", async () => {
+    m.requireAdminAction.mockResolvedValue({ error: { ok: false, message: "No tienes permiso para esta acción." } });
+    const act = await loadSet();
+    expect(await act(form({ organization_id: ORG, user_id: ID, role: "client_manager" }))).toEqual({ ok: false, message: "No tienes permiso para esta acción." });
+    expect(m.createSessionClient).not.toHaveBeenCalled();
+  });
+});
