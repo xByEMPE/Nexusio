@@ -18,11 +18,12 @@ const isStatus = (v: unknown): v is Status => typeof v === "string" && v in PROJ
 export default async function ProjectsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ org?: string | string[]; status?: string | string[] }>;
+  searchParams: Promise<{ cliente?: string | string[]; org?: string | string[]; status?: string | string[] }>;
 }) {
   assertInspectionsEnabled();
   const sp = await searchParams;
-  const org = orgParam(sp.org);
+  // `?cliente=<id>` filtra y preselecciona el cliente en «Nuevo proyecto»; `?org=` queda por compatibilidad.
+  const org = orgParam(sp.cliente) ?? orgParam(sp.org);
   const rawStatus = Array.isArray(sp.status) ? sp.status[0] : sp.status;
   const status = isStatus(rawStatus) ? rawStatus : undefined;
   const viewer = await requireStaff();
@@ -39,7 +40,7 @@ export default async function ProjectsPage({
 
   const statusHref = (s?: Status) => {
     const q = new URLSearchParams();
-    if (org) q.set("org", org);
+    if (org) q.set("cliente", org);
     if (s) q.set("status", s);
     const str = q.toString();
     return str ? `${adminRoutes.projects}?${str}` : adminRoutes.projects;
@@ -61,7 +62,7 @@ export default async function ProjectsPage({
             </Link>
           )}
         </div>
-        {isAdmin && <OrgFilter basePath={adminRoutes.projects} orgs={orgList} selected={org} extra={{ status }} />}
+        {isAdmin && <OrgFilter basePath={adminRoutes.projects} orgs={orgList} selected={org} extra={{ status }} param="cliente" />}
         <nav aria-label="Estado" className="mt-3 flex flex-wrap gap-2">
           <Link href={statusHref()} className={chip(!status)}>
             Todos

@@ -228,7 +228,7 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
           <div className="panel mt-3 p-5">
             <ActionForm action={linkProjectSite} submitLabel="Ligar parque" successMessage="Parque ligado." className="flex flex-col gap-4 sm:flex-row sm:items-end">
               <input type="hidden" name="project_id" value={project.id} />
-              <SelectField label="Sitio" name="site_id" required>
+              <SelectField label="Parque" name="site_id" required>
                 <option value="">Elige…</option>
                 {availableSites.map((s) => (
                   <option key={s.id} value={s.id}>

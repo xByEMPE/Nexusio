@@ -7,6 +7,9 @@ export const OrganizationInputSchema = z.object({
 });
 export type OrganizationInput = z.infer<typeof OrganizationInputSchema>;
 
+export const ServiceModeSchema = z.enum(["app_only", "full_platform"]);
+export type ServiceModeInput = z.infer<typeof ServiceModeSchema>;
+
 export const InviteUserSchema = z
   .object({
     email: z.email(),

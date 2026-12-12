@@ -170,7 +170,7 @@ export default async function TeamPage({ searchParams }: { searchParams: Promise
                 ),
                 client: (
                   <>
-                    <SelectField label="Organización" name="organization_id" required>
+                    <SelectField label="Cliente" name="organization_id" required>
                       <option value="">Elige…</option>
                       {(orgs?.data ?? []).map((o) => (
                         <option key={o.id} value={o.id}>

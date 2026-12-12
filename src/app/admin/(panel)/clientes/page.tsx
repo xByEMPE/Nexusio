@@ -1,13 +1,16 @@
 import { adminRoutes } from "@/lib/admin/routes";
 import Link from "next/link";
 import { TextInput } from "@/components/assessment/fields";
-import { ActionForm } from "@/components/inspections/admin/ActionForm";
+import { ActionForm, SelectField } from "@/components/inspections/admin/ActionForm";
+import { getClientOverview } from "@/lib/admin/client-data";
+import { SERVICE_MODE_LABEL } from "@/lib/admin/labels";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
 import { createSessionClient } from "@/services/supabase/server";
 import { createOrganization } from "@/app/admin/_actions/organizations";
 
 const plural = (n: number) => `${n} ${n === 1 ? "proyecto" : "proyectos"}`;
+const credit = (n: number) => `${n} ${n === 1 ? "crédito disponible" : "créditos disponibles"}`;
 
 export const metadata = { title: "Clientes" };
 
@@ -17,8 +20,17 @@ export default async function ClientsPage() {
   const isAdmin = viewer.platformRole === "admin";
   const sb = await createSessionClient();
   const { data, error } = sb
-    ? await sb.from("organizations").select("id, name, slug, projects(count)").order("name")
+    ? await sb.from("organizations").select("id, name, slug, service_mode, projects(count)").order("name")
     : { data: null, error: { message: "sin cliente" } };
+  // Créditos por cliente: una RPC de admin por fila (la RPC rechaza a técnicos, así que solo para admin).
+  const credits = new Map<string, number>();
+  if (isAdmin && data) {
+    const results = await Promise.all(data.map((o) => getClientOverview(o.id)));
+    data.forEach((o, i) => {
+      const r = results[i];
+      if (r?.status === "ok") credits.set(o.id, r.data.totals.available_active);
+    });
+  }
 
   return (
     <div className="grid gap-8 lg:grid-cols-[1fr_22rem]">
@@ -37,11 +49,14 @@ export default async function ClientsPage() {
                 <Link href={adminRoutes.client(o.id)} className="flex items-center justify-between gap-4 px-5 py-4 hover:bg-surface-raised">
                   <div className="min-w-0">
                     <div className="truncate font-medium">{o.name}</div>
-                    <div className="font-mono text-xs text-foreground-subtle">{o.slug}</div>
+                    <div className="text-xs text-foreground-subtle">
+                      <span className="font-mono">{o.slug}</span> · {SERVICE_MODE_LABEL[o.service_mode]}
+                    </div>
                   </div>
-                  <span className="tabular whitespace-nowrap text-xs text-foreground-muted">
-                    {plural(o.projects[0]?.count ?? 0)}
-                  </span>
+                  <div className="tabular flex flex-col items-end whitespace-nowrap text-xs text-foreground-muted">
+                    <span>{plural(o.projects[0]?.count ?? 0)}</span>
+                    {credits.has(o.id) && <span>{credit(credits.get(o.id) ?? 0)}</span>}
+                  </div>
                 </Link>
               </li>
             ))}
@@ -62,6 +77,13 @@ export default async function ClientsPage() {
               <TextInput name="slug" required pattern="[a-z0-9\-]{2,60}" placeholder="cliente-c" />
               <span className="text-xs text-foreground-subtle">Minúsculas, números y guiones.</span>
             </label>
+            <SelectField label="Tipo de contrato" name="service_mode" required defaultValue="full_platform">
+              {Object.entries(SERVICE_MODE_LABEL).map(([v, l]) => (
+                <option key={v} value={v}>
+                  {l}
+                </option>
+              ))}
+            </SelectField>
           </ActionForm>
         </aside>
       )}
