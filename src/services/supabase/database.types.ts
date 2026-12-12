@@ -505,17 +505,69 @@ isOneToOne: false
                   ]
                 },"organizations": {
                   Row: {
-                    "created_at": string,"id": string,"name": string,"slug": string,"updated_at": string
+                    "created_at": string,"id": string,"name": string,"service_mode": Database["public"]['Enums']["client_service_mode"],"slug": string,"updated_at": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "created_at"?: string,"id"?: string,"name": string,"slug": string,"updated_at"?: string
+                    "created_at"?: string,"id"?: string,"name": string,"service_mode"?: Database["public"]['Enums']["client_service_mode"],"slug": string,"updated_at"?: string
                   }
                   Update: {
-                    "created_at"?: string,"id"?: string,"name"?: string,"slug"?: string,"updated_at"?: string
+                    "created_at"?: string,"id"?: string,"name"?: string,"service_mode"?: Database["public"]['Enums']["client_service_mode"],"slug"?: string,"updated_at"?: string
                   }
                   Relationships: [
                     
+                  ]
+                },"pilot_flight_logs": {
+                  Row: {
+                    "aircraft_serial": string | null,"asset_id": string | null,"id": string,"project_id": string | null,"received_at": string,"seconds": number,"source": string,"started_at": string,"user_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "aircraft_serial"?: string | null,"asset_id"?: string | null,"id": string,"project_id"?: string | null,"received_at"?: string,"seconds": number,"source": string,"started_at": string,"user_id": string
+                  }
+                  Update: {
+                    "aircraft_serial"?: string | null,"asset_id"?: string | null,"id"?: string,"project_id"?: string | null,"received_at"?: string,"seconds"?: number,"source"?: string,"started_at"?: string,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "pilot_flight_logs_asset_id_fkey"
+      columns: ["asset_id"]
+isOneToOne: false
+      referencedRelation: "assets"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "pilot_flight_logs_project_id_fkey"
+      columns: ["project_id"]
+isOneToOne: false
+      referencedRelation: "projects"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "pilot_flight_logs_user_id_fkey"
+      columns: ["user_id"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"pilot_profiles": {
+                  Row: {
+                    "license_number": string | null,"updated_at": string,"updated_by": string | null,"user_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "license_number"?: string | null,"updated_at"?: string,"updated_by"?: string | null,"user_id": string
+                  }
+                  Update: {
+                    "license_number"?: string | null,"updated_at"?: string,"updated_by"?: string | null,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "pilot_profiles_user_id_fkey"
+      columns: ["user_id"]
+isOneToOne: true
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
                   ]
                 },"profiles": {
                   Row: {
@@ -687,17 +739,55 @@ isOneToOne: true
             [_ in never]: never
           }
           Functions: {
-            "admin_delete_user":
+            "admin_client_equipment":
+{ Args: { "p_org": string }; Returns: Json
+                           },
+"admin_client_overview":
+{ Args: { "p_org": string }; Returns: Json
+                           },
+"admin_client_pilots":
+{ Args: { "p_org": string }; Returns: Json
+                           },
+"admin_delete_user":
 { Args: { "p_user_id": string }; Returns: Json
                            },
+"admin_license_overview":
+{ Args: { "p_project": string }; Returns: Json
+                           },
+"admin_restore_controller":
+{ Args: { "p_controller": string }; Returns: undefined
+                           },
+"admin_revoke_controller":
+{ Args: { "p_controller": string }; Returns: undefined
+                           },
 "ai_pending_captures":
-{ Args: { "p_limit"?: number }; Returns: { "asset_id": string,"attempts": number,"blade": Database["public"]['Enums']["blade_position"] | null,"capture_id": string,"face": Database["public"]['Enums']["blade_face"] | null,"file_name": string,"gsd_mm_px": number | null,"height_px": number,"inspection_id": string,"inspection_kind": Database["public"]['Enums']["inspection_kind"],"original_path": string,"project_id": string,"radius_center_m": number | null,"width_px": number }[]
+{ Args: { "p_limit"?: number }; Returns: {
+              "asset_id": string,"attempts": number,"blade": Database["public"]['Enums']["blade_position"],"capture_id": string,"face": Database["public"]['Enums']["blade_face"],"file_name": string,"gsd_mm_px": number,"height_px": number,"inspection_id": string,"inspection_kind": Database["public"]['Enums']["inspection_kind"],"original_path": string,"project_id": string,"radius_center_m": number,"width_px": number
+            }[]
                            },
 "ai_record_run":
 { Args: { "p_capture_id": string,"p_error"?: string,"p_manifest": Json,"p_model": string,"p_version": string }; Returns: Json
                            },
 "ai_start_run":
 { Args: { "p_capture_id": string,"p_model": string,"p_version": string }; Returns: Json
+                           },
+"app_flight_projects":
+{ Args: Record<PropertyKey, never>; Returns: Json
+                           },
+"app_log_flight":
+{ Args: { "p_entries": Json }; Returns: Json
+                           },
+"app_my_pilot_profile":
+{ Args: Record<PropertyKey, never>; Returns: Json
+                           },
+"app_project_turbines":
+{ Args: { "p_project": string }; Returns: Json
+                           },
+"app_project_wtgm":
+{ Args: { "p_project": string }; Returns: Json
+                           },
+"app_turbine_wtgm":
+{ Args: { "p_asset": string }; Returns: Json
                            },
 "begin_inspection_delete":
 { Args: { "p_inspection_id": string,"p_reason"?: string }; Returns: string
@@ -734,7 +824,7 @@ isOneToOne: true
                            }
           }
           Enums: {
-            "asset_kind": "wind_turbine"|"solar_block"|"transmission_tower"|"transmission_span","blade_face": "TE"|"PS"|"LE"|"SS","blade_position": "A"|"B"|"C","confidence_level": "high"|"medium"|"low","finding_source": "ai"|"manual","finding_status": "detected"|"confirmed"|"dismissed","flight_method": "three_stop"|"one_stop","gsd_source": "lrf"|"altitude"|"focus"|"manual"|"mosaic_calibration","inspection_kind": "wind_blade"|"solar"|"transmission","inspection_status": "pending"|"captured"|"processing"|"in_review"|"approved","lease_status": "open"|"closed"|"forfeited","license_package": "a_three_stop"|"a_one_stop"|"b_integral","license_status": "active"|"suspended"|"finished","license_usage_state": "reserved"|"completed"|"confirmed","mosaic_format": "image"|"dzi","mosaic_kind": "blade_strip","org_member_role": "client_manager"|"client_viewer"|"client_pilot","platform_role": "admin"|"technician"|"service","project_status": "planned"|"in_field"|"processing"|"in_review"|"delivered"|"archived","sequence_direction": "root_to_tip"|"tip_to_root"|"unknown","site_kind": "wind_farm"|"solar_plant"|"transmission_line","spectrum": "rgb"|"thermal"
+            "asset_kind": "wind_turbine"|"solar_block"|"transmission_tower"|"transmission_span","blade_face": "TE"|"PS"|"LE"|"SS","blade_position": "A"|"B"|"C","client_service_mode": "app_only"|"full_platform","confidence_level": "high"|"medium"|"low","finding_source": "ai"|"manual","finding_status": "detected"|"confirmed"|"dismissed","flight_method": "three_stop"|"one_stop","gsd_source": "lrf"|"altitude"|"focus"|"manual"|"mosaic_calibration","inspection_kind": "wind_blade"|"solar"|"transmission","inspection_status": "pending"|"captured"|"processing"|"in_review"|"approved","lease_status": "open"|"closed"|"forfeited","license_package": "a_three_stop"|"a_one_stop"|"b_integral","license_status": "active"|"suspended"|"finished","license_usage_state": "reserved"|"completed"|"confirmed","mosaic_format": "image"|"dzi","mosaic_kind": "blade_strip","org_member_role": "client_manager"|"client_viewer"|"client_pilot","platform_role": "admin"|"technician"|"service","project_status": "planned"|"in_field"|"processing"|"in_review"|"delivered"|"archived","sequence_direction": "root_to_tip"|"tip_to_root"|"unknown","site_kind": "wind_farm"|"solar_plant"|"transmission_line","spectrum": "rgb"|"thermal"
           }
           CompositeTypes: {
             [_ in never]: never
@@ -854,7 +944,7 @@ export const Constants = {
           }
         },"public": {
           Enums: {
-            "asset_kind": ["wind_turbine", "solar_block", "transmission_tower", "transmission_span"],"blade_face": ["TE", "PS", "LE", "SS"],"blade_position": ["A", "B", "C"],"confidence_level": ["high", "medium", "low"],"finding_source": ["ai", "manual"],"finding_status": ["detected", "confirmed", "dismissed"],"flight_method": ["three_stop", "one_stop"],"gsd_source": ["lrf", "altitude", "focus", "manual", "mosaic_calibration"],"inspection_kind": ["wind_blade", "solar", "transmission"],"inspection_status": ["pending", "captured", "processing", "in_review", "approved"],"lease_status": ["open", "closed", "forfeited"],"license_package": ["a_three_stop", "a_one_stop", "b_integral"],"license_status": ["active", "suspended", "finished"],"license_usage_state": ["reserved", "completed", "confirmed"],"mosaic_format": ["image", "dzi"],"mosaic_kind": ["blade_strip"],"org_member_role": ["client_manager", "client_viewer", "client_pilot"],"platform_role": ["admin", "technician", "service"],"project_status": ["planned", "in_field", "processing", "in_review", "delivered", "archived"],"sequence_direction": ["root_to_tip", "tip_to_root", "unknown"],"site_kind": ["wind_farm", "solar_plant", "transmission_line"],"spectrum": ["rgb", "thermal"]
+            "asset_kind": ["wind_turbine", "solar_block", "transmission_tower", "transmission_span"],"blade_face": ["TE", "PS", "LE", "SS"],"blade_position": ["A", "B", "C"],"client_service_mode": ["app_only", "full_platform"],"confidence_level": ["high", "medium", "low"],"finding_source": ["ai", "manual"],"finding_status": ["detected", "confirmed", "dismissed"],"flight_method": ["three_stop", "one_stop"],"gsd_source": ["lrf", "altitude", "focus", "manual", "mosaic_calibration"],"inspection_kind": ["wind_blade", "solar", "transmission"],"inspection_status": ["pending", "captured", "processing", "in_review", "approved"],"lease_status": ["open", "closed", "forfeited"],"license_package": ["a_three_stop", "a_one_stop", "b_integral"],"license_status": ["active", "suspended", "finished"],"license_usage_state": ["reserved", "completed", "confirmed"],"mosaic_format": ["image", "dzi"],"mosaic_kind": ["blade_strip"],"org_member_role": ["client_manager", "client_viewer", "client_pilot"],"platform_role": ["admin", "technician", "service"],"project_status": ["planned", "in_field", "processing", "in_review", "delivered", "archived"],"sequence_direction": ["root_to_tip", "tip_to_root", "unknown"],"site_kind": ["wind_farm", "solar_plant", "transmission_line"],"spectrum": ["rgb", "thermal"]
           }
         }
 } as const
