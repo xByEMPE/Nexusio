@@ -114,11 +114,14 @@ language sql security definer set search_path = '' as $$
     and (select count(*) from public.license_usages u where u.license_id = l.id and u.state = 'confirmed') >= l.machines_total;
 $$;
 
+-- R10: todo lo que mueve el saldo bloquea primero la fila de la licencia, luego lotes y usos
 create or replace function public.license_release_forfeited(p_lease uuid) returns int
 language plpgsql security definer set search_path = '' as $$
 declare v_lease public.license_leases; v_free int;
 begin
   if not private.is_admin() then raise exception 'not_allowed' using errcode = '42501'; end if;
+  perform 1 from public.licenses
+    where id = (select x.license_id from public.license_leases x where x.id = p_lease) for update;
   select * into v_lease from public.license_leases where id = p_lease for update;
   if not found or v_lease.status <> 'forfeited' then
     raise exception 'lease_not_forfeited' using errcode = 'P0001';
@@ -132,14 +135,47 @@ create or replace function public.license_release_reservation(p_usage uuid) retu
 language plpgsql security definer set search_path = '' as $$
 begin
   if not private.is_admin() then raise exception 'not_allowed' using errcode = '42501'; end if;
+  perform 1 from public.licenses
+    where id = (select u.license_id from public.license_usages u where u.id = p_usage) for update;
   delete from public.license_usages where id = p_usage and state = 'reserved';
   if not found then raise exception 'usage_not_reserved' using errcode = 'P0001'; end if;
 end $$;
 
+-- Revocar un control: su lote abierto pasa a perdido, para que el admin pueda liberar sus permisos
+create or replace function private.license_controller_revoked() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if old.revoked_at is null and new.revoked_at is not null then
+    perform 1 from public.licenses where id = new.license_id for update;
+    update public.license_leases set status = 'forfeited', closed_at = now()
+      where license_id = new.license_id and rc_serial = new.rc_serial and status = 'open';
+  end if;
+  return null;
+end $$;
+
+create trigger license_controllers_revoked after update of revoked_at on public.license_controllers
+  for each row execute function private.license_controller_revoked();
+
+-- Bajar machines_total (o reactivar) con las confirmadas ya en el total: la licencia queda terminada
+create or replace function private.license_finish_on_update() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if new.status = 'active' and (select count(*) from public.license_usages u
+      where u.license_id = new.id and u.state = 'confirmed') >= new.machines_total then
+    new.status := 'finished';
+  end if;
+  return new;
+end $$;
+
+create trigger licenses_finish_on_update before update of machines_total, status on public.licenses
+  for each row execute function private.license_finish_on_update();
+
 revoke execute on function private.can_fly_project(uuid), private.lease_consumed(uuid), private.license_available(uuid),
-  private.license_refresh_status(uuid), public.license_release_forfeited(uuid), public.license_release_reservation(uuid)
+  private.license_refresh_status(uuid), public.license_release_forfeited(uuid), public.license_release_reservation(uuid),
+  private.license_controller_revoked(), private.license_finish_on_update()
   from public, anon;
-revoke execute on function private.lease_consumed(uuid), private.license_available(uuid), private.license_refresh_status(uuid)
+revoke execute on function private.lease_consumed(uuid), private.license_available(uuid), private.license_refresh_status(uuid),
+  private.license_controller_revoked(), private.license_finish_on_update()
   from authenticated;
 grant execute on function private.can_fly_project(uuid), public.license_release_forfeited(uuid), public.license_release_reservation(uuid)
   to authenticated;

@@ -1,6 +1,6 @@
 begin;
 \ir helpers.psql
-select plan(90);
+select plan(105);
 
 select w ->> 'org_a' as org_a, w ->> 'org_b' as org_b, w ->> 'project_a' as project_a, w ->> 'project_b' as project_b,
   w ->> 'site_a' as site_a, w ->> 'asset_a' as asset_a, w ->> 'asset_b' as asset_b,
@@ -64,7 +64,7 @@ select is(:'r'::jsonb -> 'report', 'null'::jsonb, 'sin reporte, report = null');
 select ok(:'r'::jsonb ? 'refused' and :'r'::jsonb -> 'refused' = 'null'::jsonb, 'refused siempre viene, null si no hay rechazo');
 select is((:'r'::jsonb -> 'lease') - 'lease_id' - 'issued_at',
   jsonb_build_object('v', 1, 'license_id', :'lic'::text, 'project_id', :'project_a'::text, 'package', 'b_integral',
-    'rc_serial', 'RC1', 'install_id', :'i1'::text, 'permits', 3, 'machines_total', 4, 'machines_used', 0,
+    'rc_serial', 'RC1', 'install_id', :'i1'::text, 'permits', 3, 'machines_total', 4, 'machines_held', 0, 'machines_confirmed', 0,
     'available', 1, 'held', '[]'::jsonb),
   'RC1/I1 recibe un lote de 3 y quedan 1 disponible');
 select ok((:'r'::jsonb #>> '{lease,issued_at}')::timestamptz is not null, 'el lote trae issued_at');
@@ -96,6 +96,8 @@ select tests.logout();
 select tests.login_as(:'pilot_a');
 select throws_ok(format('select public.license_sync(%L, ''RC2'', %L)', :'project_a', :'i2'), 'P0001', 'controller_revoked', 'RC2 revocado: controller_revoked');
 select tests.logout();
+select is((select status::text from public.license_leases where id = :'lease2' and closed_at is not null), 'forfeited',
+  'revocar RC2 deja su lote abierto como perdido');
 
 -- 4. Misma RC desde otra instalación
 select tests.login_as(:'pilot_a');
@@ -113,7 +115,7 @@ select tests.login_as(:'pilot_a');
 select throws_ok(format('select public.license_sync(%L, ''RC1'', %L, %L)', :'project_a', :'i9',
   tests.lic_report(:'lease1', tests.lic_ev(:'asset_a', 'reserved', 'one_stop'))), 'P0001', 'lease_not_found', 'RC1/I9 no reporta el lote de I1');
 select throws_ok(format('select public.license_sync(%L, ''RC1'', %L, %L)', :'project_a', :'i1',
-  tests.lic_report(:'lease2', tests.lic_ev(:'asset_a', 'reserved', 'one_stop'))), 'P0001', 'lease_not_found', 'RC1 no reporta el lote de RC2');
+  tests.lic_report(:'lease2', tests.lic_ev(:'asset_a', 'reserved', 'one_stop'))), 'P0001', 'lease_not_found', 'I1 no reporta el lote de RC2/I2 (otra instalación)');
 select public.license_sync(:'project_a', 'RC1', :'i1', tests.lic_report(:'lease1', tests.lic_ev(:'asset_a', 'reserved', 'one_stop'))) as r \gset
 select tests.logout();
 select is(:'r'::jsonb -> 'report', '{"applied": 1, "duplicates": 0, "anomalies": 0, "overage": 0, "returned": 0}'::jsonb, 'el reporte del lote perdido se aplica');
@@ -148,6 +150,8 @@ select tests.login_as(:'pilot_a');
 select public.license_sync(:'project_a', 'RC2', :'i2', :'rep6') as r \gset
 select tests.logout();
 select is(:'r'::jsonb -> 'report', '{"applied": 2, "duplicates": 1, "anomalies": 0, "overage": 0, "returned": 0}'::jsonb, 'reserved + completed + repetido: 2 aplicados, 1 duplicado');
+select ok((:'r'::jsonb #>> '{lease,machines_held}')::int = 1 and (:'r'::jsonb #>> '{lease,machines_confirmed}')::int = 0
+  and not (:'r'::jsonb -> 'lease') ? 'machines_used', 'machines_held cuenta el uso completed; machines_confirmed no');
 select is((select count(*) from public.license_usages where license_id = :'lic' and asset_id = :'wtg2' and lease_id = :'lease2'
   and state = 'completed' and reserved_at is not null and completed_at is not null and confirmed_at is null and not overage), 1::bigint, 'paquete B: el uso queda completed');
 select is((select count(*) from public.license_leases where id = :'lease2' and status = 'closed' and returned = 0 and closed_at is not null),
@@ -213,7 +217,7 @@ select tests.logout();
 select is((:'r'::jsonb) - 'report', '{"lease": null, "refused": "controller_revoked"}'::jsonb, 'RC2 revocado no recibe lote');
 select is((select count(*) from public.license_usages where license_id = :'lic' and asset_id = :'wtg4' and lease_id = :'lease_b2'), 1::bigint,
   'pero su reporte se guarda');
-select is((select status::text from public.license_leases where id = :'lease_b2'), 'closed', 'y su lote cierra');
+select is((select status::text from public.license_leases where id = :'lease_b2'), 'forfeited', 'y su lote queda perdido (lo dejó así la revocación)');
 
 -- Bloque aparte: licencia limpia
 delete from public.license_events where license_id = :'lic';
@@ -244,6 +248,29 @@ select is((select count(*) from public.license_leases where id = :'lease_y' and 
 select ok(:'r'::jsonb #>> '{lease,lease_id}' not in (:'lease_x', :'lease_y'), 'se emite un lote nuevo');
 select is((:'r'::jsonb #>> '{lease,permits}')::int, 1, 'el lote nuevo trae max(0, 4 - 3) = 1 permiso');
 select is(private.license_available(:'lic'), 0, 'el saldo nunca baja de 0');
+
+-- Bloque aparte: licencia limpia
+delete from public.license_events where license_id = :'lic';
+delete from public.license_usages where license_id = :'lic';
+delete from public.license_leases where license_id = :'lic';
+delete from public.license_controllers where license_id = :'lic';
+
+-- 12. La misma instalación reporta su lote con otro control conectado: se acepta
+select tests.login_as(:'pilot_a');
+select public.license_sync(:'project_a', 'RC1', :'i1') as r \gset
+select :'r'::jsonb #>> '{lease,lease_id}' as lease_m \gset
+select public.license_sync(:'project_a', 'RC2', :'i1', tests.lic_report(:'lease_m', tests.lic_ev(:'wtg2', 'reserved', 'one_stop'))) as r \gset
+select tests.logout();
+select is(:'r'::jsonb -> 'report', '{"applied": 1, "duplicates": 0, "anomalies": 0, "overage": 0, "returned": 2}'::jsonb,
+  'el lote de RC1 se reporta desde I1 con RC2 conectado');
+select is((select rc_serial from public.license_usages where license_id = :'lic' and asset_id = :'wtg2' and lease_id = :'lease_m' and not overage),
+  'RC1', 'el uso queda con el control del lote');
+select is((select status::text from public.license_leases where id = :'lease_m'), 'closed', 'el lote de RC1 cierra');
+select is(:'r'::jsonb #>> '{lease,rc_serial}', 'RC2', 'RC2 recibe su propio lote');
+select tests.login_as(:'pilot_a');
+select throws_ok(format('select public.license_sync(%L, ''RC2'', %L, %L)', :'project_a', :'i9',
+  tests.lic_report(:'lease_m', tests.lic_ev(:'wtg3', 'reserved', 'one_stop'))), 'P0001', 'lease_not_found', 'otra instalación no reporta ese lote');
+select tests.logout();
 
 -- 10. Entradas inválidas
 select tests.login_as(:'pilot_a');
@@ -286,6 +313,8 @@ select public.license_sync(:'project_c', 'RC1', :'i1', tests.lic_report(:'lease_
   tests.lic_ev(:'asset_a', 'completed', 'one_stop'), tests.lic_ev(:'wtg2', 'reserved', 'three_stop'))) as r \gset
 select tests.logout();
 select is(:'r'::jsonb -> 'report', '{"applied": 2, "duplicates": 0, "anomalies": 1, "overage": 0, "returned": 2}'::jsonb, 'paquete A: 2 aplicados, 1 anomalía');
+select ok((:'r'::jsonb #>> '{lease,machines_held}')::int = 2 and (:'r'::jsonb #>> '{lease,machines_confirmed}')::int = 1,
+  'paquete A: 2 usos, 1 confirmado');
 select is((select count(*) from public.license_usages where license_id = :'lic_c' and asset_id = :'asset_a' and state = 'confirmed'
   and project_id = :'project_c' and reserved_at is not null and completed_at is not null and confirmed_at is not null), 1::bigint, 'paquete A: completed deja el uso confirmed');
 select is((select count(*) from public.license_events where license_id = :'lic_c' and asset_id = :'wtg2' and anomaly = 'method_not_in_package'),
@@ -306,6 +335,36 @@ select is(:'r'::jsonb, '{"report": {"applied": 3, "duplicates": 0, "anomalies": 
 select tests.login_as(:'pilot_a');
 select throws_ok(format('select public.license_sync(%L, ''RC1'', %L)', :'project_c', :'i1'), 'P0001', 'license_inactive', 'una llamada posterior da license_inactive');
 select tests.logout();
+
+-- 13. machines_total bajado hasta las confirmadas
+insert into public.projects (organization_id, name, code) values (:'org_a', 'Proyecto E', 'PE') returning id as project_e \gset
+insert into public.project_assignments (project_id, user_id) values (:'project_e', :'pilot_a');
+insert into public.licenses (project_id, package, machines_total, max_controllers) values (:'project_e', 'b_integral', 4, 2) returning id as lic_e \gset
+insert into public.license_usages (license_id, project_id, asset_id, state, confirmed_at) values
+  (:'lic_e', :'project_e', :'asset_a', 'confirmed', now()), (:'lic_e', :'project_e', :'wtg2', 'confirmed', now());
+select tests.login_as(:'pilot_a');
+select public.license_sync(:'project_e', 'RC1', :'i1') as r \gset
+select tests.logout();
+select ok((:'r'::jsonb #>> '{lease,machines_confirmed}')::int = 2 and (:'r'::jsonb #>> '{lease,machines_held}')::int = 2,
+  '2 confirmadas de 4: machines_confirmed = machines_held = 2');
+select tests.login_as(:'admin');
+select is(tests.affected(format('update public.licenses set machines_total = 2 where id = %L', :'lic_e')), 1::bigint, 'admin baja machines_total a 2');
+select tests.logout();
+select is((select status::text from public.licenses where id = :'lic_e'), 'finished', 'con 2 confirmadas de 2 la licencia queda finished');
+select tests.login_as(:'pilot_a');
+select throws_ok(format('select public.license_sync(%L, ''RC1'', %L)', :'project_e', :'i1'), 'P0001', 'license_inactive', 'el siguiente sync sin reporte: license_inactive');
+select tests.logout();
+-- Estado desfasado (las confirmadas ya llenan el total pero la licencia sigue active): license_sync lo corrige antes de emitir
+insert into public.projects (organization_id, name, code) values (:'org_a', 'Proyecto F', 'PF') returning id as project_f \gset
+insert into public.project_assignments (project_id, user_id) values (:'project_f', :'pilot_a');
+insert into public.licenses (project_id, package, machines_total, max_controllers) values (:'project_f', 'b_integral', 2, 2) returning id as lic_f \gset
+insert into public.license_usages (license_id, project_id, asset_id, state, confirmed_at) values
+  (:'lic_f', :'project_f', :'asset_a', 'confirmed', now()), (:'lic_f', :'project_f', :'wtg2', 'confirmed', now());
+select is((select status::text from public.licenses where id = :'lic_f'), 'active', 'estado desfasado: sigue active');
+select tests.login_as(:'pilot_a');
+select throws_ok(format('select public.license_sync(%L, ''RC1'', %L)', :'project_f', :'i1'), 'P0001', 'license_inactive', 'license_sync refresca el estado: license_inactive');
+select tests.logout();
+select is((select count(*) from public.license_leases where license_id = :'lic_f'), 0::bigint, 'y no emite lote');
 
 select * from finish();
 rollback;

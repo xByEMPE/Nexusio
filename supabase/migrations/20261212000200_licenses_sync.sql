@@ -4,13 +4,18 @@
 -- Respuesta (siempre las tres claves):
 --   { "report": { applied, duplicates, anomalies, overage, returned } | null,
 --     "lease": { v, lease_id, license_id, project_id, package, rc_serial, install_id, permits, machines_total,
---                machines_used, available, held: [{ asset_id, state }], issued_at } | null,
+--                machines_held, machines_confirmed, available, held: [{ asset_id, state }], issued_at } | null,
 --     "refused": null | "license_inactive" | "controller_limit" | "controller_revoked" }
+--   machines_held cuenta los usos en cualquier estado; machines_confirmed, solo los confirmados.
 -- Errores: 22023 input_invalid | report_invalid; P0001 license_missing, forbidden_project, lease_not_found,
 --   license_inactive, controller_limit, controller_revoked.
 -- Si vino un reporte, ya aplicado, y luego la licencia o el control rechazan el lote, no se lanza error
 -- (se perdería el reporte con el rollback): se devuelve lease = null y refused = '<código>'.
 -- Un uso nuevo sin permiso libre en su lote queda con overage = true.
+-- Un uso que ya existía sin lote (paquete B: capturas subidas antes del reporte) se ata al lote reportado si
+-- este aún tiene permiso libre, y deja de ser overage.
+-- El reporte se acepta por lease_id + install_id + licencia, aunque hoy esté conectado otro control: el
+-- install_id es un UUID aleatorio por teléfono y así la app siempre puede vaciar su bitácora.
 -- Si el reporte crea usos en un lote que ya no estaba abierto (respuesta perdida), el lote abierto de esa
 -- instalación no se devuelve tal cual: se cierra y se emite uno nuevo con el saldo actual.
 
@@ -72,12 +77,14 @@ begin
   if not private.can_fly_project(p_project) then
     raise exception 'forbidden_project' using errcode = 'P0001';
   end if;
+  -- Si el admin bajó machines_total hasta las confirmadas, la licencia ya está terminada
+  perform private.license_refresh_status(v_lic.id);
+  select * into v_lic from public.licenses where id = v_lic.id;
 
   -- 2. Reporte: se aplica antes de mirar el estado, para no perder la bitácora
   if p_report is not null then
     select * into v_lease from public.license_leases
-    where id = (p_report ->> 'lease_id')::uuid and license_id = v_lic.id
-      and rc_serial = p_rc_serial and install_id = p_install_id
+    where id = (p_report ->> 'lease_id')::uuid and license_id = v_lic.id and install_id = p_install_id
     for update;
     if not found then
       raise exception 'lease_not_found' using errcode = 'P0001';
@@ -124,7 +131,7 @@ begin
         v_over := private.lease_consumed(v_lease.id) >= v_lease.permits - v_lease.returned;
         insert into public.license_usages (license_id, project_id, asset_id, method, state, lease_id, rc_serial,
           aircraft_serial, overage, reserved_at, completed_at, confirmed_at)
-        values (v_lic.id, v_lic.project_id, v_ev.asset_id, v_ev.method, v_state, v_lease.id, p_rc_serial,
+        values (v_lic.id, v_lic.project_id, v_ev.asset_id, v_ev.method, v_state, v_lease.id, v_lease.rc_serial,
           v_ev.aircraft_serial, v_over, v_ev.at,
           case when v_state >= 'completed' then v_ev.at end,
           case when v_state = 'confirmed' then v_ev.at end);
@@ -134,12 +141,25 @@ begin
         if v_lease.status <> 'open' then
           v_stale := true;
         end if;
-      elsif v_state > v_usage.state then
-        update public.license_usages
-        set state = v_state,
-          completed_at = coalesce(completed_at, case when v_state >= 'completed' then v_ev.at end),
-          confirmed_at = coalesce(confirmed_at, case when v_state = 'confirmed' then v_ev.at end)
-        where id = v_usage.id;
+      else
+        -- Uso sin lote (lo creó una subida de capturas): se ata al lote reportado si le queda permiso libre.
+        -- No es un uso nuevo: no marca v_stale.
+        if v_usage.lease_id is null
+           and private.lease_consumed(v_lease.id) < v_lease.permits - v_lease.returned then
+          update public.license_usages
+          set lease_id = v_lease.id, overage = false,
+            rc_serial = coalesce(rc_serial, v_lease.rc_serial),
+            method = coalesce(method, v_ev.method),
+            aircraft_serial = coalesce(aircraft_serial, v_ev.aircraft_serial)
+          where id = v_usage.id;
+        end if;
+        if v_state > v_usage.state then
+          update public.license_usages
+          set state = v_state,
+            completed_at = coalesce(completed_at, case when v_state >= 'completed' then v_ev.at end),
+            confirmed_at = coalesce(confirmed_at, case when v_state = 'confirmed' then v_ev.at end)
+          where id = v_usage.id;
+        end if;
       end if;
     end loop;
 
@@ -219,7 +239,8 @@ begin
     'install_id', v_lease.install_id,
     'permits', v_lease.permits,
     'machines_total', v_lic.machines_total,
-    'machines_used', (select count(*) from public.license_usages u where u.license_id = v_lic.id),
+    'machines_held', (select count(*) from public.license_usages u where u.license_id = v_lic.id),
+    'machines_confirmed', (select count(*) from public.license_usages u where u.license_id = v_lic.id and u.state = 'confirmed'),
     'available', greatest(private.license_available(v_lic.id), 0),
     'held', coalesce((select jsonb_agg(jsonb_build_object('asset_id', u.asset_id, 'state', u.state) order by u.asset_id)
       from public.license_usages u where u.license_id = v_lic.id), '[]'::jsonb),

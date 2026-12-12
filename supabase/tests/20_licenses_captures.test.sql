@@ -1,6 +1,6 @@
 begin;
 \ir helpers.psql
-select plan(31);
+select plan(44);
 
 select w ->> 'org_a' as org_a, w ->> 'project_a' as project_a, w ->> 'project_b' as project_b,
   w ->> 'site_a' as site_a, w ->> 'asset_a' as asset_a, w ->> 'asset_b' as asset_b,
@@ -40,6 +40,8 @@ select ok((select prosecdef and proconfig = array['search_path=""'] from pg_proc
 select ok(not has_function_privilege('authenticated', 'private.license_confirm_from_captures()', 'execute')
   and not has_function_privilege('anon', 'private.license_confirm_from_captures()', 'execute'), 'authenticated y anon no ejecutan la función');
 select is((select count(*) from pg_trigger where tgrelid = 'public.captures'::regclass and tgname = 'captures_license_confirm'), 1::bigint, 'existe el trigger en captures');
+select ok((select prosrc ~ 'limit 1\s+for update;' from pg_proc where oid = 'private.license_confirm_from_captures()'::regprocedure),
+  'el lote perdido se elige con for update');
 
 -- 1. Captura nueva de WTG-01: uso confirmado
 select tests.login_as(:'tech_a');
@@ -147,6 +149,45 @@ select is((select count(*) from public.license_usages where license_id = :'lic_d
 select is((select count(*) from public.license_usages where license_id = :'lic_d' and lease_id = :'lease_d'), 1::bigint, 'lote: exactamente un uso atado al lote perdido');
 select is((select count(*) from public.license_usages where license_id = :'lic_d' and overage), 2::bigint, 'lote: exactamente 2 usos con overage (el saldo baja turbina a turbina)');
 select is((select status from public.licenses where id = :'lic_d'), 'finished'::public.license_status, 'lote: la licencia queda finished');
+
+-- 8. Paquete B: capturas subidas ANTES de que la app reporte; el reporte ata los usos a su lote
+insert into public.projects (organization_id, name, code) values (:'org_a', 'Proyecto E', 'PE') returning id as project_e \gset
+insert into public.project_sites (project_id, site_id) values (:'project_e', :'site_a');
+insert into public.project_assignments (project_id, user_id) values (:'project_e', :'tech_a');
+insert into public.inspections (project_id, asset_id, kind, blade_length_m) values (:'project_e', :'asset_a', 'wind_blade', 61.2) returning id as insp_e1 \gset
+insert into public.inspections (project_id, asset_id, kind, blade_length_m) values (:'project_e', :'wtg2', 'wind_blade', 61.2) returning id as insp_e2 \gset
+insert into public.licenses (project_id, package, machines_total, max_controllers, lease_size)
+  values (:'project_e', 'b_integral', 2, 1, 2) returning id as lic_e \gset
+select gen_random_uuid() as ie \gset
+select tests.login_as(:'tech_a');
+select public.license_sync(:'project_e', 'RC1', :'ie') #>> '{lease,lease_id}' as lease_e \gset
+select tests.logout();
+select is((select permits from public.license_leases where id = :'lease_e'), 2, 'RC1 recibe un lote de 2');
+select tests.login_as(:'tech_a');
+insert into public.captures (project_id, inspection_id, spectrum, sha256, file_name, original_path, width_px, height_px) values
+  (:'project_e', :'insp_e1', 'rgb', repeat('e', 64), 'e1.jpg', 'o/e1.jpg', 5280, 3956),
+  (:'project_e', :'insp_e2', 'rgb', repeat('f', 64), 'e2.jpg', 'o/e2.jpg', 5280, 3956);
+select tests.logout();
+select is((select count(*) from public.license_usages where license_id = :'lic_e' and overage and lease_id is null), 2::bigint,
+  'antes del reporte: las 2 turbinas quedan overage y sin lote');
+select tests.login_as(:'tech_a');
+select public.license_sync(:'project_e', 'RC1', :'ie', jsonb_build_object('lease_id', :'lease_e', 'events', jsonb_build_array(
+  jsonb_build_object('client_event_id', gen_random_uuid(), 'asset_id', :'asset_a', 'type', 'reserved', 'method', 'one_stop', 'at', now(), 'aircraft_serial', 'AC-9'),
+  jsonb_build_object('client_event_id', gen_random_uuid(), 'asset_id', :'wtg2', 'type', 'reserved', 'method', 'one_stop', 'at', now(), 'aircraft_serial', 'AC-9'),
+  jsonb_build_object('client_event_id', gen_random_uuid(), 'asset_id', :'asset_a', 'type', 'completed', 'method', 'one_stop', 'at', now(), 'aircraft_serial', 'AC-9'),
+  jsonb_build_object('client_event_id', gen_random_uuid(), 'asset_id', :'wtg2', 'type', 'completed', 'method', 'one_stop', 'at', now(), 'aircraft_serial', 'AC-9')))) as r \gset
+select tests.logout();
+select is(:'r'::jsonb -> 'report', '{"applied": 4, "duplicates": 0, "anomalies": 0, "overage": 0, "returned": 0}'::jsonb, 'el reporte se aplica sin overage');
+select is((select count(*) from public.license_usages where license_id = :'lic_e' and state = 'confirmed'), 2::bigint, 'las 2 turbinas siguen confirmed');
+select is((select count(*) from public.license_usages where license_id = :'lic_e' and not overage), 2::bigint, 'ya no son overage');
+select is((select count(*) from public.license_usages where license_id = :'lic_e' and lease_id = :'lease_e'), 2::bigint, 'las 2 quedan atadas al lote');
+select is((select count(*) from public.license_usages where license_id = :'lic_e' and rc_serial = 'RC1' and method = 'one_stop' and aircraft_serial = 'AC-9'),
+  2::bigint, 'toman control, método y aeronave del evento');
+select is((select status::text || '/' || returned from public.license_leases where id = :'lease_e'), 'closed/0', 'el lote cierra con returned = 0');
+select is((select count(*) from public.license_leases where license_id = :'lic_e'), 1::bigint, 'no se emitió otro lote (no es el camino de lote desfasado)');
+select is(private.license_available(:'lic_e'), 0, 'saldo exacto en 0');
+select is((select status::text from public.licenses where id = :'lic_e'), 'finished', '2 de 2: la licencia queda finished');
+select is(:'r'::jsonb ->> 'refused', 'license_inactive', 'y la respuesta trae el reporte sin lote');
 
 select * from finish();
 rollback;

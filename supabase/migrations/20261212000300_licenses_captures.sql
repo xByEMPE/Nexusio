@@ -26,11 +26,13 @@ begin
       where license_id = r.license_id and asset_id = r.asset_id and state <> 'confirmed';
     if not found and not exists (
       select 1 from public.license_usages where license_id = r.license_id and asset_id = r.asset_id) then
-      -- Uso nuevo: primero el lote perdido más antiguo con permiso libre
+      -- Uso nuevo: primero el lote perdido más antiguo con permiso libre (for update: se vuelve a comprobar
+      -- el permiso libre con el lote bloqueado)
       select x.id into v_lease from public.license_leases x
         where x.license_id = r.license_id and x.status = 'forfeited'
           and x.permits - private.lease_consumed(x.id) - x.returned > 0
-        order by x.issued_at, x.id limit 1;
+        order by x.issued_at, x.id limit 1
+        for update;
       if v_lease is not null then
         v_overage := false;
       else
