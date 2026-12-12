@@ -10,6 +10,18 @@ export type OrganizationInput = z.infer<typeof OrganizationInputSchema>;
 export const ServiceModeSchema = z.enum(["app_only", "full_platform"]);
 export type ServiceModeInput = z.infer<typeof ServiceModeSchema>;
 
+export const LICENSE_PACKAGES = ["a_three_stop", "a_one_stop", "b_integral"] as const;
+
+/** Contrato de licencia de un proyecto. Sin `lease_size`, lotes de 10 turbinas. */
+export const LicenseInputSchema = z.object({
+  project_id: z.uuid(),
+  package: z.enum(LICENSE_PACKAGES),
+  machines_total: z.number().int().min(1),
+  max_controllers: z.number().int().min(1),
+  lease_size: z.number().int().min(1).max(100).default(10),
+});
+export type LicenseInput = z.infer<typeof LicenseInputSchema>;
+
 export const InviteUserSchema = z
   .object({
     email: z.email(),

@@ -37,6 +37,7 @@ export default async function ProjectLayout({ children, params }: { children: Re
   const tabs: (Tab & { adminOnly?: boolean })[] = [
     { href: adminRoutes.project(id), label: "Resumen" },
     { href: adminRoutes.project(id, "inspecciones"), label: "Inspecciones" },
+    { href: adminRoutes.project(id, "licencia"), label: "Licencia", adminOnly: true },
     { href: adminRoutes.project(id, "pilotos"), label: "Pilotos asignados" },
   ];
 
