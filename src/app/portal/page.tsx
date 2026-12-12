@@ -1,9 +1,10 @@
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { PortalHeader } from "@/components/inspections/portal/PortalHeader";
 import { requireClient } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
 import { PROJECT_STATUS_LABEL, formatDay } from "@/lib/inspections/labels";
+import { getPortalContext, portalHome, portalNav, portalRoutes } from "@/lib/portal/access";
 import { createSessionClient } from "@/services/supabase/server";
 
 export const dynamic = "force-dynamic";
@@ -12,6 +13,9 @@ export const metadata = { title: "Mis proyectos" };
 export default async function PortalHomePage() {
   assertInspectionsEnabled();
   const viewer = await requireClient();
+  const ctx = await getPortalContext(viewer);
+  // El Gerente «solo apps» no tiene proyectos que ver: empieza en Créditos.
+  if (ctx && portalHome(ctx) !== portalRoutes.home) redirect(portalHome(ctx));
   const sb = await createSessionClient();
   if (!sb) notFound();
 
@@ -30,7 +34,7 @@ export default async function PortalHomePage() {
 
   return (
     <>
-      <PortalHeader email={viewer.user.email} />
+      <PortalHeader email={viewer.user.email} nav={ctx ? portalNav(ctx) : []} active={portalRoutes.home} />
       <main className="w-full px-4 py-6 md:px-6 md:py-8">
         <h1 className="text-2xl font-medium">Mis proyectos</h1>
         {groups.size === 0 && (

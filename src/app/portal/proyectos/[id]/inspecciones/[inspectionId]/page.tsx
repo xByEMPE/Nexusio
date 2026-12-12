@@ -7,6 +7,7 @@ import { PortalHeader } from "@/components/inspections/portal/PortalHeader";
 import { requireClient } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
 import { INSPECTION_KIND_LABEL, INSPECTION_STATUS_LABEL } from "@/lib/inspections/labels";
+import { getPortalContext, portalNav, portalRoutes } from "@/lib/portal/access";
 import { loadInspectionViewer } from "@/services/inspections/viewer-data";
 import { createSessionClient } from "@/services/supabase/server";
 
@@ -25,6 +26,7 @@ export default async function PortalInspectionPage({
   const { tab: tabParam } = await searchParams;
   if (!z.uuid().safeParse(id).success || !z.uuid().safeParse(inspectionId).success) notFound();
   const viewer = await requireClient();
+  const ctx = await getPortalContext(viewer);
   const sb = await createSessionClient();
   if (!sb) notFound();
 
@@ -45,7 +47,7 @@ export default async function PortalInspectionPage({
 
   return (
     <>
-      <PortalHeader email={viewer.user.email} />
+      <PortalHeader email={viewer.user.email} nav={ctx ? portalNav(ctx) : []} active={portalRoutes.home} />
       <main className="w-full px-4 py-6 md:px-6 md:py-8">
         <Link href={`/portal/proyectos/${id}`} className="text-xs text-foreground-muted hover:text-foreground">
           ← {inspection.projects?.name ?? "Proyecto"}

@@ -6,6 +6,7 @@ import { PortalHeader } from "@/components/inspections/portal/PortalHeader";
 import { requireClient } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
 import { INSPECTION_KIND_LABEL, INSPECTION_STATUS_LABEL, PROJECT_STATUS_LABEL, formatDay } from "@/lib/inspections/labels";
+import { getPortalContext, portalNav, portalRoutes } from "@/lib/portal/access";
 import { loadProjectMap } from "@/services/inspections/map-data";
 import { createSessionClient } from "@/services/supabase/server";
 
@@ -17,6 +18,7 @@ export default async function PortalProjectPage({ params }: { params: Promise<{ 
   const { id } = await params;
   if (!z.uuid().safeParse(id).success) notFound();
   const viewer = await requireClient();
+  const ctx = await getPortalContext(viewer);
   const sb = await createSessionClient();
   if (!sb) notFound();
 
@@ -40,7 +42,7 @@ export default async function PortalProjectPage({ params }: { params: Promise<{ 
 
   return (
     <>
-      <PortalHeader email={viewer.user.email} />
+      <PortalHeader email={viewer.user.email} nav={ctx ? portalNav(ctx) : []} active={portalRoutes.home} />
       <main className="w-full px-4 py-6 md:px-6 md:py-8">
         <Link href="/portal" className="text-xs text-foreground-muted hover:text-foreground">
           ← Mis proyectos
