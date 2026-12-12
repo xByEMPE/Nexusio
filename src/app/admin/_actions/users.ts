@@ -26,23 +26,64 @@ type ActionWithMessage = { ok: true; message?: string } | { ok: false; message: 
 export async function inviteUser(fd: FormData): Promise<ActionWithMessage> {
   const gate = await requireAdminAction();
   if ("error" in gate) return gate.error;
-  return invite(fd);
+  return withoutUserId(await invite(fd));
 }
+
+const VIEWER_PROJECTS_MESSAGE = "Elige al menos un proyecto para el Lector.";
+const APP_ONLY_VIEWER_MESSAGE = "Este cliente es «Solo apps»: no admite Lectores.";
+const VIEWER_ASSIGN_WARNING = "Invitación enviada, pero no se pudieron registrar sus proyectos. Agrégalos en Accesos.";
 
 /**
  * Invitación de la pestaña Accesos: solo cuentas de cliente con rol de portal (Gerente o Lector).
  * Se valida aquí, no en el formulario: un POST fabricado no puede dar otro rol (p. ej. piloto o personal).
+ * El Lector se invita con uno o más proyectos del cliente (`project_ids`), solo si el cliente es «App + plataforma»;
+ * tras invitarlo se registra en esos proyectos. Al Gerente se le ignoran los `project_ids`.
  */
 export async function invitePortalUser(fd: FormData): Promise<ActionWithMessage> {
   const gate = await requireAdminAction();
   if ("error" in gate) return gate.error;
   const role = z.enum(PORTAL_ROLES).safeParse(str(fd, "member_role"));
   if (str(fd, "kind") !== "client" || !role.success) return fail("Elige un rol del portal: Gerente o Lector.");
-  return invite(fd);
+  if (role.data !== "client_viewer") return withoutUserId(await invite(fd));
+
+  const ids = z.array(z.uuid()).min(1).safeParse(fd.getAll("project_ids").map((v) => String(v).trim()));
+  if (!ids.success) return fail(VIEWER_PROJECTS_MESSAGE);
+  const projectIds = [...new Set(ids.data)];
+  const orgId = z.uuid().safeParse(str(fd, "organization_id"));
+  if (!orgId.success) return fail("Solicitud no válida.");
+  const sb = await createSessionClient();
+  if (!sb) return fail("El servicio no está configurado.");
+
+  const { data: org, error: orgError } = await sb.from("organizations").select("service_mode").eq("id", orgId.data).maybeSingle();
+  if (orgError) return fail(dbErrorMessage(orgError, "No se pudo enviar la invitación."));
+  if (!org) return fail("Solicitud no válida.");
+  if (org.service_mode !== "full_platform") return fail(APP_ONLY_VIEWER_MESSAGE);
+  const { data: owned, error: projectsError } = await sb
+    .from("projects")
+    .select("id")
+    .in("id", projectIds)
+    .eq("organization_id", orgId.data);
+  if (projectsError) return fail(dbErrorMessage(projectsError, "No se pudo enviar la invitación."));
+  if ((owned ?? []).length !== projectIds.length) return fail("Solicitud no válida.");
+
+  const invited = await invite(fd);
+  if (!invited.ok) return invited;
+  const { userId, ...result } = invited;
+  const { error } = await sb.from("project_assignments").insert(projectIds.map((project_id) => ({ project_id, user_id: userId })));
+  if (error) return { ok: true, message: VIEWER_ASSIGN_WARNING };
+  revalidatePath(adminRoutes.projects, "layout");
+  return result;
 }
 
-/** Cuerpo común de las invitaciones (quien llama ya comprobó que es admin). */
-async function invite(fd: FormData): Promise<ActionWithMessage> {
+type InviteOutcome = { ok: true; message?: string; userId: string } | { ok: false; message: string };
+
+function withoutUserId(r: InviteOutcome): ActionWithMessage {
+  if (!r.ok) return r;
+  return r.message ? { ok: true, message: r.message } : { ok: true };
+}
+
+/** Cuerpo común de las invitaciones (quien llama ya comprobó que es admin). Devuelve el id del invitado. */
+async function invite(fd: FormData): Promise<InviteOutcome> {
   const parsed = InviteUserSchema.safeParse({
     email: str(fd, "email")?.toLowerCase(),
     full_name: str(fd, "full_name"),
@@ -53,18 +94,18 @@ async function invite(fd: FormData): Promise<ActionWithMessage> {
   });
   if (!parsed.success) {
     const custom = parsed.error.issues.find((i) => i.code === "custom");
-    return fail(custom?.message ?? "Revisa el correo, el nombre y los datos de acceso.");
+    return { ok: false, message: custom?.message ?? "Revisa el correo, el nombre y los datos de acceso." };
   }
   const input = parsed.data;
 
   const service = createServiceClient();
   const sb = await createSessionClient();
-  if (!service || !sb) return fail("El servicio no está configurado.");
+  if (!service || !sb) return { ok: false, message: "El servicio no está configurado." };
 
   const invited = await inviteWithAccess(service, sb, input, createAnonClient());
-  if (!invited.ok) return fail(invited.message);
+  if (!invited.ok) return { ok: false, message: invited.message };
   revalidateUsers();
-  return invited.message ? { ok: true, message: invited.message } : { ok: true };
+  return invited.message ? { ok: true, message: invited.message, userId: invited.userId } : { ok: true, userId: invited.userId };
 }
 
 export async function setUserActive(fd: FormData): Promise<ActionResult> {

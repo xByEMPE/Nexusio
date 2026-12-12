@@ -49,7 +49,7 @@ export async function renameOrganization(fd: FormData): Promise<ActionResult> {
 }
 
 /** Cambia el tipo de contrato del cliente (`app_only` | `full_platform`). Solo admin. */
-export async function setServiceMode(fd: FormData): Promise<ActionResult> {
+export async function setServiceMode(fd: FormData): Promise<ActionResult | { ok: true; message: string }> {
   const gate = await requireAdminAction();
   if ("error" in gate) return gate.error;
   const id = z.uuid().safeParse(text(fd, "id"));
@@ -66,5 +66,27 @@ export async function setServiceMode(fd: FormData): Promise<ActionResult> {
   if (!data?.length) return fail("No se encontró el cliente.");
   revalidatePath(adminRoutes.clients);
   revalidatePath(adminRoutes.client(id.data), "layout");
-  return { ok: true };
+  if (mode.data !== "app_only") return { ok: true };
+  // Aviso: la base ya corta el acceso; los registros se conservan y vuelven a valer con «App + plataforma».
+  const viewers = await countRegisteredViewers(sb, id.data);
+  return viewers > 0
+    ? { ok: true, message: `Los Lectores de este cliente (${viewers}) dejan de ver sus proyectos hasta que vuelva a «App + plataforma».` }
+    : { ok: true };
+}
+
+/** Lectores del cliente registrados en al menos uno de sus proyectos. Si la consulta falla, 0 (el aviso es opcional). */
+async function countRegisteredViewers(sb: NonNullable<Awaited<ReturnType<typeof createSessionClient>>>, orgId: string): Promise<number> {
+  const { data: members, error } = await sb
+    .from("organization_members")
+    .select("user_id")
+    .eq("organization_id", orgId)
+    .eq("role", "client_viewer");
+  if (error || !members?.length) return 0;
+  const { data: rows, error: rowsError } = await sb
+    .from("project_assignments")
+    .select("user_id, projects!inner(organization_id)")
+    .eq("projects.organization_id", orgId)
+    .in("user_id", members.map((m) => m.user_id));
+  if (rowsError || !rows) return 0;
+  return new Set(rows.map((r) => r.user_id)).size;
 }
