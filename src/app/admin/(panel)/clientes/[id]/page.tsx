@@ -1,10 +1,11 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { z } from "zod";
+import { ServiceModeSelect } from "@/components/admin/ServiceModeSelect";
 import { TextInput } from "@/components/assessment/fields";
-import { ActionForm, SelectField } from "@/components/inspections/admin/ActionForm";
+import { ActionForm } from "@/components/inspections/admin/ActionForm";
 import { getClient, getClientOverview } from "@/lib/admin/client-data";
-import { SERVICE_MODE_LABEL, formatFlightTime } from "@/lib/admin/labels";
+import { formatFlightTime } from "@/lib/admin/labels";
 import { adminRoutes } from "@/lib/admin/routes";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
@@ -22,8 +23,10 @@ export default async function ClientSummaryPage({ params }: { params: Promise<{ 
   if (!z.uuid().safeParse(id).success) notFound();
   const viewer = await requireStaff();
   const isAdmin = viewer.platformRole === "admin";
-  const org = await getClient(id);
-  if (!org) notFound();
+  const client = await getClient(id);
+  if (client.status === "not_found") notFound();
+  if (client.status === "error") return <p className="text-sm text-signal-critical">No fue posible cargar el cliente.</p>;
+  const org = client.data;
 
   if (!isAdmin) return <TechnicianSummary id={id} />;
 
@@ -78,13 +81,7 @@ export default async function ClientSummaryPage({ params }: { params: Promise<{ 
         <ActionForm action={setServiceMode} submitLabel="Guardar" successMessage="Tipo de contrato actualizado." className="mt-4 flex flex-col gap-4 sm:flex-row sm:items-end">
           <input type="hidden" name="id" value={org.id} />
           <div className="flex-1">
-            <SelectField label="Tipo de contrato" name="service_mode" required defaultValue={org.service_mode}>
-              {Object.entries(SERVICE_MODE_LABEL).map(([v, l]) => (
-                <option key={v} value={v}>
-                  {l}
-                </option>
-              ))}
-            </SelectField>
+            <ServiceModeSelect defaultValue={org.service_mode} />
           </div>
         </ActionForm>
       </section>

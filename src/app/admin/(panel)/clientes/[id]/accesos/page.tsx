@@ -23,8 +23,10 @@ export default async function ClientAccessPage({ params }: { params: Promise<{ i
   if (!z.uuid().safeParse(id).success) notFound();
   const viewer = await requireStaff();
   if (viewer.platformRole !== "admin") notFound();
-  const org = await getClient(id);
-  if (!org) notFound();
+  const client = await getClient(id);
+  if (client.status === "not_found") notFound();
+  if (client.status === "error") return <p className="text-sm text-signal-critical">No fue posible cargar el cliente.</p>;
+  const org = client.data;
   const sb = await createSessionClient();
   if (!sb) notFound();
 

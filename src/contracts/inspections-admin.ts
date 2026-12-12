@@ -7,7 +7,9 @@ export const OrganizationInputSchema = z.object({
 });
 export type OrganizationInput = z.infer<typeof OrganizationInputSchema>;
 
-export const ServiceModeSchema = z.enum(["app_only", "full_platform"]);
+/** Tipos de contrato del cliente: única lista, la usan el esquema y las etiquetas (`SERVICE_MODE_LABEL`). */
+export const SERVICE_MODES = ["app_only", "full_platform"] as const;
+export const ServiceModeSchema = z.enum(SERVICE_MODES);
 export type ServiceModeInput = z.infer<typeof ServiceModeSchema>;
 
 export const LICENSE_PACKAGES = ["a_three_stop", "a_one_stop", "b_integral"] as const;
