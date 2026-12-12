@@ -1,3 +1,4 @@
+import { adminRoutes } from "@/lib/admin/routes";
 import type { DeletionPreview, DeletionTarget, StepResult } from "@/lib/inspections/deletion-types";
 import { runInspectionDeletion } from "./deletion";
 
@@ -63,9 +64,9 @@ export async function runDeletionStep(
   const redirectFor = (): string | undefined => {
     if (target.kind === "inspection") {
       const p = preview.projects[0]?.id;
-      return p ? `/admin/inspecciones/proyectos/${p}` : "/admin/inspecciones/proyectos";
+      return p ? adminRoutes.project(p, "inspecciones") : adminRoutes.projects;
     }
-    if (target.kind === "project") return "/admin/inspecciones/proyectos";
+    if (target.kind === "project") return adminRoutes.projects;
     return undefined;
   };
 

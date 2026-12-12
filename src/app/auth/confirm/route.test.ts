@@ -24,7 +24,7 @@ describe("GET /auth/confirm", () => {
     verifyOtp.mockReset();
     verifyOtp.mockResolvedValue({ error: null });
     resolveActivationDestination.mockReset();
-    resolveActivationDestination.mockResolvedValue({ path: "/admin/inspecciones" });
+    resolveActivationDestination.mockResolvedValue({ path: "/admin/clientes" });
   });
   afterEach(() => {
     if (saved === undefined) delete process.env.SITE_URL;

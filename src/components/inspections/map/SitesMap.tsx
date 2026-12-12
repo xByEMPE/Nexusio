@@ -1,5 +1,6 @@
 "use client";
 
+import { adminRoutes } from "@/lib/admin/routes";
 import "maplibre-gl/dist/maplibre-gl.css";
 import * as maplibregl from "maplibre-gl";
 import type { GeoJSONSource, Map as MlMap, MapLayerMouseEvent } from "maplibre-gl";
@@ -18,7 +19,7 @@ const SOURCE = "parks";
 const LAYERS = { clusters: "parks-clusters", clusterCount: "parks-cluster-count", points: "parks-points", pointCount: "parks-point-count" };
 /** Azul de acento NEXUS (--accent-primary). */
 const PARK_COLOR = "#2F7BFD";
-const SITE_PATH = "/admin/inspecciones/sitios";
+const SITE_PATH = adminRoutes.parks;
 
 function tipContent(group: SiteGroup): HTMLElement {
   const { title, lines } = siteTooltip(group);

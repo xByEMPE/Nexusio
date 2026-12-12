@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useRef, useState, useTransition, type KeyboardEvent } from "react";
 import { useRouter } from "next/navigation";
-import { deleteUser } from "@/app/admin/inspecciones/actions/users";
+import { deleteUser } from "@/app/admin/_actions/users";
 import { Button } from "@/components/ui/Button";
 
 const FIELD =
@@ -99,7 +99,7 @@ export function DeleteUserDialog({ userId, email, name }: { userId: string; emai
               comentarios que escribió. Los daños, fotos e inspecciones que creó se conservan sin autor, y su historial de cambios queda
               como «Usuario eliminado». El correo quedará libre para invitarlo de nuevo. No se puede deshacer.
             </p>
-            <p className="mt-2 text-xs text-foreground-subtle">Para quitarlo solo de una organización, usa «Quitar de la organización».</p>
+            <p className="mt-2 text-xs text-foreground-subtle">Para quitarlo solo de un cliente, usa «Quitar del cliente».</p>
             <label htmlFor={inputId} className="mt-5 flex flex-col gap-2">
               <span className="label-caps">Escribe «{email}» para confirmar</span>
               <input

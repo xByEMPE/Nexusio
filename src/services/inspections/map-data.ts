@@ -1,3 +1,4 @@
+import { adminRoutes } from "@/lib/admin/routes";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { MapStatus } from "@/lib/inspections/map";
 import type { Database } from "@/services/supabase/database.types";
@@ -21,7 +22,7 @@ type Scope = "admin" | "portal";
 
 function hrefFor(scope: Scope, projectId: string, inspectionId: string): string {
   return scope === "admin"
-    ? `/admin/inspecciones/proyectos/${projectId}/inspecciones/${inspectionId}`
+    ? adminRoutes.inspection(projectId, inspectionId)
     : `/portal/proyectos/${projectId}/inspecciones/${inspectionId}`;
 }
 

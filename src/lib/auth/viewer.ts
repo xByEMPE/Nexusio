@@ -1,6 +1,7 @@
 import "server-only";
 import { redirect } from "next/navigation";
 import type { User } from "@supabase/supabase-js";
+import { adminRoutes } from "@/lib/admin/routes";
 import { inspectionsEnabled } from "@/lib/inspections/flag";
 import type { Database } from "@/services/supabase/database.types";
 import { createSessionClient } from "@/services/supabase/server";
@@ -68,10 +69,10 @@ export async function requireStaff(): Promise<Viewer> {
   return viewer;
 }
 
-/** A dónde mandar a quien no es admin (null = admin, pasa). El técnico vuelve a inspecciones. */
+/** A dónde mandar a quien no es admin (null = admin, pasa). El técnico vuelve a proyectos. */
 export function adminGateRedirect(platformRole: Viewer["platformRole"]): string | null {
   if (platformRole === "admin") return null;
-  if (platformRole === "technician") return "/admin/inspecciones";
+  if (platformRole === "technician") return adminRoutes.projects;
   return "/admin/login?error=forbidden";
 }
 
@@ -101,7 +102,8 @@ export function homePathFor(
   enabled: boolean,
 ): string | null {
   if (v.platformRole === "service") return null;
-  if (enabled && (v.platformRole === "admin" || v.platformRole === "technician")) return "/admin/inspecciones";
+  if (enabled && v.platformRole === "admin") return adminRoutes.clients;
+  if (enabled && v.platformRole === "technician") return adminRoutes.projects;
   if (v.isAdminEmail) return "/admin";
   if (enabled && portalMemberships(v.memberships).length > 0) return "/portal";
   return null;

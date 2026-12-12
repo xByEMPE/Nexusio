@@ -162,11 +162,16 @@ describe("summarizeChange: lista blanca y formato", () => {
       { label: "Rol", before: "Lector", after: "Gerente" },
     ]);
   });
+  it("tipo de contrato del cliente", () => {
+    expect(summarizeChange("organizations", "update", { service_mode: "full_platform" }, { service_mode: "app_only" })).toEqual([
+      { label: "Tipo de contrato", before: "App + plataforma", after: "Solo apps" },
+    ]);
+  });
   it("referencias: usa los nombres resueltos y «eliminado» si ya no existen", () => {
     const l = emptyLookups();
     l.organizations.set(U1, "Eólica Norte");
-    expect(summarizeChange("projects", "insert", null, { organization_id: U1 }, l)).toEqual([{ label: "Organización", before: null, after: "Eólica Norte" }]);
-    expect(summarizeChange("projects", "insert", null, { organization_id: U2 }, l)[0]!.after).toBe("organización eliminada");
+    expect(summarizeChange("projects", "insert", null, { organization_id: U1 }, l)).toEqual([{ label: "Cliente", before: null, after: "Eólica Norte" }]);
+    expect(summarizeChange("projects", "insert", null, { organization_id: U2 }, l)[0]!.after).toBe("cliente eliminado");
   });
 });
 

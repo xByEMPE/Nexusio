@@ -8,9 +8,9 @@ describe("homePathFor", () => {
   it("administración por correo sin rol de plataforma entra al panel de solicitudes", () => {
     expect(homePathFor({ platformRole: null, memberships: [], isAdminEmail: true }, true)).toBe("/admin");
   });
-  it("admin y técnico entran a inspecciones", () => {
-    expect(homePathFor({ platformRole: "admin", memberships: [], isAdminEmail: false }, true)).toBe("/admin/inspecciones");
-    expect(homePathFor({ platformRole: "technician", memberships: [], isAdminEmail: false }, true)).toBe("/admin/inspecciones");
+  it("admin entra a clientes y técnico a proyectos", () => {
+    expect(homePathFor({ platformRole: "admin", memberships: [], isAdminEmail: false }, true)).toBe("/admin/clientes");
+    expect(homePathFor({ platformRole: "technician", memberships: [], isAdminEmail: false }, true)).toBe("/admin/proyectos");
   });
   it("service no tiene acceso", () => {
     expect(homePathFor({ platformRole: "service", memberships: [], isAdminEmail: false }, true)).toBeNull();
@@ -89,8 +89,8 @@ describe("adminGateRedirect", () => {
   it("admin pasa", () => {
     expect(adminGateRedirect("admin")).toBeNull();
   });
-  it("técnico vuelve al inicio de inspecciones", () => {
-    expect(adminGateRedirect("technician")).toBe("/admin/inspecciones");
+  it("técnico vuelve a proyectos", () => {
+    expect(adminGateRedirect("technician")).toBe("/admin/proyectos");
   });
   it("cualquier otro rol o sin rol no entra", () => {
     expect(adminGateRedirect("service")).toBe("/admin/login?error=forbidden");

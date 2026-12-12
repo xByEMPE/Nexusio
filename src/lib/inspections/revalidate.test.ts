@@ -12,12 +12,14 @@ describe("revalidateProjectPaths", () => {
   beforeEach(() => revalidatePath.mockClear());
   const paths = () => revalidatePath.mock.calls.map((c) => c[0] as string);
 
-  test("sin inspección: listas y página del proyecto, en admin y portal", () => {
+  test("sin inspección: listas, página del proyecto y sus pestañas, en admin y portal", () => {
     revalidateProjectPaths(P);
     expect(paths()).toEqual(
       expect.arrayContaining([
-        "/admin/inspecciones/proyectos",
-        `/admin/inspecciones/proyectos/${P}`,
+        "/admin/proyectos",
+        `/admin/proyectos/${P}`,
+        `/admin/proyectos/${P}/inspecciones`,
+        `/admin/proyectos/${P}/pilotos`,
         "/portal",
         `/portal/proyectos/${P}`,
       ]),
@@ -29,8 +31,8 @@ describe("revalidateProjectPaths", () => {
     revalidateProjectPaths(P, I);
     expect(paths()).toEqual(
       expect.arrayContaining([
-        `/admin/inspecciones/proyectos/${P}/inspecciones/${I}`,
-        `/admin/inspecciones/proyectos/${P}/inspecciones/${I}/visor`,
+        `/admin/proyectos/${P}/inspecciones/${I}`,
+        `/admin/proyectos/${P}/inspecciones/${I}/visor`,
         `/portal/proyectos/${P}/inspecciones/${I}`,
         `/portal/proyectos/${P}/inspecciones/${I}/visor`,
         `/portal/proyectos/${P}`,

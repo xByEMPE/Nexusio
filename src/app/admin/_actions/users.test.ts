@@ -1,0 +1,224 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const m = vi.hoisted(() => ({
+  requireAdminAction: vi.fn(),
+  createServiceClient: vi.fn(),
+  createAnonClient: vi.fn(),
+  createSessionClient: vi.fn(),
+  maybeSingle: vi.fn(),
+  getUserById: vi.fn(),
+  inviteUserByEmail: vi.fn(),
+  resetPasswordForEmail: vi.fn(),
+  from: vi.fn(),
+}));
+
+vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+vi.mock("@/lib/inspections/admin-action", () => ({
+  requireAdminAction: m.requireAdminAction,
+  dbErrorMessage: (_e: unknown, fb: string) => fb,
+  fail: (message: string) => ({ ok: false, message }),
+}));
+vi.mock("@/lib/inspections/invite", () => ({ inviteWithAccess: vi.fn() }));
+vi.mock("@/services/supabase/server", () => ({
+  createServiceClient: m.createServiceClient,
+  createAnonClient: m.createAnonClient,
+  createSessionClient: m.createSessionClient,
+}));
+
+const ID = "11111111-1111-4111-8111-111111111111";
+const fd = (id: string | null = ID) => {
+  const f = new FormData();
+  if (id !== null) f.set("user_id", id);
+  return f;
+};
+const NOW = Date.parse("2026-11-18T12:00:00Z");
+
+async function load() {
+  vi.resetModules();
+  return (await import("./users")).resendAccess;
+}
+
+const authUser = (over: Record<string, unknown> = {}) => ({
+  data: { user: { id: ID, email: "tec@ejemplo.mx", email_confirmed_at: "2026-11-01T00:00:00Z", invited_at: "2026-11-01T00:00:00Z", ...over } },
+  error: null,
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(NOW);
+  m.requireAdminAction.mockResolvedValue({ viewer: { user: { id: "admin" } } });
+  m.maybeSingle.mockResolvedValue({ data: { id: ID, email: "tec@ejemplo.mx", full_name: "Tec Uno", is_active: true }, error: null });
+  m.from.mockReturnValue({ select: () => ({ eq: () => ({ maybeSingle: m.maybeSingle }) }) });
+  m.getUserById.mockResolvedValue(authUser());
+  m.inviteUserByEmail.mockResolvedValue({ data: { user: { id: ID } }, error: null });
+  m.resetPasswordForEmail.mockResolvedValue({ data: {}, error: null });
+  m.createServiceClient.mockReturnValue({ from: m.from, auth: { admin: { getUserById: m.getUserById, inviteUserByEmail: m.inviteUserByEmail } } });
+  m.createAnonClient.mockReturnValue({ auth: { resetPasswordForEmail: m.resetPasswordForEmail } });
+});
+
+describe("resendAccess", () => {
+  it("no-admin: rechaza ANTES de leer nada", async () => {
+    m.requireAdminAction.mockResolvedValue({ error: { ok: false, message: "No tienes permiso para esta acción." } });
+    const act = await load();
+    expect(await act(fd())).toEqual({ ok: false, message: "No tienes permiso para esta acción." });
+    expect(m.createServiceClient).not.toHaveBeenCalled();
+    expect(m.createAnonClient).not.toHaveBeenCalled();
+    expect(m.from).not.toHaveBeenCalled();
+  });
+  it("id inválido: solicitud no válida sin tocar la base", async () => {
+    const act = await load();
+    expect(await act(fd("no-uuid"))).toEqual({ ok: false, message: "Solicitud no válida." });
+    expect(await act(fd(null))).toEqual({ ok: false, message: "Solicitud no válida." });
+    expect(m.from).not.toHaveBeenCalled();
+  });
+  it("cuenta sin confirmar: reenvía la invitación (misma cuenta) y no manda recuperación", async () => {
+    m.getUserById.mockResolvedValue(authUser({ email_confirmed_at: null }));
+    const act = await load();
+    expect(await act(fd())).toEqual({ ok: true, message: "Se envió un enlace de acceso a tec@ejemplo.mx." });
+    expect(m.inviteUserByEmail).toHaveBeenCalledWith("tec@ejemplo.mx", { data: { full_name: "Tec Uno" } });
+    expect(m.resetPasswordForEmail).not.toHaveBeenCalled();
+  });
+  it("cuenta confirmada: envía recuperación con el cliente anónimo y no invita", async () => {
+    const act = await load();
+    expect(await act(fd())).toEqual({ ok: true, message: "Se envió un enlace de acceso a tec@ejemplo.mx." });
+    expect(m.resetPasswordForEmail).toHaveBeenCalledWith("tec@ejemplo.mx");
+    expect(m.inviteUserByEmail).not.toHaveBeenCalled();
+  });
+  it("cuenta inactiva: mensaje claro y no envía nada", async () => {
+    m.maybeSingle.mockResolvedValue({ data: { id: ID, email: "tec@ejemplo.mx", full_name: "T", is_active: false }, error: null });
+    const act = await load();
+    const r = await act(fd());
+    expect(r).toMatchObject({ ok: false, message: expect.stringContaining("inactiva") });
+    expect(m.resetPasswordForEmail).not.toHaveBeenCalled();
+    expect(m.inviteUserByEmail).not.toHaveBeenCalled();
+  });
+  it("enfriamiento por marca de Supabase (recovery_sent_at hace 1 min): no envía", async () => {
+    m.getUserById.mockResolvedValue(authUser({ recovery_sent_at: new Date(NOW - 60_000).toISOString() }));
+    const act = await load();
+    expect(await act(fd())).toMatchObject({ ok: false, message: expect.stringContaining("espera") });
+    expect(m.resetPasswordForEmail).not.toHaveBeenCalled();
+  });
+  it("enfriamiento en memoria: un segundo envío inmediato se rechaza", async () => {
+    const act = await load();
+    expect((await act(fd())).ok).toBe(true);
+    const second = await act(fd());
+    expect(second).toMatchObject({ ok: false, message: expect.stringContaining("espera") });
+    expect(m.resetPasswordForEmail).toHaveBeenCalledTimes(1);
+  });
+  it("cuenta inexistente: no se encontró", async () => {
+    m.maybeSingle.mockResolvedValue({ data: null, error: null });
+    const act = await load();
+    expect(await act(fd())).toEqual({ ok: false, message: "No se encontró la cuenta." });
+  });
+  it("error de Supabase: mensaje genérico sin detalles internos", async () => {
+    m.resetPasswordForEmail.mockResolvedValue({ data: null, error: { status: 500, code: "unexpected_failure", message: "SMTP password invalid for smtp.x" } });
+    const act = await load();
+    const r = await act(fd());
+    expect(r).toEqual({ ok: false, message: "No se pudo enviar el enlace. Inténtalo de nuevo más tarde." });
+  });
+  it("límite de tasa de Supabase: mensaje de espera", async () => {
+    m.resetPasswordForEmail.mockResolvedValue({ data: null, error: { status: 429, code: "over_email_send_rate_limit", message: "x" } });
+    const act = await load();
+    expect(await act(fd())).toEqual({ ok: false, message: "Demasiados intentos; espera unos minutos." });
+  });
+  it("sin servicio configurado: mensaje de configuración", async () => {
+    m.createServiceClient.mockReturnValue(null);
+    const act = await load();
+    expect(await act(fd())).toEqual({ ok: false, message: "El servicio no está configurado." });
+  });
+});
+
+describe("setMemberRole", () => {
+  type Res = { data?: unknown; error: { code?: string; message?: string } | null };
+  const ORG = "22222222-2222-4222-8222-222222222222";
+  const PILOT_MSG = "Para pilotos usa la pestaña Personal.";
+
+  /** Consulta encadenable: cada método devuelve la misma consulta; `await` da `result`, `maybeSingle` da `single`. */
+  function query(result: Res, single: Res = result) {
+    const q: Record<string, unknown> = {};
+    for (const k of ["select", "eq", "in", "update"]) q[k] = vi.fn(() => q);
+    q.maybeSingle = vi.fn(async () => single);
+    q.then = (ok: (v: Res) => unknown, ko: (e: unknown) => unknown) => Promise.resolve(result).then(ok, ko);
+    return q as Record<"select" | "eq" | "in" | "update" | "maybeSingle", ReturnType<typeof vi.fn>>;
+  }
+  let queue: ReturnType<typeof query>[];
+  const sessionFrom = vi.fn();
+  const form = (fields: Record<string, string>) => {
+    const f = new FormData();
+    for (const [k, v] of Object.entries(fields)) f.set(k, v);
+    return f;
+  };
+  const loadSet = async () => {
+    vi.resetModules();
+    return (await import("./users")).setMemberRole;
+  };
+
+  beforeEach(() => {
+    queue = [];
+    sessionFrom.mockReset();
+    sessionFrom.mockImplementation((t: string) => {
+      if (t !== "organization_members") throw new Error(`tabla inesperada: ${t}`);
+      const q = queue.shift();
+      if (!q) throw new Error("consulta sin preparar");
+      return q;
+    });
+    m.createSessionClient.mockResolvedValue({ from: sessionFrom });
+  });
+
+  it("Lector → Gerente: confirma la membresía y actualiza con ambas llaves", async () => {
+    const look = query({ data: null, error: null }, { data: { role: "client_viewer" }, error: null });
+    const upd = query({ data: [{ user_id: ID }], error: null });
+    queue.push(look, upd);
+    const act = await loadSet();
+    expect(await act(form({ organization_id: ORG, user_id: ID, role: "client_manager" }))).toEqual({ ok: true });
+    expect(look.eq).toHaveBeenCalledWith("organization_id", ORG);
+    expect(look.eq).toHaveBeenCalledWith("user_id", ID);
+    expect(upd.update).toHaveBeenCalledWith({ role: "client_manager" });
+    expect(upd.eq).toHaveBeenCalledWith("organization_id", ORG);
+    expect(upd.eq).toHaveBeenCalledWith("user_id", ID);
+    expect(upd.in).toHaveBeenCalledWith("role", ["client_manager", "client_viewer"]);
+    expect(upd.select).toHaveBeenCalledWith("user_id");
+  });
+
+  it("rol destino client_pilot: mensaje fijo y no toca la base", async () => {
+    const act = await loadSet();
+    expect(await act(form({ organization_id: ORG, user_id: ID, role: "client_pilot" }))).toEqual({ ok: false, message: PILOT_MSG });
+    expect(sessionFrom).not.toHaveBeenCalled();
+  });
+
+  it("la membresía actual es client_pilot: mensaje fijo y no actualiza", async () => {
+    const look = query({ data: null, error: null }, { data: { role: "client_pilot" }, error: null });
+    queue.push(look);
+    const act = await loadSet();
+    expect(await act(form({ organization_id: ORG, user_id: ID, role: "client_viewer" }))).toEqual({ ok: false, message: PILOT_MSG });
+    expect(sessionFrom).toHaveBeenCalledTimes(1);
+  });
+
+  it("membresía inexistente: no se encontró y no actualiza", async () => {
+    queue.push(query({ data: null, error: null }, { data: null, error: null }));
+    const act = await loadSet();
+    expect(await act(form({ organization_id: ORG, user_id: ID, role: "client_viewer" }))).toEqual({ ok: false, message: "No se encontró la membresía." });
+    expect(sessionFrom).toHaveBeenCalledTimes(1);
+  });
+
+  it("la actualización no afecta filas (filtrada por RLS o carrera): no reporta éxito", async () => {
+    queue.push(query({ data: null, error: null }, { data: { role: "client_manager" }, error: null }), query({ data: [], error: null }));
+    const act = await loadSet();
+    expect(await act(form({ organization_id: ORG, user_id: ID, role: "client_viewer" }))).toEqual({ ok: false, message: "No se encontró la membresía." });
+  });
+
+  it("datos inválidos: solicitud no válida sin tocar la base", async () => {
+    const act = await loadSet();
+    expect(await act(form({ organization_id: "x", user_id: ID, role: "client_viewer" }))).toEqual({ ok: false, message: "Solicitud no válida." });
+    expect(await act(form({ organization_id: ORG, user_id: ID, role: "admin" }))).toEqual({ ok: false, message: "Solicitud no válida." });
+    expect(sessionFrom).not.toHaveBeenCalled();
+  });
+
+  it("no-admin: rechaza antes de abrir la sesión", async () => {
+    m.requireAdminAction.mockResolvedValue({ error: { ok: false, message: "No tienes permiso para esta acción." } });
+    const act = await loadSet();
+    expect(await act(form({ organization_id: ORG, user_id: ID, role: "client_manager" }))).toEqual({ ok: false, message: "No tienes permiso para esta acción." });
+    expect(m.createSessionClient).not.toHaveBeenCalled();
+  });
+});

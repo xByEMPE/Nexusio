@@ -1,5 +1,6 @@
 "use client";
 
+import { adminRoutes } from "@/lib/admin/routes";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, useTransition, type FormEvent, type ReactNode } from "react";
 import { TextArea, TextInput } from "@/components/assessment/fields";
@@ -184,7 +185,7 @@ export function FieldProjectForm({
         {!siteIsNew && siteIsCatalog && <input type="hidden" name="catalog_site_id" value={siteChoice} />}
 
         <Section title="1 · Cliente y parque eólico" hint="Elige uno existente o crea uno nuevo.">
-          <Labeled label="Organización">
+          <Labeled label="Cliente">
             <select
               required
               value={orgChoice}
@@ -200,12 +201,12 @@ export function FieldProjectForm({
                   {o.name}
                 </option>
               ))}
-              <option value={NEW}>+ Nueva organización</option>
+              <option value={NEW}>+ Nuevo cliente</option>
             </select>
           </Labeled>
           {orgIsNew && (
             <div className="grid gap-3 sm:grid-cols-2">
-              <Labeled label="Nombre de la organización">
+              <Labeled label="Nombre del cliente">
                 <TextInput name="org_name" required minLength={2} maxLength={120} />
               </Labeled>
               <Labeled label="Identificador" hint="Minúsculas, números y guiones.">
@@ -218,7 +219,7 @@ export function FieldProjectForm({
               label="Parque eólico"
               hint={
                 catalogSites.length > 0
-                  ? `Busca entre los parques de la organización y el catálogo NEXUS (${catalogSites.length} parques). Un parque del catálogo se copia a la organización con sus máquinas y especificaciones.`
+                  ? `Busca entre los parques del cliente y el catálogo NEXUS (${catalogSites.length} parques). Un parque del catálogo se copia al cliente con sus máquinas y especificaciones.`
                   : undefined
               }
             >
@@ -433,7 +434,7 @@ export function FieldProjectForm({
           <Button type="submit" disabled={pending || preview.errors.length > 0 || preview.turbines.length === 0}>
             {pending ? "Creando…" : "Crear proyecto de campo"}
           </Button>
-          <Link href="/admin/inspecciones/proyectos" className="text-xs text-foreground-muted hover:text-foreground">
+          <Link href={adminRoutes.projects} className="text-xs text-foreground-muted hover:text-foreground">
             Cancelar
           </Link>
         </div>
@@ -481,7 +482,7 @@ function ResultPanel({ result }: { result: FieldProjectResult }) {
       )}
       {result.projectId && (
         <Link
-          href={`/admin/inspecciones/proyectos/${result.projectId}`}
+          href={adminRoutes.project(result.projectId)}
           className="w-fit text-sm text-accent-primary underline-offset-4 hover:underline"
         >
           {result.ok ? "Abrir el proyecto" : "Abrir el proyecto ya creado"}
