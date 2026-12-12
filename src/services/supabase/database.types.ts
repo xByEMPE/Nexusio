@@ -819,6 +819,15 @@ isOneToOne: true
                            },
 "mark_finding_reviewed":
 { Args: { "p_finding_id": string }; Returns: undefined
+                           },
+"portal_client_credits":
+{ Args: { "p_org": string }; Returns: Json
+                           },
+"portal_client_equipment":
+{ Args: { "p_org": string }; Returns: Json
+                           },
+"portal_client_pilots":
+{ Args: { "p_org": string }; Returns: Json
                            }
           }
           Enums: {
