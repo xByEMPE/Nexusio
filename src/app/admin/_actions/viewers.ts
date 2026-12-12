@@ -20,9 +20,39 @@ function revalidateViewer(projectId: string) {
   revalidateProjectPaths(projectId);
 }
 
+type SessionClient = NonNullable<Awaited<ReturnType<typeof createSessionClient>>>;
+
 /**
- * Registra a un Lector (`client_viewer`) en un proyecto. Solo admin. Que el usuario sea Lector del cliente del
- * proyecto, y que el cliente no sea «solo apps», lo exige el guard de `project_assignments` en la base.
+ * Comprueba que el usuario sea `client_viewer` del cliente dueño del proyecto. Devuelve el fallo a reportar,
+ * o `null` si es Lector de ese cliente: un POST fabricado no puede tocar por aquí a un piloto ni al personal.
+ */
+async function viewerOfProjectClient(
+  sb: SessionClient,
+  projectId: string,
+  userId: string,
+  fallback: string,
+): Promise<ActionResult | null> {
+  const { data: project, error: projectError } = await sb
+    .from("projects")
+    .select("organization_id")
+    .eq("id", projectId)
+    .maybeSingle();
+  if (projectError) return fail(dbErrorMessage(projectError, fallback));
+  if (!project) return fail(INVALID);
+  const { data: member, error: memberError } = await sb
+    .from("organization_members")
+    .select("role")
+    .eq("organization_id", project.organization_id)
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (memberError) return fail(dbErrorMessage(memberError, fallback));
+  if (member?.role !== "client_viewer") return fail(INVALID);
+  return null;
+}
+
+/**
+ * Registra a un Lector (`client_viewer`) en un proyecto. Solo admin. Solo inserta si el usuario es Lector del
+ * cliente del proyecto; que el cliente no sea «solo apps» lo exige además el guard de `project_assignments`.
  */
 export async function addViewerProject(fd: FormData): Promise<ActionResult> {
   const gate = await requireAdminAction();
@@ -31,6 +61,8 @@ export async function addViewerProject(fd: FormData): Promise<ActionResult> {
   if (!parsed.success) return fail(INVALID);
   const sb = await createSessionClient();
   if (!sb) return fail("El servicio no está configurado.");
+  const denied = await viewerOfProjectClient(sb, parsed.data.project_id, parsed.data.user_id, "No se pudo registrar el proyecto.");
+  if (denied) return denied;
   const { error } = await sb.from("project_assignments").insert(parsed.data);
   if (error) {
     if (error.code === "23505") return fail("Ese Lector ya ve este proyecto.");
@@ -55,22 +87,8 @@ export async function removeViewerProject(fd: FormData): Promise<ActionResult> {
   const sb = await createSessionClient();
   if (!sb) return fail("El servicio no está configurado.");
   const { project_id, user_id } = parsed.data;
-
-  const { data: project, error: projectError } = await sb
-    .from("projects")
-    .select("organization_id")
-    .eq("id", project_id)
-    .maybeSingle();
-  if (projectError) return fail(dbErrorMessage(projectError, "No se pudo quitar el proyecto."));
-  if (!project) return fail(INVALID);
-  const { data: member, error: memberError } = await sb
-    .from("organization_members")
-    .select("role")
-    .eq("organization_id", project.organization_id)
-    .eq("user_id", user_id)
-    .maybeSingle();
-  if (memberError) return fail(dbErrorMessage(memberError, "No se pudo quitar el proyecto."));
-  if (member?.role !== "client_viewer") return fail(INVALID);
+  const denied = await viewerOfProjectClient(sb, project_id, user_id, "No se pudo quitar el proyecto.");
+  if (denied) return denied;
 
   const { data, error } = await sb
     .from("project_assignments")

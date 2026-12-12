@@ -108,7 +108,8 @@ export default async function ClientAccessPage({ params }: { params: Promise<{ i
                       defaultValue={m.role}
                       className="rounded-[2px] border border-border-strong bg-background-base px-3 py-1.5 text-xs text-foreground focus:border-accent-primary focus:outline-none focus:ring-1 focus:ring-accent-primary/50"
                     >
-                      {PORTAL_ROLES.map((r) => (
+                      {/* «Solo apps» no admite Lectores: la opción solo queda para quien ya lo es (su rol actual). */}
+                      {PORTAL_ROLES.filter((r) => !appOnly || r !== "client_viewer" || m.role === r).map((r) => (
                         <option key={r} value={r}>
                           {PORTAL_ROLE_LABEL[r]}
                         </option>

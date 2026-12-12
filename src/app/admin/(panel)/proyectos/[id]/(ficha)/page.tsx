@@ -131,7 +131,7 @@ export default async function ProjectSummaryPage({ params }: { params: Promise<{
 }
 
 type SessionClient = NonNullable<Awaited<ReturnType<typeof createSessionClient>>>;
-type Person = { id: string; name: string };
+type Person = { id: string; name: string; active: boolean };
 type Audience =
   | { status: "error" }
   | { status: "app_only" }
@@ -148,12 +148,16 @@ async function loadAudience(sb: SessionClient, projectId: string, orgId: string)
 
   const { data: members, error } = await sb
     .from("organization_members")
-    .select("user_id, role, profiles(email, full_name)")
+    .select("user_id, role, profiles(email, full_name, is_active)")
     .eq("organization_id", orgId)
     .in("role", ["client_manager", "client_viewer"])
     .order("created_at");
   if (error) return { status: "error" };
-  const person = (m: (typeof members)[number]): Person => ({ id: m.user_id, name: m.profiles?.full_name || m.profiles?.email || "Usuario" });
+  const person = (m: (typeof members)[number]): Person => ({
+    id: m.user_id,
+    name: m.profiles?.full_name || m.profiles?.email || "Usuario",
+    active: m.profiles?.is_active ?? false,
+  });
   const viewers = members.filter((m) => m.role === "client_viewer").map(person);
 
   let registeredIds = new Set<string>();
@@ -170,8 +174,14 @@ async function loadAudience(sb: SessionClient, projectId: string, orgId: string)
     status: "ok",
     managers: members.filter((m) => m.role === "client_manager").map(person),
     registered: viewers.filter((v) => registeredIds.has(v.id)),
-    available: viewers.filter((v) => !registeredIds.has(v.id)),
+    // Un Lector inactivo no se ofrece para agregar: no vería el proyecto.
+    available: viewers.filter((v) => !registeredIds.has(v.id) && v.active),
   };
+}
+
+/** Marca «inactivo» (misma palabra que en Accesos del cliente) junto al nombre de una cuenta desactivada. */
+function Inactive({ active }: { active: boolean }) {
+  return active ? null : <span className="text-xs text-foreground-subtle"> · inactivo</span>;
 }
 
 /** «Quién ve este proyecto»: Gerentes (solo lectura) y Lectores registrados, con «Quitar» y «Agregar Lector». */
@@ -194,6 +204,7 @@ function ProjectAudience({ projectId, projectName, audience }: { projectId: stri
                 {audience.managers.map((m) => (
                   <li key={m.id} className="truncate">
                     {m.name}
+                    <Inactive active={m.active} />
                   </li>
                 ))}
               </ul>
@@ -207,7 +218,10 @@ function ProjectAudience({ projectId, projectName, audience }: { projectId: stri
               <ul className="flex flex-col gap-1.5">
                 {audience.registered.map((v) => (
                   <li key={v.id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
-                    <span className="min-w-0 truncate">{v.name}</span>
+                    <span className="min-w-0 truncate">
+                      {v.name}
+                      <Inactive active={v.active} />
+                    </span>
                     <ConfirmAction
                       action={removeViewerProject}
                       fields={{ project_id: projectId, user_id: v.id }}

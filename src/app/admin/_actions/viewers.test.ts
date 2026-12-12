@@ -37,6 +37,12 @@ const form = (fields: Record<string, string>) => {
 const ok = { project_id: PROJECT, user_id: USER };
 
 let queue: { table: string; q: ReturnType<typeof query> }[];
+const project = () => query({ error: null }, { data: { organization_id: ORG }, error: null });
+const member = (role: string | null) => query({ error: null }, { data: role ? { role } : null, error: null });
+const viewerChecks = () => [
+  { table: "projects", q: project() },
+  { table: "organization_members", q: member("client_viewer") },
+];
 
 async function load() {
   vi.resetModules();
@@ -73,9 +79,14 @@ describe("addViewerProject", () => {
 
   it("registra al Lector y revalida el cliente y el proyecto", async () => {
     const ins = query({ error: null });
-    queue.push({ table: "project_assignments", q: ins });
+    const p = project();
+    const mem = member("client_viewer");
+    queue.push({ table: "projects", q: p }, { table: "organization_members", q: mem }, { table: "project_assignments", q: ins });
     const { addViewerProject } = await load();
     expect(await addViewerProject(form(ok))).toEqual({ ok: true });
+    expect(p.eq).toHaveBeenCalledWith("id", PROJECT);
+    expect(mem.eq).toHaveBeenCalledWith("organization_id", ORG);
+    expect(mem.eq).toHaveBeenCalledWith("user_id", USER);
     expect(ins.insert).toHaveBeenCalledWith({ project_id: PROJECT, user_id: USER });
     expect(m.revalidatePath).toHaveBeenCalledWith("/admin/clientes", "layout");
     expect(m.revalidatePath).toHaveBeenCalledWith(`/admin/proyectos/${PROJECT}`);
@@ -89,16 +100,29 @@ describe("addViewerProject", () => {
       "Solo se registra un Lector de este cliente.",
     ],
   ])("error %j → mensaje", async (error, message) => {
-    queue.push({ table: "project_assignments", q: query({ error }) });
+    queue.push(...viewerChecks(), { table: "project_assignments", q: query({ error }) });
     const { addViewerProject } = await load();
     expect(await addViewerProject(form(ok))).toEqual({ ok: false, message });
     expect(m.revalidatePath).not.toHaveBeenCalled();
   });
+
+  it.each([["client_pilot"], ["client_manager"], [null]])("membresía %j: solicitud no válida y no inserta", async (role) => {
+    queue.push({ table: "projects", q: project() }, { table: "organization_members", q: member(role) });
+    const { addViewerProject } = await load();
+    expect(await addViewerProject(form(ok))).toEqual({ ok: false, message: "Solicitud no válida." });
+    expect(m.from).toHaveBeenCalledTimes(2);
+    expect(m.revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("proyecto inexistente: solicitud no válida y no inserta", async () => {
+    queue.push({ table: "projects", q: query({ error: null }, { data: null, error: null }) });
+    const { addViewerProject } = await load();
+    expect(await addViewerProject(form(ok))).toEqual({ ok: false, message: "Solicitud no válida." });
+    expect(m.from).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("removeViewerProject", () => {
-  const project = () => query({ error: null }, { data: { organization_id: ORG }, error: null });
-  const member = (role: string | null) => query({ error: null }, { data: role ? { role } : null, error: null });
 
   it("no-admin: rechaza sin abrir la sesión", async () => {
     m.requireAdminAction.mockResolvedValue({ error: { ok: false, message: "No tienes permiso para esta acción." } });

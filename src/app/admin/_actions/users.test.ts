@@ -143,12 +143,14 @@ describe("setMemberRole", () => {
     return q as Record<"select" | "eq" | "in" | "update" | "maybeSingle", ReturnType<typeof vi.fn>>;
   }
   let queue: ReturnType<typeof query>[];
+  let orgQueue: ReturnType<typeof query>[];
   const sessionFrom = vi.fn();
   const form = (fields: Record<string, string>) => {
     const f = new FormData();
     for (const [k, v] of Object.entries(fields)) f.set(k, v);
     return f;
   };
+  const org = (mode: string) => query({ error: null }, { data: { service_mode: mode }, error: null });
   const loadSet = async () => {
     vi.resetModules();
     return (await import("./users")).setMemberRole;
@@ -156,8 +158,14 @@ describe("setMemberRole", () => {
 
   beforeEach(() => {
     queue = [];
+    orgQueue = [];
     sessionFrom.mockReset();
     sessionFrom.mockImplementation((t: string) => {
+      if (t === "organizations") {
+        const o = orgQueue.shift();
+        if (!o) throw new Error("consulta de organización sin preparar");
+        return o;
+      }
       if (t !== "organization_members") throw new Error(`tabla inesperada: ${t}`);
       const q = queue.shift();
       if (!q) throw new Error("consulta sin preparar");
@@ -179,6 +187,36 @@ describe("setMemberRole", () => {
     expect(upd.eq).toHaveBeenCalledWith("user_id", ID);
     expect(upd.in).toHaveBeenCalledWith("role", ["client_manager", "client_viewer"]);
     expect(upd.select).toHaveBeenCalledWith("user_id");
+  });
+
+  it("Gerente → Lector en cliente «App + plataforma»: consulta el cliente y actualiza", async () => {
+    const o = org("full_platform");
+    const upd = query({ data: [{ user_id: ID }], error: null });
+    queue.push(query({ data: null, error: null }, { data: { role: "client_manager" }, error: null }), upd);
+    orgQueue.push(o);
+    const act = await loadSet();
+    expect(await act(form({ organization_id: ORG, user_id: ID, role: "client_viewer" }))).toEqual({ ok: true });
+    expect(o.eq).toHaveBeenCalledWith("id", ORG);
+    expect(upd.update).toHaveBeenCalledWith({ role: "client_viewer" });
+  });
+
+  it("Gerente → Lector en cliente «Solo apps»: rechazado sin actualizar", async () => {
+    queue.push(query({ data: null, error: null }, { data: { role: "client_manager" }, error: null }));
+    orgQueue.push(org("app_only"));
+    const act = await loadSet();
+    expect(await act(form({ organization_id: ORG, user_id: ID, role: "client_viewer" }))).toEqual({
+      ok: false,
+      message: "Este cliente es «Solo apps»: no admite Lectores.",
+    });
+    expect(sessionFrom).toHaveBeenCalledTimes(2);
+    expect(queue).toHaveLength(0);
+  });
+
+  it("Lector → Gerente en cliente «Solo apps»: se permite sin consultar el cliente", async () => {
+    queue.push(query({ data: null, error: null }, { data: { role: "client_viewer" }, error: null }), query({ data: [{ user_id: ID }], error: null }));
+    const act = await loadSet();
+    expect(await act(form({ organization_id: ORG, user_id: ID, role: "client_manager" }))).toEqual({ ok: true });
+    expect(sessionFrom).not.toHaveBeenCalledWith("organizations");
   });
 
   it("rol destino client_pilot: mensaje fijo y no toca la base", async () => {
@@ -204,6 +242,7 @@ describe("setMemberRole", () => {
 
   it("la actualización no afecta filas (filtrada por RLS o carrera): no reporta éxito", async () => {
     queue.push(query({ data: null, error: null }, { data: { role: "client_manager" }, error: null }), query({ data: [], error: null }));
+    orgQueue.push(org("full_platform"));
     const act = await loadSet();
     expect(await act(form({ organization_id: ORG, user_id: ID, role: "client_viewer" }))).toEqual({ ok: false, message: "No se encontró la membresía." });
   });
@@ -359,6 +398,16 @@ describe("invitePortalUser", () => {
       expect(await invitePortalUser(viewerForm([P1]))).toEqual({
         ok: true,
         message: "Invitación enviada, pero no se pudieron registrar sus proyectos. Agrégalos en Accesos.",
+      });
+    });
+
+    it("falla el registro de proyectos con mensaje de la invitación: une ambos mensajes", async () => {
+      queue.push(org("full_platform"), projects([P1]), { table: "project_assignments", q: query({ error: { code: "P0001", message: "x" } }) });
+      const { invitePortalUser, inviteWithAccess } = await load();
+      inviteWithAccess.mockResolvedValue({ ok: true, userId: NEW_USER, reused: true, message: "Cuenta reutilizada." } as never);
+      expect(await invitePortalUser(viewerForm([P1]))).toEqual({
+        ok: true,
+        message: "Cuenta reutilizada. Invitación enviada, pero no se pudieron registrar sus proyectos. Agrégalos en Accesos.",
       });
     });
 
