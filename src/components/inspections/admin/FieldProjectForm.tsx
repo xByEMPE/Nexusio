@@ -1,5 +1,6 @@
 "use client";
 
+import { adminRoutes } from "@/lib/admin/routes";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, useTransition, type FormEvent, type ReactNode } from "react";
 import { TextArea, TextInput } from "@/components/assessment/fields";
@@ -184,7 +185,7 @@ export function FieldProjectForm({
         {!siteIsNew && siteIsCatalog && <input type="hidden" name="catalog_site_id" value={siteChoice} />}
 
         <Section title="1 · Cliente y parque eólico" hint="Elige uno existente o crea uno nuevo.">
-          <Labeled label="Organización">
+          <Labeled label="Cliente">
             <select
               required
               value={orgChoice}
@@ -433,7 +434,7 @@ export function FieldProjectForm({
           <Button type="submit" disabled={pending || preview.errors.length > 0 || preview.turbines.length === 0}>
             {pending ? "Creando…" : "Crear proyecto de campo"}
           </Button>
-          <Link href="/admin/inspecciones/proyectos" className="text-xs text-foreground-muted hover:text-foreground">
+          <Link href={adminRoutes.projects} className="text-xs text-foreground-muted hover:text-foreground">
             Cancelar
           </Link>
         </div>
@@ -481,7 +482,7 @@ function ResultPanel({ result }: { result: FieldProjectResult }) {
       )}
       {result.projectId && (
         <Link
-          href={`/admin/inspecciones/proyectos/${result.projectId}`}
+          href={adminRoutes.project(result.projectId)}
           className="w-fit text-sm text-accent-primary underline-offset-4 hover:underline"
         >
           {result.ok ? "Abrir el proyecto" : "Abrir el proyecto ya creado"}

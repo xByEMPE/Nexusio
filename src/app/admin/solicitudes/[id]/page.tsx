@@ -4,6 +4,7 @@ import { z } from "zod";
 import { AdminHeader, StatusBadge } from "@/components/admin/AdminHeader";
 import { updateRequestStatus } from "@/app/admin/actions";
 import { requireAdmin } from "@/lib/admin-auth";
+import { adminRoutes } from "@/lib/admin/routes";
 import {
   formatDate,
   labelFleet,
@@ -47,7 +48,7 @@ export default async function RequestDetailPage({ params }: { params: Promise<{ 
     <>
       <AdminHeader email={user.email} />
       <main className="container max-w-4xl py-8 md:py-10">
-        <Link href="/admin" className="text-sm text-foreground-muted hover:text-foreground">
+        <Link href={adminRoutes.requests} className="text-sm text-foreground-muted hover:text-foreground">
           ← Todas las solicitudes
         </Link>
 

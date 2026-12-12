@@ -26,7 +26,7 @@ export function ProjectFields({
   return (
     <>
       {orgs && (
-        <SelectField label="Organización" name="organization_id" required defaultValue={organizationId}>
+        <SelectField label="Cliente" name="organization_id" required defaultValue={organizationId}>
           <option value="">Elige…</option>
           {orgs.map((o) => (
             <option key={o.id} value={o.id}>

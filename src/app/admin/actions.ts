@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { requireAdmin } from "@/lib/admin-auth";
+import { adminRoutes } from "@/lib/admin/routes";
 import { createLogger } from "@/lib/observability/logger";
 import { createServiceClient, createSessionClient } from "@/services/supabase/server";
 
@@ -34,7 +35,7 @@ export async function updateRequestStatus(formData: FormData): Promise<void> {
     ok: !error,
   });
 
-  revalidatePath("/admin");
+  revalidatePath(adminRoutes.requests);
   revalidatePath(`/admin/solicitudes/${parsed.data.id}`);
 }
 

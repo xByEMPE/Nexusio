@@ -26,7 +26,7 @@ export function OrgFilter({
       active ? "border-accent-primary bg-accent-deep text-foreground" : "border-border-subtle text-foreground-muted hover:text-foreground",
     );
   return (
-    <nav aria-label="Organización" className="mt-4 flex flex-wrap gap-2">
+    <nav aria-label="Cliente" className="mt-4 flex flex-wrap gap-2">
       <Link href={href()} className={item(!selected)} aria-current={!selected ? "true" : undefined}>
         Todas
       </Link>

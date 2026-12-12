@@ -1,3 +1,4 @@
+import { adminRoutes } from "@/lib/admin/routes";
 import { revalidatePath } from "next/cache";
 
 /**
@@ -6,7 +7,7 @@ import { revalidatePath } from "next/cache";
  * vea al recargar en ambos. No usa Realtime: la actualización ocurre en la siguiente carga o navegación.
  */
 export function revalidateProjectPaths(projectId: string, inspectionId?: string): void {
-  for (const root of ["/admin/inspecciones/proyectos", "/portal/proyectos"]) {
+  for (const root of [adminRoutes.projects, "/portal/proyectos"]) {
     revalidatePath(`${root}/${projectId}`);
     if (inspectionId) {
       const base = `${root}/${projectId}/inspecciones/${inspectionId}`;
@@ -14,6 +15,6 @@ export function revalidateProjectPaths(projectId: string, inspectionId?: string)
       revalidatePath(`${base}/visor`);
     }
   }
-  revalidatePath("/admin/inspecciones/proyectos");
+  revalidatePath(adminRoutes.projects);
   revalidatePath("/portal");
 }

@@ -43,7 +43,7 @@ describe("runDeletionStep", () => {
   test("inspección: borra y redirige al proyecto", async () => {
     const { d, calls } = deps();
     const r = await runDeletionStep(d, { kind: "inspection", id: A, projectId: null }, "WTG-01", "motivo");
-    expect(r).toEqual({ ok: true, done: true, remaining: 0, redirectTo: `/admin/inspecciones/proyectos/${P}` });
+    expect(r).toEqual({ ok: true, done: true, remaining: 0, redirectTo: `/admin/proyectos/${P}` });
     expect(calls).toEqual(["beginOne", "finishOne"]);
     expect(d.beginOne).toHaveBeenCalledWith(A, "motivo");
   });
@@ -74,7 +74,7 @@ describe("runDeletionStep", () => {
       preview: vi.fn(async () => ({ data: preview({ kind: "project", confirm_name: "Proyecto A" }), error: null })),
     });
     const r = await runDeletionStep(d, { kind: "project", id: P, projectId: null }, "Proyecto A", "x");
-    expect(r).toEqual({ ok: true, done: true, remaining: 0, redirectTo: "/admin/inspecciones/proyectos" });
+    expect(r).toEqual({ ok: true, done: true, remaining: 0, redirectTo: "/admin/proyectos" });
     expect(calls).toEqual(["beginScope", "beginOne", "finishOne", "deleteProjectRow"]);
   });
 

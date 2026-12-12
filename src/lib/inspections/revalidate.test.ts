@@ -16,8 +16,8 @@ describe("revalidateProjectPaths", () => {
     revalidateProjectPaths(P);
     expect(paths()).toEqual(
       expect.arrayContaining([
-        "/admin/inspecciones/proyectos",
-        `/admin/inspecciones/proyectos/${P}`,
+        "/admin/proyectos",
+        `/admin/proyectos/${P}`,
         "/portal",
         `/portal/proyectos/${P}`,
       ]),
@@ -29,8 +29,8 @@ describe("revalidateProjectPaths", () => {
     revalidateProjectPaths(P, I);
     expect(paths()).toEqual(
       expect.arrayContaining([
-        `/admin/inspecciones/proyectos/${P}/inspecciones/${I}`,
-        `/admin/inspecciones/proyectos/${P}/inspecciones/${I}/visor`,
+        `/admin/proyectos/${P}/inspecciones/${I}`,
+        `/admin/proyectos/${P}/inspecciones/${I}/visor`,
         `/portal/proyectos/${P}/inspecciones/${I}`,
         `/portal/proyectos/${P}/inspecciones/${I}/visor`,
         `/portal/proyectos/${P}`,

@@ -1,5 +1,5 @@
 /**
- * Registro de cambios (`change_log`): lógica pura del panel /admin/inspecciones/cambios.
+ * Registro de cambios (`change_log`): lógica pura del panel /admin/cambios.
  * Filtros, consulta, autorización y formato legible. Nada aquí toca la red: lo prueba vitest.
  * Solo se muestran columnas de una lista blanca por tabla (nunca correos, tokens ni hashes).
  */

@@ -7,7 +7,7 @@ import {
   deleteInspection,
   deleteProject,
   previewDeletion,
-} from "@/app/admin/inspecciones/actions/deletion";
+} from "@/app/admin/_actions/deletion";
 import { Button } from "@/components/ui/Button";
 import {
   formatBytes,

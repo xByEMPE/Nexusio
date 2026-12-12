@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useRef, useState, useTransition, type KeyboardEvent } from "react";
 import { useRouter } from "next/navigation";
-import { deleteUser } from "@/app/admin/inspecciones/actions/users";
+import { deleteUser } from "@/app/admin/_actions/users";
 import { Button } from "@/components/ui/Button";
 
 const FIELD =
