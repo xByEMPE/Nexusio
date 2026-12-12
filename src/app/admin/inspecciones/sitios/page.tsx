@@ -2,7 +2,8 @@ import Link from "next/link";
 import { ActionForm } from "@/components/inspections/admin/ActionForm";
 import { OrgFilter } from "@/components/inspections/admin/OrgFilter";
 import { SiteFields } from "@/components/inspections/admin/SiteFields";
-import { requireStaff } from "@/lib/auth/viewer";
+import { SitesMapLoader } from "@/components/inspections/map/SitesMapLoader";
+import { requireAdmin } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
 import { SITE_KIND_LABEL, orgParam } from "@/lib/inspections/labels";
 import { createSessionClient } from "@/services/supabase/server";
@@ -13,11 +14,10 @@ export const metadata = { title: "Sitios" };
 export default async function SitesPage({ searchParams }: { searchParams: Promise<{ org?: string | string[] }> }) {
   assertInspectionsEnabled();
   const org = orgParam((await searchParams).org);
-  const viewer = await requireStaff();
-  const isAdmin = viewer.platformRole === "admin";
+  await requireAdmin();
   const sb = await createSessionClient();
 
-  let sitesQuery = sb?.from("sites").select("id, name, kind, organization_id, state, city, organizations(name), assets(count)").order("name");
+  let sitesQuery = sb?.from("sites").select("id, name, kind, organization_id, state, city, lat, lon, organizations(name), assets(count)").order("name");
   if (sitesQuery && org) sitesQuery = sitesQuery.eq("organization_id", org);
   const [sites, orgs] =
     sb && sitesQuery ? await Promise.all([sitesQuery, sb.from("organizations").select("id, name").order("name")]) : [null, null];
@@ -32,6 +32,21 @@ export default async function SitesPage({ searchParams }: { searchParams: Promis
         {sites?.data && sites.data.length === 0 && (
           <div className="panel mt-6 p-10 text-center text-sm text-foreground-muted">
             {org ? "Esta organización aún no tiene sitios." : "Aún no hay sitios."}
+          </div>
+        )}
+        {sites?.data && sites.data.length > 0 && (
+          <div className="mt-6">
+            <SitesMapLoader
+              sites={sites.data.map((s) => ({
+                id: s.id,
+                name: s.name,
+                state: s.state,
+                city: s.city,
+                lat: s.lat,
+                lon: s.lon,
+                assets: s.assets[0]?.count ?? 0,
+              }))}
+            />
           </div>
         )}
         {sites?.data && sites.data.length > 0 && (
@@ -61,14 +76,12 @@ export default async function SitesPage({ searchParams }: { searchParams: Promis
         )}
       </section>
 
-      {isAdmin && (
-        <aside className="panel h-fit p-5">
-          <h2 className="label-caps">Nuevo sitio</h2>
-          <ActionForm action={upsertSite} submitLabel="Crear" successMessage="Sitio creado." className="mt-4 flex flex-col gap-4">
-            <SiteFields orgs={orgList} organizationId={org} />
-          </ActionForm>
-        </aside>
-      )}
+      <aside className="panel h-fit p-5">
+        <h2 className="label-caps">Nuevo sitio</h2>
+        <ActionForm action={upsertSite} submitLabel="Crear" successMessage="Sitio creado." className="mt-4 flex flex-col gap-4">
+          <SiteFields orgs={orgList} organizationId={org} />
+        </ActionForm>
+      </aside>
     </div>
   );
 }

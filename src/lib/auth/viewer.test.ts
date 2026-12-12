@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
-import { homePathFor, isAppOnlyAccount, portalMemberships } from "./viewer";
+import { adminGateRedirect, homePathFor, isAppOnlyAccount, portalMemberships } from "./viewer";
 
 describe("homePathFor", () => {
   it("administración por correo sin rol de plataforma entra al panel de solicitudes", () => {
@@ -82,5 +82,18 @@ describe("isAppOnlyAccount", () => {
   });
   it("la cuenta solo de piloto sigue sin portal", () => {
     expect(homePathFor({ platformRole: null, memberships: [pilot], isAdminEmail: false }, true)).toBeNull();
+  });
+});
+
+describe("adminGateRedirect", () => {
+  it("admin pasa", () => {
+    expect(adminGateRedirect("admin")).toBeNull();
+  });
+  it("técnico vuelve al inicio de inspecciones", () => {
+    expect(adminGateRedirect("technician")).toBe("/admin/inspecciones");
+  });
+  it("cualquier otro rol o sin rol no entra", () => {
+    expect(adminGateRedirect("service")).toBe("/admin/login?error=forbidden");
+    expect(adminGateRedirect(null)).toBe("/admin/login?error=forbidden");
   });
 });
