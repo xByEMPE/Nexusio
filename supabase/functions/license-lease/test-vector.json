@@ -1,0 +1,29 @@
+{
+  "public_key": "S8PMVZnkO1nqNdlxltyZSXtN9ZVh87i4UX2CErt5eCk",
+  "payload": {
+    "v": 1,
+    "lease_id": "00000000-0000-4000-8000-000000000001",
+    "license_id": "00000000-0000-4000-8000-000000000002",
+    "project_id": "00000000-0000-4000-8000-000000000003",
+    "package": "one_stop",
+    "rc_serial": "RC-Ñandú-01",
+    "install_id": "00000000-0000-4000-8000-000000000004",
+    "permits": 5,
+    "machines_total": 20,
+    "machines_used": 3,
+    "available": 12,
+    "held": [
+      {
+        "asset_id": "00000000-0000-4000-8000-000000000005",
+        "state": "reserved"
+      }
+    ],
+    "issued_at": "2026-12-12T12:00:00+00:00",
+    "kid": "test"
+  },
+  "lease": {
+    "kid": "test",
+    "payload": "eyJ2IjoxLCJsZWFzZV9pZCI6IjAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsImxpY2Vuc2VfaWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDIiLCJwcm9qZWN0X2lkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAzIiwicGFja2FnZSI6Im9uZV9zdG9wIiwicmNfc2VyaWFsIjoiUkMtw5FhbmTDui0wMSIsImluc3RhbGxfaWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJwZXJtaXRzIjo1LCJtYWNoaW5lc190b3RhbCI6MjAsIm1hY2hpbmVzX3VzZWQiOjMsImF2YWlsYWJsZSI6MTIsImhlbGQiOlt7ImFzc2V0X2lkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1Iiwic3RhdGUiOiJyZXNlcnZlZCJ9XSwiaXNzdWVkX2F0IjoiMjAyNi0xMi0xMlQxMjowMDowMCswMDowMCIsImtpZCI6InRlc3QifQ",
+    "sig": "f2ARPFeo3cFVkZ4o0BKJAdQeA3gFnltIjCviMCPxvDo_WdQV4sBDKP-MroxO7bbed3jomasy_RNchNE8ZW4xDA"
+  }
+}

@@ -37,6 +37,7 @@
     ".next/dev/types/**/*.ts"
   ],
   "exclude": [
+    "supabase/functions/*/index.ts",
     "node_modules"
   ]
 }
