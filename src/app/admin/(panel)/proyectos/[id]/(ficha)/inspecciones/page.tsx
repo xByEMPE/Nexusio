@@ -1,9 +1,9 @@
-import { adminRoutes } from "@/lib/admin/routes";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { z } from "zod";
 import { ActionForm, SelectField } from "@/components/inspections/admin/ActionForm";
 import { DeleteDialog } from "@/components/inspections/admin/DeleteDialog";
+import { adminRoutes } from "@/lib/admin/routes";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled, deleteEnabled } from "@/lib/inspections/flag";
 import { INSPECTION_KIND_LABEL, INSPECTION_STATUS_LABEL } from "@/lib/inspections/labels";

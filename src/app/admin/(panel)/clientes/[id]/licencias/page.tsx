@@ -1,9 +1,9 @@
-import { adminRoutes } from "@/lib/admin/routes";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { z } from "zod";
 import { getClientOverview } from "@/lib/admin/client-data";
 import { LICENSE_STATUS_LABEL, PACKAGE_LABEL } from "@/lib/admin/labels";
+import { adminRoutes } from "@/lib/admin/routes";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
 

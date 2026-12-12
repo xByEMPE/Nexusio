@@ -1,7 +1,7 @@
 "use server";
 
-import { adminRoutes } from "@/lib/admin/routes";
 import { revalidatePath } from "next/cache";
+import { adminRoutes } from "@/lib/admin/routes";
 import {
   ConfirmSchema,
   TargetSchema,

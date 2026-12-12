@@ -1,7 +1,7 @@
-import { adminRoutes } from "@/lib/admin/routes";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { z } from "zod";
+import { adminRoutes } from "@/lib/admin/routes";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
 import { PROJECT_STATUS_LABEL } from "@/lib/inspections/labels";

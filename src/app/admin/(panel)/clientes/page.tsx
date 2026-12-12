@@ -1,9 +1,9 @@
-import { adminRoutes } from "@/lib/admin/routes";
 import Link from "next/link";
 import { TextInput } from "@/components/assessment/fields";
 import { ActionForm, SelectField } from "@/components/inspections/admin/ActionForm";
 import { getClientOverview } from "@/lib/admin/client-data";
 import { SERVICE_MODE_LABEL } from "@/lib/admin/labels";
+import { adminRoutes } from "@/lib/admin/routes";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
 import { createSessionClient } from "@/services/supabase/server";

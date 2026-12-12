@@ -1,8 +1,8 @@
-import { adminRoutes } from "@/lib/admin/routes";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { z } from "zod";
 import { PhotoViewer } from "@/components/inspections/viewer/PhotoViewer";
+import { adminRoutes } from "@/lib/admin/routes";
 import { requireStaff } from "@/lib/auth/viewer";
 import { staffCapabilities } from "@/lib/inspections/capabilities";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";

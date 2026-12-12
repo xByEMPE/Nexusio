@@ -1,9 +1,9 @@
 "use server";
 
-import { adminRoutes } from "@/lib/admin/routes";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { OrganizationInputSchema, ServiceModeSchema } from "@/contracts/inspections-admin";
+import { adminRoutes } from "@/lib/admin/routes";
 import { dbErrorMessage, fail, requireAdminAction, type ActionResult } from "@/lib/inspections/admin-action";
 import { createSessionClient } from "@/services/supabase/server";
 
