@@ -17,14 +17,20 @@ async function main() {
       lease_id: "00000000-0000-4000-8000-000000000001",
       license_id: "00000000-0000-4000-8000-000000000002",
       project_id: "00000000-0000-4000-8000-000000000003",
-      package: "one_stop",
+      package: "a_one_stop",
       rc_serial: "RC-Ñandú-01",
       install_id: "00000000-0000-4000-8000-000000000004",
       permits: 5,
       machines_total: 20,
-      machines_used: 3,
+      machines_held: 3,
+      machines_confirmed: 1,
       available: 12,
-      held: [{ asset_id: "00000000-0000-4000-8000-000000000005", state: "reserved" }],
+      // held lista todos los usos (machines_held); available = 20 - 3 usos - 5 permisos del lote = 12
+      held: [
+        { asset_id: "00000000-0000-4000-8000-000000000005", state: "reserved" },
+        { asset_id: "00000000-0000-4000-8000-000000000006", state: "completed" },
+        { asset_id: "00000000-0000-4000-8000-000000000007", state: "confirmed" },
+      ],
       issued_at: "2026-12-12T12:00:00+00:00",
       kid: "test",
     };
