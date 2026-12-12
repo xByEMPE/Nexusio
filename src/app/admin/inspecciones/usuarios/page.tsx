@@ -177,6 +177,7 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
                     <SelectField label="Rol en la organización" name="member_role" required defaultValue="client_viewer">
                       <option value="client_viewer">Lector</option>
                       <option value="client_manager">Gerente</option>
+                      <option value="client_pilot">Piloto (app de vuelo)</option>
                     </SelectField>
                   </>
                 ),
