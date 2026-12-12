@@ -70,3 +70,14 @@ export function httpStatusFor(code: string): number {
       return 500;
   }
 }
+
+// Traduce un error de la RPC/PostgREST a una respuesta HTTP sin filtrar texto interno.
+export function errorResponse(err: { message?: string; code?: string }): { status: number; body: { error: string } } {
+  const msg = err.message ?? "";
+  const known = httpStatusFor(msg);
+  if (known !== 500) return { status: known, body: { error: msg } };
+  if (err.code === "22P02") return { status: 400, body: { error: "input_invalid" } };
+  if (err.code === "42501") return { status: 403, body: { error: "not_allowed" } };
+  if (err.code === "PGRST301" || err.code === "PGRST303") return { status: 401, body: { error: "unauthorized" } };
+  return { status: 500, body: { error: "internal_error" } };
+}

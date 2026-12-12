@@ -1,7 +1,7 @@
 // Edge Function license-lease: reenvía la llamada del piloto a public.license_sync (con su JWT, así
 // aplican RLS y can_fly_project) y firma con Ed25519 el lote que devuelve. Corre en el runtime de Supabase (Deno).
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { httpStatusFor, importSigningKey, signLease } from "./lease.ts";
+import { errorResponse, importSigningKey, signLease } from "./lease.ts";
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
 const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: JSON_HEADERS });
@@ -26,8 +26,20 @@ Deno.serve(async (req: Request) => {
     return reply(400, { error: "input_invalid" });
   }
   const { project_id, rc_serial, install_id, label, report } = body;
-  if (typeof project_id !== "string" || typeof rc_serial !== "string" || typeof install_id !== "string") {
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (typeof project_id !== "string" || typeof rc_serial !== "string" || typeof install_id !== "string"
+    || !UUID.test(project_id) || !UUID.test(install_id)) {
     return reply(400, { error: "input_invalid" });
+  }
+
+  // La llave se importa antes de la RPC: sin llave válida no hay efectos secundarios.
+  let key: CryptoKey;
+  try {
+    keyPromise ??= importSigningKey(signingKey);
+    key = await keyPromise;
+  } catch {
+    keyPromise = null;
+    return reply(503, { error: "signing_unavailable" });
   }
 
   const supabase = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!, {
@@ -42,11 +54,8 @@ Deno.serve(async (req: Request) => {
   });
 
   if (error) {
-    // Sin sesión válida PostgREST responde 401/PGRST301 o similar; el resto son códigos de la RPC.
-    if (error.code === "PGRST301" || error.code === "PGRST303" || /jwt/i.test(error.message)) {
-      return reply(401, { error: "unauthorized" });
-    }
-    return reply(httpStatusFor(error.message), { error: error.message });
+    const r = errorResponse(error);
+    return reply(r.status, r.body);
   }
 
   const { report: appliedReport, lease, refused } = (data ?? {}) as {
@@ -59,8 +68,6 @@ Deno.serve(async (req: Request) => {
   if (!lease) return reply(500, { error: "lease_missing" });
 
   try {
-    keyPromise ??= importSigningKey(signingKey);
-    const key = await keyPromise;
     const kid = Deno.env.get("LICENSE_KEY_ID") ?? "v1";
     const signed = await signLease({ ...lease, kid }, key, kid);
     return reply(200, { report: appliedReport ?? null, lease: signed });

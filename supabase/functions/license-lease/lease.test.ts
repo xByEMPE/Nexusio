@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { httpStatusFor, importSigningKey, signLease, verifyLease } from "./lease";
+import { errorResponse, httpStatusFor, importSigningKey, signLease, verifyLease } from "./lease";
 
 const b64url = (b: Uint8Array) =>
   btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -79,5 +79,31 @@ describe("httpStatusFor", () => {
     ["x", 500],
   ])("%s -> %i", (code, status) => {
     expect(httpStatusFor(code)).toBe(status);
+  });
+});
+
+describe("errorResponse", () => {
+  it.each([
+    "report_invalid", "input_invalid", "forbidden_project", "license_missing",
+    "license_inactive", "controller_limit", "controller_revoked", "lease_not_found",
+  ])("known code %s keeps its status and code", (c) => {
+    expect(errorResponse({ message: c })).toEqual({ status: httpStatusFor(c), body: { error: c } });
+  });
+  it("22P02 -> 400 input_invalid", () => {
+    expect(errorResponse({ code: "22P02", message: 'invalid input syntax for type uuid: "x"' }))
+      .toEqual({ status: 400, body: { error: "input_invalid" } });
+  });
+  it("42501 -> 403 not_allowed", () => {
+    expect(errorResponse({ code: "42501", message: "permission denied for function license_sync" }))
+      .toEqual({ status: 403, body: { error: "not_allowed" } });
+  });
+  it("PGRST301/PGRST303 -> 401 unauthorized", () => {
+    expect(errorResponse({ code: "PGRST301", message: "JWT expired" })).toEqual({ status: 401, body: { error: "unauthorized" } });
+    expect(errorResponse({ code: "PGRST303", message: "x" })).toEqual({ status: 401, body: { error: "unauthorized" } });
+  });
+  it("unknown error -> 500 internal_error without raw text", () => {
+    const r = errorResponse({ code: "XX000", message: "secret relation detail" });
+    expect(r).toEqual({ status: 500, body: { error: "internal_error" } });
+    expect(JSON.stringify(r)).not.toContain("secret");
   });
 });
