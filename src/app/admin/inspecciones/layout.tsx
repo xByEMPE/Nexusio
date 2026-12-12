@@ -11,7 +11,7 @@ export default async function InspectionsAdminLayout({ children }: { children: R
   return (
     <>
       <AdminHeader email={viewer.user.email} />
-      <InspectionsNav />
+      <InspectionsNav isAdmin={viewer.platformRole === "admin"} />
       <main className="w-full px-4 py-6 md:px-6 md:py-8">{children}</main>
     </>
   );

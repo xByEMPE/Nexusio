@@ -68,6 +68,22 @@ export async function requireStaff(): Promise<Viewer> {
   return viewer;
 }
 
+/** A dónde mandar a quien no es admin (null = admin, pasa). El técnico vuelve a inspecciones. */
+export function adminGateRedirect(platformRole: Viewer["platformRole"]): string | null {
+  if (platformRole === "admin") return null;
+  if (platformRole === "technician") return "/admin/inspecciones";
+  return "/admin/login?error=forbidden";
+}
+
+/** Solo admin activo de NEXUS (p. ej. el catálogo de sitios). */
+export async function requireAdmin(): Promise<Viewer> {
+  const viewer = await getViewer();
+  if (!viewer) redirect("/admin/login");
+  const to = adminGateRedirect(viewer.platformRole);
+  if (to) redirect(to);
+  return viewer;
+}
+
 /** Cliente: al menos una membresía con acceso al portal (no basta la de piloto). */
 export async function requireClient(): Promise<Viewer> {
   const viewer = await getViewer();
