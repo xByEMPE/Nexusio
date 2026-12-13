@@ -401,7 +401,7 @@ class _Run:
         except Exception as e:  # postgrest.APIError u otro fallo del servidor
             if isinstance(e, APIError) and _is_state_rejection(e):  # cerrada, aprobada, en eliminación o sin permiso
                 raise rpc_error(e) from None
-            errs =[self.describe_error(err, manifest) | tag for err in ingest_errors(e)]
+            errs = [self.describe_error(err, manifest) | tag for err in ingest_errors(e)]
             report.errors.extend(errs)
             self.forget_missing(errs, manifest)
             self.say(f"El servidor rechazó {label} ({len(errs)} error(es)).")

@@ -940,7 +940,7 @@ def test_close_without_photos_incomplete_lists_missing_faces(app, tmp_path):
 def test_close_without_photos_errors_are_readable(app, tmp_path, fake, expected):
     from postgrest.exceptions import APIError
     partial_entry(app, tmp_path)
-    fake = {"closed": FakeClose(close_error=APIError({"code": "P0001", "message": "inspection_closed"})),
+    fake = {"closed": FakeClose(open_error=APIError({"code": "P0001", "message": "inspection_closed"})),
             "not_allowed": FakeClose(open_error=APIError({"code": "42501", "message": "not_allowed"})),
             "network": FakeClose(close_error=ConnectionError("sin red"))}[fake]
     start = close_partial(app, fake)
@@ -968,3 +968,63 @@ def test_close_without_photos_session_lost_goes_to_login(app, tmp_path, monkeypa
     close_partial(app, fake, login=False)
     assert isinstance(app.current, LoginScreen) and fake.calls == []
     assert [e.status for e in pending.load()] == ["partial"]
+
+
+def test_partial_row_without_saved_data_offers_reimport(app, tmp_path):
+    """Una fila «partial» con máquina cuyo JSON ya no está es como cualquier fila sin datos."""
+    folder = partial_entry(app, tmp_path)
+    ready.find_file(folder).unlink()
+    app.show_initial()
+    start = app.current
+    select_pending(app, start)
+    assert start.upload_pending_button.instate(["disabled"])
+    assert start.reimport_button.instate(["!disabled"])
+    assert start.close_partial_button.winfo_manager() != ""  # cerrar no necesita el JSON
+
+
+def _row_buttons(start):
+    return (start.upload_pending_button, start.upload_all_button, start.remove_pending_button,
+            start.reimport_button)
+
+
+@pytest.mark.parametrize("ending", ["error", "session_lost"])
+def test_close_without_photos_disables_the_list_while_closing(app, tmp_path, monkeypatch, ending):
+    from postgrest.exceptions import APIError
+    folder = partial_entry(app, tmp_path)
+    save_for_later(app, tmp_path / "otra")  # una «Lista para subir»: «Subir todas» habilitado
+    pending.remove(folder)
+    pending.save_status(folder, "Parque Norte", "WTG-01", "partial", project_id="p1", asset_id="a1", user=USER)
+    app.session.login(USER, "x")
+    fake = FakeClose(close_error=APIError({"code": "P0001", "message": "inspection_incomplete",
+                                           "details": '["B-PS"]'}))
+    if ending == "session_lost":
+        fake = FakeClose(close_error=SessionLost("Sesión perdida"))
+    app.session.client.rpc_handler = fake
+    app.show_initial()
+    start = app.current
+    select_pending(app, start, 1)  # la «partial»
+    before = [b.instate(["disabled"]) for b in _row_buttons(start)]
+    start.close_partial_button.invoke()  # en curso: el resultado aún no se entregó
+    assert all(b.instate(["disabled"]) for b in _row_buttons(start))
+    assert start.close_partial_button.instate(["disabled"])
+    app.tasks.pump()
+    assert start._closing is False
+    if ending == "error":
+        assert [b.instate(["disabled"]) for b in _row_buttons(start)] == before
+        assert start.close_partial_button.instate(["!disabled"])
+    else:
+        assert isinstance(app.current, LoginScreen)
+
+
+def test_close_without_photos_already_closed_on_close_counts_as_closed(app, tmp_path):
+    """El cierre pudo llegar y perderse la respuesta: inspection_closed al cerrar es éxito."""
+    from postgrest.exceptions import APIError
+
+    from nexus_desktop.storage import project_cache
+    from nexus_desktop.ui.screens.start import CLOSED_PARTIAL
+    folder = partial_entry(app, tmp_path)
+    start = close_partial(app, FakeClose(close_error=APIError({"code": "P0001", "message": "inspection_closed"})))
+    assert pending.load() == []
+    assert ready.load_ready(folder).status == "uploaded"
+    assert {a.id: a.closed for a in project_cache.load(USER, "p1").assets}["a1"]
+    assert start.status_label.cget("text") == CLOSED_PARTIAL.format(machine="WTG-01")

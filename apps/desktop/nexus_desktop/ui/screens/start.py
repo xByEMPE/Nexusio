@@ -26,6 +26,7 @@ from nexus_desktop.nexus.batch import workday_entries
 from nexus_desktop.nexus.projects import (NO_PROJECTS_TEXT, InspectionClosed, InspectionDeleting, InspectionIncomplete,
                                           InspectionLocked, Project, ServerRejected, UploadNotAllowed,
                                           close_inspection, list_assets, list_projects, resolve_inspection)
+from nexus_desktop.nexus.session import SessionLost
 from nexus_desktop.storage import pending, project_cache, ready
 from nexus_desktop.storage.local_index import LocalIndex
 from nexus_desktop.ui.screens.base import Screen
@@ -292,10 +293,10 @@ class StartScreen(Screen):
             self._entries[item] = entry
             if blocked:
                 self._blocked.add(item)
-            if entry.status == "partial" and entry.project_id and entry.asset_id and entry.user == owner:
-                self._partial.add(item)
             elif not has_data or not entry.asset_id:
                 self._no_data.add(item)
+            if entry.status == "partial" and entry.project_id and entry.asset_id and entry.user == owner:
+                self._partial.add(item)
         self._can_upload_all = bool(workday_entries(owner))  # alguna con máquina elegida y sus datos
         buttons = (self.remove_pending_button, self.reimport_button, self.upload_pending_button,
                    self.upload_all_button)
@@ -322,16 +323,18 @@ class StartScreen(Screen):
 
     def _update_buttons(self) -> None:
         item = self._selected_item()
-        busy = self.confirm_row.winfo_manager() != ""  # esperando «Descartar y continuar» / «Cancelar»
+        confirming = self.confirm_row.winfo_manager() != ""  # esperando «Descartar y continuar» / «Cancelar»
+        # Con «Cerrar sin esas fotos» en curso no se sube, quita ni reimporta nada de la lista.
+        busy = confirming or self._closing
         selected = item is not None and not busy
         has_data = selected and item not in self._no_data and item not in self._blocked
         self.remove_pending_button.state(["!disabled"] if selected else ["disabled"])
         self.upload_pending_button.state(["!disabled"] if has_data else ["disabled"])
         self.reimport_button.state(["!disabled"] if selected and not has_data and item not in self._blocked else ["disabled"])
-        self.import_button.state(["disabled"] if busy or not self._has_list else ["!disabled"])
+        self.import_button.state(["disabled"] if confirming or not self._has_list else ["!disabled"])
         can_all = not busy and self._can_upload_all
         self.upload_all_button.state(["!disabled"] if can_all else ["disabled"])
-        if selected and item in self._partial:
+        if item is not None and not confirming and item in self._partial:
             if self.close_partial_button.winfo_manager() == "":
                 self.close_partial_button.pack(side="right", padx=(8, 0))
             self.close_partial_button.state(["disabled"] if self._closing else ["!disabled"])
@@ -450,21 +453,33 @@ class StartScreen(Screen):
             session.access_token()  # renueva o lanza SessionLost (lleva al login)
             insp = resolve_inspection(session.client, entry.project_id, entry.asset_id,
                                       LocalIndex(Path(entry.folder)))
-            close_inspection(session.client, insp)
+            try:
+                close_inspection(session.client, insp)
+            except InspectionClosed:  # el cierre pudo llegar y perderse la respuesta: ya está cerrada
+                pass
             batch.finish(entry)  # como una subida completa: sale de la jornada y queda cerrada
 
+        # app.run_async (no Screen.run_async) para quitar el estado «cerrando» en todos los finales,
+        # también con la sesión perdida o si la pantalla ya no es la actual.
         def done(_result) -> None:
             self._closing = False
+            if not self.is_current:
+                return
             self._fill_pending()
             self._set_status(CLOSED_PARTIAL.format(machine=entry.asset or Path(entry.folder).name))
 
         def failed(exc: Exception) -> None:
             self._closing = False
+            if not self.is_current:
+                return
+            if isinstance(exc, SessionLost):
+                self.app.session_lost()
+                return
             log.warning("No se pudo cerrar la máquina sin las fotos ilegibles (%s)", type(exc).__name__)
             self._update_buttons()
             self._set_status(_close_error_text(exc), error=True)
 
-        self.run_async(work, done, failed)
+        self.app.run_async(work, done, failed)
 
     def _upload_all(self) -> None:
         """«Subir todas»: lo procesado en memoria se guarda antes (queda en la jornada) y se abre la
