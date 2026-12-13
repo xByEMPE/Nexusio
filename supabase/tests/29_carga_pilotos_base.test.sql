@@ -1,0 +1,109 @@
+begin;
+\ir helpers.psql
+select plan(28);
+
+select w ->> 'org_a' as org_a, w ->> 'project_a' as project_a, w ->> 'asset_a' as asset_a, w ->> 'asset_b' as asset_b,
+  w ->> 'inspection_a' as inspection_a, w ->> 'admin' as admin, w ->> 'tech_a' as tech_a
+from (select tests.make_world() as w) s \gset
+
+-- Piloto asignado, Gerente que vuela asignado, Gerente que no vuela asignado, piloto no asignado
+select tests.create_user('pilot_a@w.test') as pilot_a \gset
+select tests.add_member(:'org_a', :'pilot_a', 'client_pilot');
+select tests.create_user('flyer_a@w.test') as flyer_a \gset
+select tests.add_member(:'org_a', :'flyer_a', 'client_manager');
+update public.organization_members set flies = true where user_id = :'flyer_a';
+select tests.create_user('mgr_nofly_a@w.test') as mgr_nofly_a \gset
+select tests.add_member(:'org_a', :'mgr_nofly_a', 'client_manager');
+select tests.create_user('pilot_free@w.test') as pilot_free \gset
+select tests.add_member(:'org_a', :'pilot_free', 'client_pilot');
+insert into public.project_assignments (project_id, user_id) values
+  (:'project_a', :'pilot_a'), (:'project_a', :'flyer_a');
+
+-- ---- can_pilot_upload ------------------------------------------------------------------------------------------
+-- Sin licencia
+select tests.login_as(:'pilot_a');
+select is(private.can_pilot_upload(:'project_a'), false, 'piloto sin licencia: no');
+select tests.logout();
+
+insert into public.licenses (project_id, package, machines_total, max_controllers, status)
+values (:'project_a', 'b_integral', 1, 2, 'active');
+
+select tests.login_as(:'pilot_a');
+select is(private.can_pilot_upload(:'project_a'), true, 'piloto, licencia B active: sí');
+select tests.login_as(:'flyer_a');
+select is(private.can_pilot_upload(:'project_a'), true, 'Gerente que vuela, licencia B active: sí');
+select tests.login_as(:'mgr_nofly_a');
+select is(private.can_pilot_upload(:'project_a'), false, 'Gerente que no vuela (no asignable): no');
+select tests.login_as(:'pilot_free');
+select is(private.can_pilot_upload(:'project_a'), false, 'piloto no asignado: no');
+select tests.logout();
+
+update public.licenses set status = 'finished' where project_id = :'project_a';
+select tests.login_as(:'pilot_a');
+select is(private.can_pilot_upload(:'project_a'), true, 'piloto, licencia B finished: sí');
+select tests.logout();
+
+update public.licenses set status = 'suspended' where project_id = :'project_a';
+select tests.login_as(:'pilot_a');
+select is(private.can_pilot_upload(:'project_a'), false, 'piloto, licencia suspended: no');
+select tests.logout();
+
+update public.licenses set status = 'active', package = 'a_one_stop' where project_id = :'project_a';
+select tests.login_as(:'pilot_a');
+select is(private.can_pilot_upload(:'project_a'), false, 'piloto, licencia a_one_stop: no');
+select tests.logout();
+update public.licenses set package = 'b_integral' where project_id = :'project_a';
+
+-- ---- can_upload_project ----------------------------------------------------------------------------------------
+delete from public.licenses where project_id = :'project_a';
+select tests.login_as(:'tech_a');
+select is(private.can_upload_project(:'project_a'), true, 'técnico asignado sin licencia: sí');
+select tests.login_as(:'admin');
+select is(private.can_upload_project(:'project_a'), true, 'admin sin licencia: sí');
+select tests.login_as(:'pilot_a');
+select is(private.can_upload_project(:'project_a'), false, 'piloto sin licencia: no');
+select tests.logout();
+
+-- ---- Guard del cierre ------------------------------------------------------------------------------------------
+select tests.login_as(:'tech_a');
+select throws_ok(format('update public.inspections set upload_closed_at = now() where id = %L', :'inspection_a'),
+  'P0001', 'upload_closure_protected', 'update directo de upload_closed_at por técnico: P0001');
+select tests.logout();
+select lives_ok($$select set_config('nexus.upload_closure', 'on', true)$$, 'abre la ventana del guard');
+select tests.login_as(:'tech_a');
+select lives_ok(format('update public.inspections set upload_closed_at = now() where id = %L', :'inspection_a'),
+  'con nexus.upload_closure = on el update funciona');
+select tests.logout();
+select is(private.inspection_upload_closed(:'inspection_a'), true, 'inspection_upload_closed: true');
+select lives_ok($$select set_config('nexus.upload_closure', 'off', true)$$, 'cierra la ventana del guard');
+select tests.login_as(:'tech_a');
+select throws_ok(format('update public.inspections set upload_closed_at = null where id = %L', :'inspection_a'),
+  'P0001', 'upload_closure_protected', 'reabrir directo: P0001');
+select tests.logout();
+
+-- ---- Palas requeridas ------------------------------------------------------------------------------------------
+select is(private.required_blades(:'project_a', :'asset_a'), '{A,B,C}'::public.blade_position[], 'sin fila: {A,B,C}');
+select tests.login_as(:'tech_a');
+select lives_ok(format('select public.set_turbine_required_blades(%L, %L, %L)', :'project_a', :'asset_a', '{A,B}'),
+  'técnico guarda {A,B}');
+select is(private.required_blades(:'project_a', :'asset_a'), '{A,B}'::public.blade_position[], 'required_blades devuelve {A,B}');
+select lives_ok(format('select public.set_turbine_required_blades(%L, %L, %L)', :'project_a', :'asset_a', '{A,B,C}'),
+  'técnico guarda {A,B,C}');
+select tests.logout();
+select is((select count(*) from public.project_turbine_blades), 0::bigint, '{A,B,C} borra la fila');
+select tests.login_as(:'tech_a');
+select throws_ok(format('select public.set_turbine_required_blades(%L, %L, %L)', :'project_a', :'asset_a', '{}'),
+  '22023', 'invalid_blades', '{} da invalid_blades');
+select throws_ok(format('select public.set_turbine_required_blades(%L, %L, %L)', :'project_a', :'asset_a', '{A,A}'),
+  '22023', 'invalid_blades', '{A,A} da invalid_blades');
+select throws_ok(format('select public.set_turbine_required_blades(%L, %L, %L)', :'project_a', :'asset_b', '{A}'),
+  '22023', 'asset_not_in_project', 'activo de otro proyecto: asset_not_in_project');
+select lives_ok(format('select public.set_turbine_required_blades(%L, %L, %L)', :'project_a', :'asset_a', '{C}'), 'técnico guarda {C}');
+select tests.login_as(:'pilot_a');
+select throws_ok(format('select public.set_turbine_required_blades(%L, %L, %L)', :'project_a', :'asset_a', '{A}'),
+  '42501', 'not_allowed', 'piloto: not_allowed');
+select is((select count(*) from public.project_turbine_blades), 0::bigint, 'piloto no ve filas de project_turbine_blades');
+select tests.logout();
+
+select * from finish();
+rollback;
