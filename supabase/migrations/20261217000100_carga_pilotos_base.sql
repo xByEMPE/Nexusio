@@ -25,11 +25,26 @@ begin
 end $$;
 revoke execute on function private.guard_upload_closure() from public, anon;
 
--- Las inspecciones de palas que ya traen datos quedan cerradas (antes de crear el trigger, sin depender de la sesión): NEXUS las reabre si hay que volver a cargar.
-update public.inspections i set upload_closed_at = now(), upload_closed_by = null
-where i.kind = 'wind_blade' and i.upload_closed_at is null
-  and (i.status <> 'captured'
-       or exists (select 1 from public.captures c where c.inspection_id = i.id));
+-- Las inspecciones de palas que ya traen datos quedan cerradas: NEXUS las reabre si hay que volver a cargar.
+-- «Ya traen datos» = tienen capturas o ya pasaron a processing / in_review / approved. Las vacías en 'pending'
+-- (creadas con «Nueva inspección») o en 'captured' siguen abiertas para que el piloto cargue.
+-- Es una función (sin permisos para nadie) para poder probar la regla en pgTAP; abre la ventana del guard.
+create or replace function private.backfill_upload_closure() returns integer
+language plpgsql security definer set search_path = '' as $$
+declare v_count integer;
+begin
+  perform set_config('nexus.upload_closure', 'on', true);
+  update public.inspections i set upload_closed_at = now(), upload_closed_by = null
+  where i.kind = 'wind_blade' and i.upload_closed_at is null
+    and (i.status in ('processing', 'in_review', 'approved')
+         or exists (select 1 from public.captures c where c.inspection_id = i.id));
+  get diagnostics v_count = row_count;
+  perform set_config('nexus.upload_closure', 'off', true);
+  return v_count;
+end $$;
+revoke execute on function private.backfill_upload_closure() from public, anon, authenticated;
+
+select private.backfill_upload_closure();
 
 create trigger inspections_upload_closure_guard before insert or update on public.inspections
   for each row execute function private.guard_upload_closure();

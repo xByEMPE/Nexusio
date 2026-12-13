@@ -1,6 +1,6 @@
 begin;
 \ir helpers.psql
-select plan(35);
+select plan(41);
 
 select w ->> 'org_a' as org_a, w ->> 'site_a' as site_a, w ->> 'project_a' as project_a, w ->> 'asset_a' as asset_a, w ->> 'asset_b' as asset_b,
   w ->> 'inspection_a' as inspection_a, w ->> 'admin' as admin, w ->> 'tech_a' as tech_a
@@ -134,6 +134,37 @@ select tests.login_as(:'tech_a');
 select throws_ok(format('update public.inspections set upload_closed_at = null where id = %L', :'inspection_a'),
   'P0001', 'upload_closure_protected', 'poner upload_closed_at en null directo sigue rechazado');
 select tests.logout();
+
+-- ---- Backfill del cierre (private.backfill_upload_closure, la llama la migración) ----------------------------
+-- Inspecciones nuevas, abiertas: vacía pending («Nueva inspección»), vacía captured, pending con capturas,
+-- approved sin capturas, processing sin capturas
+insert into public.assets (organization_id, site_id, kind, name) values
+  (:'org_a', :'site_a', 'wind_turbine', 'BF-01'), (:'org_a', :'site_a', 'wind_turbine', 'BF-02'),
+  (:'org_a', :'site_a', 'wind_turbine', 'BF-03'), (:'org_a', :'site_a', 'wind_turbine', 'BF-04'),
+  (:'org_a', :'site_a', 'wind_turbine', 'BF-05');
+insert into public.inspections (project_id, asset_id, kind, blade_length_m, status)
+select :'project_a', a.id, 'wind_blade', 61, v.status::public.inspection_status
+from public.assets a join (values ('BF-01', 'pending'), ('BF-02', 'captured'), ('BF-03', 'pending'),
+  ('BF-04', 'approved'), ('BF-05', 'processing')) v (name, status) on v.name = a.name;
+insert into public.captures (project_id, inspection_id, spectrum, sha256, file_name, original_path, width_px, height_px)
+select :'project_a', i.id, 'rgb', repeat('f', 64), 'bf.jpg', 'o/bf.jpg', 5280, 3956
+from public.inspections i join public.assets a on a.id = i.asset_id where a.name = 'BF-03';
+
+select tests.login_as(:'tech_a');
+select throws_ok('select private.backfill_upload_closure()', '42501', null, 'el personal no puede ejecutar el backfill');
+select tests.logout();
+select private.backfill_upload_closure();
+
+select is((select i.upload_closed_at is null from public.inspections i join public.assets a on a.id = i.asset_id
+  where a.name = 'BF-01'), true, 'backfill: pending vacía («Nueva inspección») sigue abierta');
+select is((select i.upload_closed_at is null from public.inspections i join public.assets a on a.id = i.asset_id
+  where a.name = 'BF-02'), true, 'backfill: captured vacía sigue abierta');
+select is((select i.upload_closed_at is not null from public.inspections i join public.assets a on a.id = i.asset_id
+  where a.name = 'BF-03'), true, 'backfill: con capturas queda cerrada');
+select is((select i.upload_closed_at is not null from public.inspections i join public.assets a on a.id = i.asset_id
+  where a.name = 'BF-04'), true, 'backfill: approved sin capturas queda cerrada');
+select is((select i.upload_closed_at is not null from public.inspections i join public.assets a on a.id = i.asset_id
+  where a.name = 'BF-05'), true, 'backfill: processing sin capturas queda cerrada');
 
 select * from finish();
 rollback;

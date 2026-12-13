@@ -9,4 +9,5 @@ drop function private.can_pilot_upload(uuid);
 drop function private.inspection_upload_closed(uuid);
 drop trigger inspections_upload_closure_guard on public.inspections;
 drop function private.guard_upload_closure();
+drop function private.backfill_upload_closure();
 alter table public.inspections drop column upload_closed_by, drop column upload_closed_at;

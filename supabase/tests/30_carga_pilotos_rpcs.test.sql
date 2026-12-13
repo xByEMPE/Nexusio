@@ -1,9 +1,9 @@
 begin;
 \ir helpers.psql
-select plan(39);
+select plan(41);
 
 select w ->> 'org_a' as org_a, w ->> 'site_a' as site_a, w ->> 'project_a' as project_a, w ->> 'project_b' as project_b,
-  w ->> 'asset_a' as asset_a, w ->> 'asset_b' as asset_b, w ->> 'inspection_a' as inspection_a,
+  w ->> 'asset_a' as asset_a, w ->> 'asset_b' as asset_b, w ->> 'inspection_a' as inspection_a, w ->> 'inspection_b' as inspection_b,
   w ->> 'admin' as admin, w ->> 'tech_a' as tech_a, w ->> 'tech_b' as tech_b
 from (select tests.make_world() as w) s \gset
 
@@ -77,6 +77,11 @@ select is((select asset_lat::text || ',' || asset_lon::text || ',' || asset_posi
 select tests.login_as(:'pilot_a');
 select throws_ok(format('select public.desktop_save_position(%L, 10, 10, %L)', :'new_insp', 'x'), '22023', 'invalid_position', 'source x: 22023');
 select throws_ok(format('select public.desktop_save_position(%L, 91, 10, %L)', :'new_insp', 'gps'), '22023', 'invalid_position', 'lat fuera de rango: 22023');
+-- Inspección de otro proyecto (project_b): el piloto de project_a no escribe ni cierra
+select throws_ok(format('select public.desktop_save_position(%L, 10, 10, %L)', :'inspection_b', 'gps'), '42501', 'not_allowed',
+  'guardar posición en inspección de otro proyecto: 42501');
+select throws_ok(format('select public.desktop_close_inspection(%L)', :'inspection_b'), '42501', 'not_allowed',
+  'cerrar inspección de otro proyecto: 42501');
 
 -- ---- desktop_close_inspection ----------------------------------------------------------------------------------
 select throws_ok(format('select public.desktop_close_inspection(%L)', :'new_insp'), 'P0001', 'inspection_incomplete',
