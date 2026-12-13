@@ -1,5 +1,6 @@
 import { TextArea, TextInput } from "@/components/assessment/fields";
 import { SelectField } from "@/components/inspections/admin/ActionForm";
+import { DroneModelField } from "@/components/inspections/admin/DroneModelField";
 import { PROJECT_STATUS_LABEL } from "@/lib/inspections/labels";
 
 type Defaults = {
@@ -72,7 +73,7 @@ export function ProjectFields({
         </label>
         <label className="flex flex-col gap-2">
           <span className="label-caps">Dron (modelo)</span>
-          <TextInput name="default_drone_model" maxLength={120} defaultValue={defaults.default_drone_model ?? undefined} />
+          <DroneModelField name="default_drone_model" defaultValue={defaults.default_drone_model} />
         </label>
       </div>
       <p className="-mt-2 text-xs text-foreground-subtle">

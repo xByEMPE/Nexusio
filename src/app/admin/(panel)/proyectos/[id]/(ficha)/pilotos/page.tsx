@@ -16,8 +16,9 @@ export const maxDuration = 300;
 
 const PLATFORM_LABEL = { admin: "Administrador", technician: "Técnico", service: "Servicio" } as const;
 const PILOT_LABEL = "Piloto (app de vuelo)";
+const MANAGER_LABEL = "Gerente";
 
-/** Pestaña Pilotos asignados: personal de NEXUS y pilotos del cliente asignados al proyecto. */
+/** Pestaña Pilotos asignados: personal de NEXUS y pilotos del cliente (con su Gerente si también vuela) asignados al proyecto. */
 export default async function ProjectPilotsPage({ params }: { params: Promise<{ id: string }> }) {
   assertInspectionsEnabled();
   const { id } = await params;
@@ -41,9 +42,10 @@ export default async function ProjectPilotsPage({ params }: { params: Promise<{ 
     isAdmin
       ? sb
           .from("organization_members")
-          .select("user_id, profiles!organization_members_user_id_fkey!inner(id, email, full_name, is_active)")
+          .select("user_id, role, profiles!organization_members_user_id_fkey!inner(id, email, full_name, is_active)")
           .eq("organization_id", project.organization_id)
-          .eq("role", "client_pilot")
+          // Vuelan por el cliente sus pilotos y su Gerente marcado «También vuela» (`isClientFlyer`).
+          .or("role.eq.client_pilot,and(role.eq.client_manager,flies.is.true)")
           .eq("profiles.is_active", true)
       : null,
     isAdmin
@@ -59,7 +61,10 @@ export default async function ProjectPilotsPage({ params }: { params: Promise<{ 
   };
 
   const assignedSet = new Set((assigned.data ?? []).map((a) => a.user_id));
-  const pilots = (orgPilots?.data ?? []).flatMap((m) => (m.profiles ? [{ id: m.profiles.id, email: m.profiles.email ?? "", full_name: m.profiles.full_name }] : []));
+  const pilots = (orgPilots?.data ?? []).flatMap((m) =>
+    m.profiles ? [{ id: m.profiles.id, email: m.profiles.email ?? "", full_name: m.profiles.full_name, is_manager: m.role === "client_manager" }] : [],
+  );
+  const flyingManagers = new Set(pilots.filter((u) => u.is_manager).map((u) => u.id));
   const availableStaff = assignableUsers((staff?.data ?? []).map((u) => ({ ...u, email: u.email ?? "" })), pilots, assignedSet);
 
   return (
@@ -75,7 +80,7 @@ export default async function ProjectPilotsPage({ params }: { params: Promise<{ 
                 <div className="truncate font-medium">{a.profiles?.full_name || a.profiles?.email}</div>
                 <div className="text-xs text-foreground-subtle">
                   {a.profiles?.email}
-                  {` · ${a.profiles?.platform_role ? PLATFORM_LABEL[a.profiles.platform_role] : PILOT_LABEL}`}
+                  {` · ${a.profiles?.platform_role ? PLATFORM_LABEL[a.profiles.platform_role] : flyingManagers.has(a.user_id) ? MANAGER_LABEL : PILOT_LABEL}`}
                 </div>
               </div>
               {isAdmin && (
@@ -101,7 +106,7 @@ export default async function ProjectPilotsPage({ params }: { params: Promise<{ 
               <option value="">Elige…</option>
               {availableStaff.map((u) => (
                 <option key={u.id} value={u.id}>
-                  {u.full_name || u.email} · {u.kind === "client_pilot" ? PILOT_LABEL : u.platform_role ? PLATFORM_LABEL[u.platform_role] : ""}
+                  {u.full_name || u.email} · {u.kind === "staff" ? (u.platform_role ? PLATFORM_LABEL[u.platform_role] : "") : u.kind === "client_manager" ? MANAGER_LABEL : PILOT_LABEL}
                 </option>
               ))}
             </SelectField>

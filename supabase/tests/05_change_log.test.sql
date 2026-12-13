@@ -53,7 +53,7 @@ select throws_ok('delete from public.change_log', '42501', null, 'admin no borra
 select throws_ok('insert into public.change_log (project_id, table_name, row_id, action) values (gen_random_uuid(), ''x'', gen_random_uuid(), ''insert'')', '42501', null, 'admin no inserta en change_log');
 select ok((select count(*) > 0 from public.change_log), 'admin lee el historial');
 select tests.login_as(:'tech_a');
-select ok((select count(*) > 0 from public.change_log), 'tech_a asignado lee el historial');
+select is((select count(*) from public.change_log), 0::bigint, 'tech_a asignado no lee el historial (solo admin)');
 select tests.login_as(:'tech_b');
 select is((select count(*) from public.change_log where project_id = :'project_a'), 0::bigint, 'tech_b no lee historial de A');
 select tests.login_as(:'mgr_a');

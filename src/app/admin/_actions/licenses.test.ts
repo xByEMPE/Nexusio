@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LicenseInputSchema } from "@/contracts/inspections-admin";
 
-type Res = { data?: unknown; error: { code?: string; message?: string } | null };
+type Res = { data?: unknown; error: { code?: string; message?: string; details?: string } | null };
 
 const m = vi.hoisted(() => ({
   requireAdminAction: vi.fn(),
@@ -240,5 +240,49 @@ describe("saldo", () => {
     const { releaseReservation } = await load();
     expect(await releaseReservation(form({ usage_id: LEASE }))).toEqual({ ok: true });
     expect(m.rpc).toHaveBeenCalledWith("license_release_reservation", { p_usage: LEASE });
+  });
+});
+
+describe("tope de máquinas", () => {
+  const overCap = (details?: string) => ({ code: "P0001", message: "machines_over_project", ...(details !== undefined ? { details } : {}) });
+
+  it("subir las máquinas por encima del tope de 60: mensaje con el tope", async () => {
+    useTable("projects", query({ data: { organization_id: ORG, licenses: { id: LICENSE, status: "active", machines_total: 5 } }, error: null }));
+    useTable("licenses", query({ data: null, error: overCap("60") }));
+    const { saveLicense } = await load();
+    expect(await saveLicense(form({ ...base, machines_total: "61", lease_size: "10" }))).toEqual({
+      ok: false,
+      message: "El proyecto tiene 60 máquinas en sus parques; no se pueden contratar más.",
+    });
+    expect(m.revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("crear la licencia con tope 0: pide ligar un parque", async () => {
+    useTable("projects", query({ data: { organization_id: ORG, licenses: null }, error: null }));
+    useTable("licenses", query({ error: overCap("0") }));
+    const { saveLicense } = await load();
+    expect(await saveLicense(form({ ...base, lease_size: "10" }))).toEqual({ ok: false, message: "Liga primero un parque al proyecto." });
+  });
+
+  it("error sin detalle: el tope sale de project_machine_cap", async () => {
+    useTable("projects", query({ data: { organization_id: ORG, licenses: null }, error: null }));
+    useTable("licenses", query({ error: overCap() }));
+    m.rpc.mockResolvedValue({ data: 60, error: null });
+    const { saveLicense } = await load();
+    expect(await saveLicense(form({ ...base, lease_size: "10" }))).toEqual({
+      ok: false,
+      message: "El proyecto tiene 60 máquinas en sus parques; no se pueden contratar más.",
+    });
+    expect(m.rpc).toHaveBeenCalledWith("project_machine_cap", { p: PROJECT });
+  });
+
+  it("cambiar el estado por encima del tope: mismo mensaje", async () => {
+    const look = query({ data: { project_id: PROJECT, projects: { organization_id: ORG } }, error: null });
+    useTable("licenses", look, query({ data: null, error: overCap("60") }));
+    const { setLicenseStatus } = await load();
+    expect(await setLicenseStatus(form({ license_id: LICENSE, status: "active" }))).toEqual({
+      ok: false,
+      message: "El proyecto tiene 60 máquinas en sus parques; no se pueden contratar más.",
+    });
   });
 });

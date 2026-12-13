@@ -16,7 +16,7 @@ export function catalogOrgSlug(env: Record<string, string | undefined> = process
 
 /** Máximo de máquinas que devuelve la carga de un parque (igual que MAX_FIELD_TURBINES; el mayor del catálogo tiene 142). */
 export const MAX_CATALOG_MACHINES = 300;
-/** Máximo de resultados que muestra el buscador de parques. */
+/** Máximo de resultados que muestra el buscador de parques al buscar (sin búsqueda se muestran todos). */
 export const MAX_SITE_SEARCH_RESULTS = 50;
 
 export type PickerSite = {
@@ -36,8 +36,9 @@ export function siteLabel(s: { name: string; state?: string | null; city?: strin
 
 /**
  * Filtra parques por nombre, estado o municipio (sin distinguir mayúsculas ni acentos; cada palabra de la búsqueda
- * debe aparecer en alguno de esos campos). Los nombres que empiezan con la búsqueda van primero. Sin búsqueda
- * devuelve los primeros por orden alfabético. `total` = coincidencias antes de recortar al límite.
+ * debe aparecer en alguno de esos campos). Los nombres que empiezan con la búsqueda van primero y se recorta a `limit`.
+ * Sin búsqueda devuelve todos por orden alfabético, sin recortar (la lista se desplaza). `total` = coincidencias antes
+ * de recortar.
  */
 export function searchSites<T extends { name: string; state?: string | null; city?: string | null }>(
   sites: T[],
@@ -46,7 +47,7 @@ export function searchSites<T extends { name: string; state?: string | null; cit
 ): { items: T[]; total: number } {
   const words = normalizeName(query).split(" ").filter(Boolean);
   const byName = (a: T, b: T) => a.name.localeCompare(b.name, "es");
-  if (words.length === 0) return { items: [...sites].sort(byName).slice(0, limit), total: sites.length };
+  if (words.length === 0) return { items: [...sites].sort(byName), total: sites.length };
   const q = words.join(" ");
   const scored: { site: T; starts: boolean }[] = [];
   for (const site of sites) {
@@ -69,7 +70,7 @@ export const NEW_SITE_VALUE = "__new__";
 
 /**
  * Cómo se envía el parque elegido en el asistente: «catalog» si es del catálogo (también con organización nueva; el
- * servidor lo copia), «existing» si es un parque propio de una organización existente (o el catálogo visto desde su
+ * servidor lo liga al proyecto sin copiarlo), «existing» si es un parque propio de una organización existente (o el catálogo visto desde su
  * propia organización) y «new» en cualquier otro caso (hay que escribir el parque).
  */
 export function decideSiteSelection(args: {
@@ -86,28 +87,6 @@ export function decideSiteSelection(args: {
   return inCatalog ? "catalog" : "new";
 }
 
-/**
- * Lista de turbinas al cargar las máquinas de un parque: si el texto actual está vacío o es una precarga previa sin
- * tocar, se reemplaza; si el usuario escribió líneas, se conservan y se añaden las del parque cuyo nombre no esté ya.
- */
-export function mergeMachineLines(
-  current: string,
-  machines: { name: string; code?: string | null }[],
-  replace: boolean,
-): string {
-  if (replace || current.trim() === "") return turbineListText(machines);
-  const have = new Set(
-    current
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter((l) => l !== "" && !l.startsWith("#"))
-      .map((l) => l.split("|")[0]!.trim()),
-  );
-  const extra = turbineListText(machines.filter((m) => !have.has(m.name)));
-  if (extra === "") return current;
-  return `${current.replace(/\s+$/, "")}\n${extra}`;
-}
-
 export type CatalogMachine = {
   name: string;
   code: string | null;
@@ -119,16 +98,6 @@ export type CatalogMachine = {
 /** Orden natural por nombre («WTG 2» antes que «WTG 10»). */
 export const compareMachines = (a: { name: string }, b: { name: string }) =>
   a.name.localeCompare(b.name, "es", { numeric: true, sensitivity: "base" });
-
-/** Línea de la lista de turbinas: «WTG 01 | WTG01» (el código es opcional). */
-export function machineLine(m: { name: string; code?: string | null }): string {
-  return m.code ? `${m.name} | ${m.code}` : m.name;
-}
-
-/** Texto para precargar la lista de turbinas con las máquinas dadas (una por línea, en orden natural). */
-export function turbineListText(machines: { name: string; code?: string | null }[]): string {
-  return [...machines].sort(compareMachines).map(machineLine).join("\n");
-}
 
 /** Modelos distintos del parque («fabricante modelo»), con cuántas máquinas tiene cada uno, de más a menos. */
 export function summarizeModels(machines: Pick<CatalogMachine, "manufacturer" | "model">[]): { label: string; count: number }[] {

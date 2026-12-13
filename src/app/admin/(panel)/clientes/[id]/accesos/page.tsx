@@ -11,14 +11,15 @@ import { PORTAL_ROLE_LABEL } from "@/lib/admin/labels";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
 import { createSessionClient } from "@/services/supabase/server";
-import { invitePortalUser, removeMembership, setMemberRole } from "@/app/admin/_actions/users";
+import { invitePortalUser, removeMembership, setManagerFlies, setMemberRole } from "@/app/admin/_actions/users";
 import { addViewerProject, removeViewerProject } from "@/app/admin/_actions/viewers";
 
 export const metadata = { title: "Accesos del cliente" };
 
 /**
  * Pestaña Accesos (solo admin): usuarios del portal del cliente (Gerente y Lector). Los pilotos viven en Personal.
- * Cada Lector ve solo los proyectos en que está registrado; aquí se agregan y se quitan.
+ * Cada Lector ve solo los proyectos en que está registrado; aquí se agregan y se quitan. El Gerente puede marcarse
+ * «También vuela»: entonces aparece en Personal y se le asignan proyectos como a un piloto.
  */
 export default async function ClientAccessPage({ params }: { params: Promise<{ id: string }> }) {
   assertInspectionsEnabled();
@@ -35,7 +36,7 @@ export default async function ClientAccessPage({ params }: { params: Promise<{ i
 
   const { data, error } = await sb
     .from("organization_members")
-    .select("user_id, role, profiles(id, email, full_name, is_active)")
+    .select("user_id, role, flies, profiles(id, email, full_name, is_active)")
     .eq("organization_id", id)
     .in("role", PORTAL_ROLES)
     .order("created_at");
@@ -116,6 +117,30 @@ export default async function ClientAccessPage({ params }: { params: Promise<{ i
                       ))}
                     </select>
                   </ActionForm>
+                  {m.role === "client_manager" && (
+                    <div className="flex flex-col gap-1">
+                      <ActionForm action={setManagerFlies} submitLabel="Guardar" successMessage="Guardado." variant="secondary" inline>
+                        <input type="hidden" name="organization_id" value={id} />
+                        <input type="hidden" name="user_id" value={m.user_id} />
+                        <label className="flex items-center gap-2 text-sm">
+                          {/* `key` por valor: tras guardar, la casilla se vuelve a montar con el valor nuevo. */}
+                          <input
+                            key={String(m.flies)}
+                            type="checkbox"
+                            name="flies"
+                            value="true"
+                            defaultChecked={m.flies}
+                            aria-label={`También vuela: ${name}`}
+                            className="accent-accent-primary"
+                          />
+                          También vuela
+                        </label>
+                      </ActionForm>
+                      <p className="text-xs text-foreground-subtle">
+                        Aparece en Personal y se le asignan proyectos como a un piloto. Al quitarla, deja de estar asignado a los proyectos de este cliente.
+                      </p>
+                    </div>
+                  )}
                   {m.role === "client_viewer" && (
                     <ViewerProjects
                       userId={m.user_id}

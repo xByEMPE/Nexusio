@@ -3,7 +3,7 @@ begin;
 select plan(77);
 
 select w ->> 'org_a' as org_a, w ->> 'org_b' as org_b, w ->> 'project_a' as project_a, w ->> 'project_b' as project_b,
-  w ->> 'asset_a' as asset_a, w ->> 'site_a' as site_a,
+  w ->> 'asset_a' as asset_a, w ->> 'site_a' as site_a, w ->> 'site_b' as site_b,
   w ->> 'admin' as admin, w ->> 'tech_a' as tech_a, w ->> 'mgr_a' as mgr_a
 from (select tests.make_world() as w) s \gset
 
@@ -18,6 +18,9 @@ insert into public.pilot_profiles (user_id, license_number) values (:'pilot_a', 
 insert into public.assets (organization_id, site_id, kind, name) values (:'org_a', :'site_a', 'wind_turbine', 'WTG-02') returning id as asset_2 \gset
 insert into public.assets (organization_id, site_id, kind, name) values (:'org_a', :'site_a', 'wind_turbine', 'WTG-03') returning id as asset_3 \gset
 insert into public.assets (organization_id, site_id, kind, name) values (:'org_a', :'site_a', 'wind_turbine', 'WTG-04') returning id as asset_4 \gset
+-- Seis turbinas más, para que quepa la licencia de 10 (tope de máquinas)
+insert into public.assets (organization_id, site_id, kind, name)
+  select :'org_a', :'site_a', 'wind_turbine', 'WTG-' || lpad(g::text, 2, '0') from generate_series(5, 10) g;
 
 insert into public.licenses (project_id, package, machines_total, max_controllers)
   values (:'project_a', 'b_integral', 10, 2) returning id as lic_a \gset
@@ -176,9 +179,12 @@ select is((select service_mode::text from public.organizations where id = :'org_
 
 -- available_active solo suma licencias activas: un segundo proyecto de A con licencia suspendida no cuenta
 insert into public.projects (organization_id, name, code) values (:'org_a', 'Proyecto A2', 'PA2') returning id as project_a2 \gset
+insert into public.project_sites (project_id, site_id) values (:'project_a2', :'site_a');
 insert into public.licenses (project_id, package, machines_total, max_controllers, status)
   values (:'project_a2', 'a_one_stop', 7, 1, 'suspended');
 -- Un uso con dron en la licencia de otro cliente (B) no debe aparecer en los equipos de A
+insert into public.assets (organization_id, site_id, kind, name) values
+  (:'org_b', :'site_b', 'wind_turbine', 'WTG-02'), (:'org_b', :'site_b', 'wind_turbine', 'WTG-03');
 insert into public.licenses (project_id, package, machines_total, max_controllers)
   values (:'project_b', 'a_one_stop', 3, 1) returning id as lic_b \gset
 insert into public.license_usages (license_id, project_id, asset_id, state, aircraft_serial, confirmed_at)

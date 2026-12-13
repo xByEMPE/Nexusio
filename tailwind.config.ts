@@ -59,7 +59,8 @@ const config: Config = {
         display: ["var(--font-cormorant)", "ui-serif", "Georgia", "serif"],
       },
       fontSize: {
-        "2xs": ["0.6875rem", { lineHeight: "1rem", letterSpacing: "0.04em" }],
+        "2xs": ["0.75rem", { lineHeight: "1.05rem", letterSpacing: "0.04em" }],
+        xs: ["0.8125rem", { lineHeight: "1.15rem" }],
         "display-sm": ["2.25rem", { lineHeight: "1.08", letterSpacing: "-0.02em" }],
         "display-md": ["3.25rem", { lineHeight: "1.04", letterSpacing: "-0.025em" }],
         "display-lg": ["4.5rem", { lineHeight: "1", letterSpacing: "-0.03em" }],

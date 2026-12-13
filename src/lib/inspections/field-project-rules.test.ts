@@ -5,10 +5,11 @@ import {
   decideProjectDefaults,
   decideProject,
   isUniqueViolation,
+  machineCountText,
   normalizeName,
+  planPilot,
   planTechnician,
   existingAccountNote,
-  reusedTurbinesWarning,
 } from "./field-project-rules";
 
 describe("normalizeName", () => {
@@ -67,26 +68,39 @@ describe("planTechnician", () => {
   });
 });
 
-describe("reusedTurbinesWarning", () => {
-  const existing = new Map([["A", { code: "X1", lat: 1, lon: 2 }]]);
-  test("sin reutilizadas: sin aviso", () => {
-    expect(reusedTurbinesWarning([{ name: "B" }], existing)).toBeUndefined();
+describe("planPilot", () => {
+  const ORG = "org-cliente";
+  const none = { platformRole: null, membership: null };
+  const member = (role: string, organizationId = ORG) => ({ platformRole: null, membership: { organizationId, role } });
+  test("correo nuevo (o cuenta sin acceso): invita como piloto del cliente", () => {
+    expect(planPilot(none, ORG, false)).toEqual({ kind: "invite_client_pilot" });
   });
-  test("reutilizada idéntica: aviso simple", () => {
-    const w = reusedTurbinesWarning([{ name: "A", code: "X1" }], existing);
-    expect(w).toContain("no se modificaron sus datos");
-    expect(w).not.toContain("distintos");
+  test("ya es piloto del mismo cliente: se reutiliza", () => {
+    expect(planPilot(member("client_pilot"), ORG, false)).toEqual({ kind: "reuse_client_pilot" });
   });
-  test("reutilizada con código o coordenadas distintos: lo menciona", () => {
-    const w = reusedTurbinesWarning([{ name: "A", code: "Z9" }], existing);
-    expect(w).toContain("distintos (A)");
+  test("es Gerente del mismo cliente: también vuela", () => {
+    expect(planPilot(member("client_manager"), ORG, false)).toEqual({ kind: "manager_flies" });
   });
-});
-
-test("isUniqueViolation", () => {
-  expect(isUniqueViolation({ code: "23505" })).toBe(true);
-  expect(isUniqueViolation({ code: "42501" })).toBe(false);
-  expect(isUniqueViolation(null)).toBe(false);
+  test("es Lector del mismo cliente: falla con el mensaje de Accesos", () => {
+    expect(planPilot(member("client_viewer"), ORG, false)).toEqual({
+      kind: "fail",
+      message: "Esta persona es Lector de este cliente; cámbiala a piloto en Accesos.",
+    });
+  });
+  test.each(["client_pilot", "client_manager", "client_viewer"])("es miembro (%s) de otro cliente: falla", (role) => {
+    const r = planPilot(member(role, "otro"), ORG, false);
+    expect(r.kind).toBe("fail");
+    expect(r.kind === "fail" && r.message).toContain("otro cliente");
+  });
+  test.each(["admin", "technician", "service"])("tiene rol de plataforma (%s): falla", (platformRole) => {
+    const r = planPilot({ platformRole, membership: null }, ORG, false);
+    expect(r.kind).toBe("fail");
+    expect(r.kind === "fail" && r.message).toContain("personal de NEXUS");
+  });
+  test("organización catálogo: técnico de NEXUS, igual que antes", () => {
+    expect(planPilot(none, ORG, true)).toEqual({ kind: "technician" });
+    expect(planPilot({ platformRole: "technician", membership: null }, ORG, true)).toEqual({ kind: "technician" });
+  });
 });
 
 describe("existingAccountNote", () => {

@@ -1,14 +1,11 @@
 import Link from "next/link";
-import { ActionForm } from "@/components/inspections/admin/ActionForm";
 import { OrgFilter } from "@/components/inspections/admin/OrgFilter";
-import { ProjectFields } from "@/components/inspections/admin/ProjectFields";
 import { adminRoutes } from "@/lib/admin/routes";
 import { cn } from "@/lib/cn";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
 import { PROJECT_STATUS_LABEL, orgParam } from "@/lib/inspections/labels";
 import { createSessionClient } from "@/services/supabase/server";
-import { upsertProject } from "@/app/admin/_actions/projects";
 
 export const metadata = { title: "Proyectos" };
 
@@ -22,7 +19,7 @@ export default async function ProjectsPage({
 }) {
   assertInspectionsEnabled();
   const sp = await searchParams;
-  // `?cliente=<id>` filtra y preselecciona el cliente en «Nuevo proyecto»; `?org=` queda por compatibilidad.
+  // `?cliente=<id>` filtra la lista y se pasa al asistente «Nuevo proyecto de campo»; `?org=` queda por compatibilidad.
   const org = orgParam(sp.cliente) ?? orgParam(sp.org);
   const rawStatus = Array.isArray(sp.status) ? sp.status[0] : sp.status;
   const status = isStatus(rawStatus) ? rawStatus : undefined;
@@ -51,13 +48,15 @@ export default async function ProjectsPage({
       active ? "border-accent-primary bg-accent-deep text-foreground" : "border-border-subtle text-foreground-muted hover:text-foreground",
     );
 
+  const newProjectHref = `${adminRoutes.projects}/nuevo-campo${org ? `?cliente=${org}` : ""}`;
+
   return (
-    <div className="grid gap-8 lg:grid-cols-[1fr_22rem]">
+    <div>
       <section className="min-w-0">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-2xl font-medium">Proyectos</h1>
           {isAdmin && (
-            <Link href={`${adminRoutes.projects}/nuevo-campo`} className="rounded-[2px] border border-accent-primary px-3 py-1.5 text-xs text-foreground hover:bg-accent-deep">
+            <Link href={newProjectHref} className="rounded-[2px] border border-accent-primary px-3 py-1.5 text-xs text-foreground hover:bg-accent-deep">
               Nuevo proyecto de campo
             </Link>
           )}
@@ -105,15 +104,6 @@ export default async function ProjectsPage({
           </ul>
         )}
       </section>
-
-      {isAdmin && (
-        <aside className="panel h-fit p-5">
-          <h2 className="label-caps">Nuevo proyecto</h2>
-          <ActionForm action={upsertProject} submitLabel="Crear" successMessage="Proyecto creado." className="mt-4 flex flex-col gap-4">
-            <ProjectFields orgs={orgList} organizationId={org} />
-          </ActionForm>
-        </aside>
-      )}
     </div>
   );
 }

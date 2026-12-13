@@ -31,7 +31,7 @@ export default async function ClientProjectsPage({ params }: { params: Promise<{
         <h2 className="label-caps">Proyectos</h2>
         {isAdmin && (
           <Link
-            href={`${adminRoutes.projects}?cliente=${id}`}
+            href={`${adminRoutes.projects}/nuevo-campo?cliente=${id}`}
             className="rounded-[2px] border border-accent-primary px-3 py-1.5 text-xs text-foreground hover:bg-accent-deep"
           >
             Nuevo proyecto

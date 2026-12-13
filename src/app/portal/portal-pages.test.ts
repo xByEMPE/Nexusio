@@ -189,13 +189,13 @@ describe("portal: secciones del Gerente", () => {
     getPortalPilots.mockResolvedValue({
       status: "ok",
       data: [
-        { user_id: "u1", full_name: "Ana Piloto", email: "ana@c.test", is_active: true, license_number: "LIC-1", flight_seconds: 51600, projects: [{ id: "p1", name: "Parque Norte" }] },
-        { user_id: "u2", full_name: null, email: "beto@c.test", is_active: false, license_number: null, flight_seconds: 2700, projects: [] },
+        { user_id: "u1", full_name: "Ana Piloto", email: "ana@c.test", is_active: true, is_manager: false, license_number: "LIC-1", flight_seconds: 51600, projects: [{ id: "p1", name: "Parque Norte" }], app_last_seen_at: null, app_version: null, app_device: null },
+        { user_id: "u2", full_name: null, email: "beto@c.test", is_active: false, is_manager: false, license_number: null, flight_seconds: 2700, projects: [], app_last_seen_at: null, app_version: null, app_device: null },
       ],
     });
     const out = await html(PilotsPage);
     const t = text(out);
-    for (const h of ["Nombre", "Correo", "No. de licencia", "Horas de vuelo", "Proyectos", "Estado"]) expect(out).toContain(`>${h}</th>`);
+    for (const h of ["Nombre", "Correo", "No. de licencia", "Horas de vuelo", "Proyectos", "App", "Estado"]) expect(out).toContain(`>${h}</th>`);
     expect(t).toContain("14 h 20 min");
     expect(t).toContain("45 min");
     expect(t).toContain("LIC-1");
@@ -205,6 +205,28 @@ describe("portal: secciones del Gerente", () => {
     expect(t).not.toMatch(/total/i);
     expect(t).not.toContain("15 h 5 min");
     expect(out.match(/<tr/g)?.length).toBe(3); // cabecera + 2 pilotos
+  });
+
+  it("Personal: columna «App» con el último uso, «Sin uso» y la etiqueta «Gerente»", async () => {
+    asManager();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-12T12:00:00Z"));
+    try {
+      getPortalPilots.mockResolvedValue({
+        status: "ok",
+        data: [
+          { user_id: "u1", full_name: "Ana Piloto", email: "ana@c.test", is_active: true, is_manager: false, license_number: null, flight_seconds: 0, projects: [], app_last_seen_at: "2026-12-12T10:00:00Z", app_version: "4.1", app_device: "Pixel 7" },
+          { user_id: "u2", full_name: "Gema Gerente", email: "gema@c.test", is_active: true, is_manager: true, license_number: null, flight_seconds: 0, projects: [], app_last_seen_at: null, app_version: null, app_device: null },
+        ],
+      });
+      const t = text(await html(PilotsPage));
+      expect(t).toContain("Hace 2 h · v4.1 · Pixel 7");
+      expect(t).toContain("Sin uso");
+      expect(t).toMatch(/Gema Gerente Gerente/);
+      expect(t).not.toMatch(/Ana Piloto Gerente/);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("Personal: sin pilotos → «Aún no hay …»; error → aviso", async () => {

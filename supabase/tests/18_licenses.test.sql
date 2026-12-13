@@ -3,7 +3,7 @@ begin;
 select plan(47);
 
 select w ->> 'org_a' as org_a, w ->> 'project_a' as project_a, w ->> 'project_b' as project_b,
-  w ->> 'asset_a' as asset_a, w ->> 'site_a' as site_a, w ->> 'org_b' as org_b,
+  w ->> 'asset_a' as asset_a, w ->> 'site_a' as site_a, w ->> 'org_b' as org_b, w ->> 'site_b' as site_b,
   w ->> 'admin' as admin, w ->> 'tech_a' as tech_a, w ->> 'mgr_a' as mgr_a, w ->> 'mgr_b' as mgr_b
 from (select tests.make_world() as w) s \gset
 
@@ -60,7 +60,9 @@ select tests.login_as(:'mgr_b');
 select is((select count(*) from public.licenses), 0::bigint, 'mgr_b no lee licencias');
 select tests.logout();
 
--- Admin
+-- Admin (Proyecto B: 12 turbinas en su parque, el tope de máquinas)
+insert into public.assets (organization_id, site_id, kind, name)
+  select :'org_b', :'site_b', 'wind_turbine', 'WTG-' || lpad(g::text, 2, '0') from generate_series(2, 12) g;
 select tests.login_as(:'admin');
 select lives_ok(format('insert into public.licenses (project_id, package, machines_total, max_controllers) values (%L, ''a_one_stop'', 10, 1)', :'project_b'), 'admin crea una licencia de Proyecto B');
 select is(tests.affected(format('update public.licenses set machines_total = 12 where project_id = %L', :'project_b')), 1::bigint, 'admin edita la licencia');

@@ -12,7 +12,8 @@ const m = vi.hoisted(() => ({
   from: vi.fn(),
 }));
 
-vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+const revalidatePath = vi.hoisted(() => vi.fn());
+vi.mock("next/cache", () => ({ revalidatePath }));
 vi.mock("@/lib/inspections/admin-action", () => ({
   requireAdminAction: m.requireAdminAction,
   dbErrorMessage: (_e: unknown, fb: string) => fb,
@@ -258,6 +259,110 @@ describe("setMemberRole", () => {
     m.requireAdminAction.mockResolvedValue({ error: { ok: false, message: "No tienes permiso para esta acción." } });
     const act = await loadSet();
     expect(await act(form({ organization_id: ORG, user_id: ID, role: "client_manager" }))).toEqual({ ok: false, message: "No tienes permiso para esta acción." });
+    expect(m.createSessionClient).not.toHaveBeenCalled();
+  });
+});
+
+describe("setManagerFlies", () => {
+  type Res = { data?: unknown; error: { code?: string; message?: string } | null };
+  const ORG = "22222222-2222-4222-8222-222222222222";
+  const NOT_MANAGER = "Solo el Gerente de este cliente puede marcarse «También vuela».";
+
+  function query(result: Res, single: Res = result) {
+    const q: Record<string, unknown> = {};
+    for (const k of ["select", "eq", "update"]) q[k] = vi.fn(() => q);
+    q.maybeSingle = vi.fn(async () => single);
+    q.then = (ok: (v: Res) => unknown, ko: (e: unknown) => unknown) => Promise.resolve(result).then(ok, ko);
+    return q as Record<"select" | "eq" | "update" | "maybeSingle", ReturnType<typeof vi.fn>>;
+  }
+  let queue: ReturnType<typeof query>[];
+  const sessionFrom = vi.fn();
+  const form = (fields: Record<string, string>) => {
+    const f = new FormData();
+    for (const [k, v] of Object.entries(fields)) f.set(k, v);
+    return f;
+  };
+  const lookup = (role: string | null) => query({ error: null }, { data: role ? { role } : null, error: null });
+  const loadFlies = async () => {
+    vi.resetModules();
+    return (await import("./users")).setManagerFlies;
+  };
+
+  beforeEach(() => {
+    queue = [];
+    sessionFrom.mockReset();
+    sessionFrom.mockImplementation((t: string) => {
+      if (t !== "organization_members") throw new Error(`tabla inesperada: ${t}`);
+      const q = queue.shift();
+      if (!q) throw new Error("consulta sin preparar");
+      return q;
+    });
+    m.createSessionClient.mockResolvedValue({ from: sessionFrom });
+  });
+
+  it("marca al Gerente: actualiza flies solo en su fila de Gerente y revalida", async () => {
+    const look = lookup("client_manager");
+    const upd = query({ data: [{ user_id: ID }], error: null });
+    queue.push(look, upd);
+    const act = await loadFlies();
+    expect(await act(form({ organization_id: ORG, user_id: ID, flies: "true" }))).toEqual({ ok: true });
+    expect(look.eq).toHaveBeenCalledWith("organization_id", ORG);
+    expect(look.eq).toHaveBeenCalledWith("user_id", ID);
+    expect(upd.update).toHaveBeenCalledWith({ flies: true });
+    expect(upd.eq).toHaveBeenCalledWith("organization_id", ORG);
+    expect(upd.eq).toHaveBeenCalledWith("user_id", ID);
+    expect(upd.eq).toHaveBeenCalledWith("role", "client_manager");
+    expect(revalidatePath).toHaveBeenCalledWith("/admin/clientes", "layout");
+    expect(revalidatePath).toHaveBeenCalledWith("/admin/proyectos", "layout");
+  });
+
+  it("casilla sin marcar (campo ausente): flies = false", async () => {
+    const upd = query({ data: [{ user_id: ID }], error: null });
+    queue.push(lookup("client_manager"), upd);
+    const act = await loadFlies();
+    expect(await act(form({ organization_id: ORG, user_id: ID }))).toEqual({ ok: true });
+    expect(upd.update).toHaveBeenCalledWith({ flies: false });
+  });
+
+  it.each([["client_viewer"], ["client_pilot"]])("la fila es %s: mensaje claro y no actualiza", async (role) => {
+    queue.push(lookup(role));
+    const act = await loadFlies();
+    expect(await act(form({ organization_id: ORG, user_id: ID, flies: "true" }))).toEqual({ ok: false, message: NOT_MANAGER });
+    expect(sessionFrom).toHaveBeenCalledTimes(1);
+  });
+
+  it("sin membresía en ese cliente: mensaje claro y no actualiza", async () => {
+    queue.push(lookup(null));
+    const act = await loadFlies();
+    expect(await act(form({ organization_id: ORG, user_id: ID, flies: "true" }))).toEqual({ ok: false, message: NOT_MANAGER });
+    expect(sessionFrom).toHaveBeenCalledTimes(1);
+  });
+
+  it("la actualización no afecta filas (cambió de rol en medio): no reporta éxito", async () => {
+    queue.push(lookup("client_manager"), query({ data: [], error: null }));
+    const act = await loadFlies();
+    expect(await act(form({ organization_id: ORG, user_id: ID, flies: "true" }))).toEqual({ ok: false, message: NOT_MANAGER });
+  });
+
+  it("error de la base al buscar o al guardar: mensaje genérico", async () => {
+    queue.push(query({ error: null }, { data: null, error: { code: "42501" } }));
+    const act = await loadFlies();
+    expect(await act(form({ organization_id: ORG, user_id: ID, flies: "true" }))).toEqual({ ok: false, message: "No se pudo guardar «También vuela»." });
+    queue.push(lookup("client_manager"), query({ data: null, error: { code: "42501" } }));
+    expect(await act(form({ organization_id: ORG, user_id: ID, flies: "true" }))).toEqual({ ok: false, message: "No se pudo guardar «También vuela»." });
+  });
+
+  it("datos inválidos: solicitud no válida sin tocar la base", async () => {
+    const act = await loadFlies();
+    expect(await act(form({ organization_id: "x", user_id: ID, flies: "true" }))).toEqual({ ok: false, message: "Solicitud no válida." });
+    expect(await act(form({ organization_id: ORG, user_id: ID, flies: "quizá" }))).toEqual({ ok: false, message: "Solicitud no válida." });
+    expect(sessionFrom).not.toHaveBeenCalled();
+  });
+
+  it("no-admin: rechaza antes de abrir la sesión", async () => {
+    m.requireAdminAction.mockResolvedValue({ error: { ok: false, message: "No tienes permiso para esta acción." } });
+    const act = await loadFlies();
+    expect(await act(form({ organization_id: ORG, user_id: ID, flies: "true" }))).toEqual({ ok: false, message: "No tienes permiso para esta acción." });
     expect(m.createSessionClient).not.toHaveBeenCalled();
   });
 });

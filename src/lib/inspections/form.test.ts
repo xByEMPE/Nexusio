@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { FieldProjectSchema } from "@/contracts/inspections-admin";
-import { formatContacts, optNum, optStr, parseContacts, parseTurbineList, readFieldProjectForm } from "./form";
+import { defaultMachineNames, formatContacts, optNum, optStr, parseContacts, parseTurbineList, readFieldProjectForm, readMachines } from "./form";
 
 describe("form helpers", () => {
   test("optStr / optNum", () => {
@@ -27,63 +27,110 @@ describe("form helpers", () => {
   });
 });
 
-describe("parseTurbineList", () => {
-  test("lee nombre | código | lat | lon, con campos opcionales", () => {
-    const r = parseTurbineList("WTG-01 | A1 | 52,5 | 13.4\nWTG-02\nWTG-03 | C3");
+describe("parseTurbineList (renglones de máquinas)", () => {
+  test("lee nombre | fabricante | modelo | buje | rotor | pala, con las tres medidas opcionales", () => {
+    const r = parseTurbineList("WTG 01 | Vestas | V136 | 82 | 136 | 66,7\nWTG 02 | Vestas | V136\nWTG 03 | Goldwind | GW87 | | 87");
     expect(r.errors).toEqual([]);
     expect(r.turbines).toEqual([
-      { name: "WTG-01", code: "A1", lat: 52.5, lon: 13.4 },
-      { name: "WTG-02" },
-      { name: "WTG-03", code: "C3" },
+      { name: "WTG 01", manufacturer: "Vestas", model: "V136", hub_height_m: 82, rotor_diameter_m: 136, blade_length_m: 66.7 },
+      { name: "WTG 02", manufacturer: "Vestas", model: "V136" },
+      { name: "WTG 03", manufacturer: "Goldwind", model: "GW87", rotor_diameter_m: 87 },
     ]);
   });
   test("ignora líneas vacías y comentarios, y conserva el número de línea original", () => {
-    const r = parseTurbineList("# lista\n\nWTG-01\n   \n# otra\nWTG-01");
-    expect(r.turbines).toEqual([{ name: "WTG-01" }]);
+    const r = parseTurbineList("# lista\n\nA | V | M\n   \n# otra\nA | V | M");
+    expect(r.turbines).toEqual([{ name: "A", manufacturer: "V", model: "M" }]);
     expect(r.errors).toEqual([{ line: 6, message: expect.stringContaining("línea 3") }]);
   });
-  test("duplicado dentro de la lista: error con el número de línea", () => {
-    const r = parseTurbineList("A\nB\nA");
-    expect(r.errors).toHaveLength(1);
-    expect(r.errors[0]).toMatchObject({ line: 3 });
-    expect(r.errors[0]!.message).toContain("repetida");
-  });
   test("nombre demasiado largo", () => {
-    const r = parseTurbineList(`${"x".repeat(61)}`);
-    expect(r.errors).toEqual([{ line: 1, message: expect.stringContaining("60") }]);
-  });
-  test("nombre vacío con otras columnas", () => {
-    const r = parseTurbineList(" | A1");
-    expect(r.errors[0]).toMatchObject({ line: 1 });
+    expect(parseTurbineList(`${"x".repeat(61)} | V | M`).errors).toEqual([{ line: 1, message: expect.stringContaining("60") }]);
   });
   test.each([
-    ["lat fuera de rango", "A | | 91 | 10"],
-    ["lon fuera de rango", "A | | 10 | 181"],
-    ["lat sin lon", "A | | 10"],
-    ["lat no numérica", "A | | abc | 10"],
-    ["demasiadas columnas", "A | B | 1 | 2 | 3"],
-  ])("rechaza %s", (_n, raw) => {
+    ["sin nombre", " | V | M"],
+    ["sin fabricante", "A"],
+    ["sin modelo", "A | Vestas"],
+    ["fabricante largo", `A | ${"v".repeat(81)} | M`],
+    ["buje fuera de rango", "A | V | M | 0"],
+    ["rotor fuera de rango", "A | V | M | 80 | 301"],
+    ["pala fuera de rango", "A | V | M | 80 | 100 | 151"],
+    ["medida no decimal", "A | V | M | 1e2"],
+    ["demasiadas columnas", "A | V | M | 1 | 2 | 3 | 4"],
+  ])("rechaza %s con «Línea 1»", (_n, raw) => {
     const r = parseTurbineList(raw);
+    expect(r.turbines).toEqual([]);
     expect(r.errors).toHaveLength(1);
     expect(r.errors[0]!.line).toBe(1);
   });
-  test("coma decimal en coordenadas", () => {
-    expect(parseTurbineList("A | | 41,5 | -2,25").turbines).toEqual([{ name: "A", lat: 41.5, lon: -2.25 }]);
-  });
-  test.each([["1e1"], ["0x10"], ["1.2.3"], ["+5"]])("coordenada %s no es decimal válido", (bad) => {
-    expect(parseTurbineList(`A | | ${bad} | 10`).errors).toHaveLength(1);
-  });
-  test("código de turbina de más de 60 caracteres", () => {
-    expect(parseTurbineList(`A | ${"c".repeat(61)}`).errors).toEqual([{ line: 1, message: expect.stringContaining("60") }]);
-  });
   test("el aviso de máximo se da una sola vez", () => {
-    const raw = Array.from({ length: 305 }, (_, i) => `T${i}`).join("\n");
-    expect(parseTurbineList(raw).errors.filter((e) => e.message.includes("300"))).toHaveLength(1);
-  });
-  test("más de 300 turbinas", () => {
-    const raw = Array.from({ length: 301 }, (_, i) => `T${i}`).join("\n");
+    const raw = Array.from({ length: 305 }, (_, i) => `T${i} | V | M`).join("\n");
     const r = parseTurbineList(raw);
-    expect(r.errors.some((e) => e.message.includes("300"))).toBe(true);
+    expect(r.turbines).toHaveLength(300);
+    expect(r.errors.filter((e) => e.message.includes("300"))).toHaveLength(1);
+  });
+});
+
+describe("defaultMachineNames", () => {
+  test("3 máquinas: dos dígitos", () => {
+    const n = defaultMachineNames(3);
+    expect(n).toEqual(["WTG 01", "WTG 02", "WTG 03"]);
+  });
+  test("120 máquinas: tres dígitos", () => {
+    const n = defaultMachineNames(120);
+    expect(n).toHaveLength(120);
+    expect(n[0]).toBe("WTG 001");
+    expect(n[119]).toBe("WTG 120");
+  });
+  test("99 máquinas aún con dos dígitos; 100 ya con tres", () => {
+    expect(defaultMachineNames(99).at(-1)).toBe("WTG 99");
+    expect(defaultMachineNames(100)[0]).toBe("WTG 001");
+  });
+});
+
+describe("readMachines", () => {
+  const withDefault = (over: Record<string, string>) => {
+    const fd = new FormData();
+    fd.set("machines_default", "on");
+    for (const [k, v] of Object.entries(over)) fd.set(k, v);
+    return fd;
+  };
+  test("renglones: errores con «Línea N»", () => {
+    const fd = new FormData();
+    fd.set("machines", "A | V | M\nB");
+    expect(readMachines(fd)).toEqual({ ok: false, message: expect.stringContaining("Línea 2: Falta el fabricante.") });
+  });
+  test("sin renglones: pide al menos una máquina", () => {
+    expect(readMachines(new FormData())).toEqual({ ok: false, message: "Agrega al menos una máquina." });
+  });
+  const id = { machine_manufacturer: "Vestas", machine_model: "V136" };
+  test("numeración por defecto: WTG 01…N con las medidas comunes; ignora los renglones", () => {
+    const r = readMachines(withDefault({ machine_count: "2", ...id, machine_hub_height_m: "82,5", machines: "basura" }));
+    expect(r).toEqual({
+      ok: true,
+      machines: [
+        { name: "WTG 01", manufacturer: "Vestas", model: "V136", hub_height_m: 82.5 },
+        { name: "WTG 02", manufacturer: "Vestas", model: "V136", hub_height_m: 82.5 },
+      ],
+    });
+  });
+  test("numeración por defecto sin medidas: nombres con fabricante y modelo", () => {
+    expect(readMachines(withDefault({ machine_count: "1", ...id }))).toEqual({
+      ok: true,
+      machines: [{ name: "WTG 01", manufacturer: "Vestas", model: "V136" }],
+    });
+  });
+  test("numeración por defecto sin fabricante o sin modelo: mismo mensaje que los renglones", () => {
+    expect(readMachines(withDefault({ machine_count: "2" }))).toEqual({ ok: false, message: "Falta el fabricante." });
+    expect(readMachines(withDefault({ machine_count: "2", machine_manufacturer: "  ", machine_model: "V136" }))).toEqual({
+      ok: false,
+      message: "Falta el fabricante.",
+    });
+    expect(readMachines(withDefault({ machine_count: "2", machine_manufacturer: "Vestas" }))).toEqual({ ok: false, message: "Falta el modelo." });
+  });
+  test.each([[""], ["0"], ["301"], ["2.5"], ["abc"], ["-3"]])("número de máquinas no válido «%s»", (count) => {
+    expect(readMachines(withDefault({ machine_count: count }))).toEqual({ ok: false, message: "El número de máquinas debe ser un entero entre 1 y 300." });
+  });
+  test("medida común fuera de rango", () => {
+    expect(readMachines(withDefault({ machine_count: "3", ...id, machine_blade_length_m: "200" }))).toMatchObject({ ok: false, message: expect.stringContaining("pala") });
   });
 });
 
@@ -95,45 +142,47 @@ describe("readFieldProjectForm", () => {
     fd.set("org_slug", "cliente-z");
     fd.set("site_mode", "new");
     fd.set("site_name", "Parque Z");
-    fd.set("turbines", "WTG-01\nWTG-02");
+    fd.set("machines", "WTG-01 | Vestas | V136\nWTG-02 | Vestas | V136");
     fd.set("project_name", "Campaña 2026");
     fd.set("technician_email", "Tec@Ejemplo.com");
     return fd;
   };
   test("arma la entrada con organización y sitio nuevos, estado por defecto y correo en minúsculas", () => {
-    const { input, lineErrors } = readFieldProjectForm(base());
-    expect(lineErrors).toEqual([]);
+    const { input, machineError } = readFieldProjectForm(base());
+    expect(machineError).toBeUndefined();
     expect(input).toMatchObject({
       org: { mode: "new", name: "Cliente Z", slug: "cliente-z" },
       site: { mode: "new", name: "Parque Z", kind: "wind_farm" },
-      turbines: [{ name: "WTG-01" }, { name: "WTG-02" }],
+      turbines: [
+        { name: "WTG-01", manufacturer: "Vestas", model: "V136" },
+        { name: "WTG-02", manufacturer: "Vestas", model: "V136" },
+      ],
       project: { name: "Campaña 2026", status: "in_field" },
       technician: { email: "tec@ejemplo.com" },
     });
   });
-  test("organización y sitio existentes; medidas comunes", () => {
+  test("organización y sitio existentes: no lee máquinas", () => {
     const fd = base();
     fd.set("org_mode", "existing");
     fd.set("organization_id", "6f1c0c2e-3b0e-4c8e-9f0a-2d3a4b5c6d7e");
     fd.set("site_mode", "existing");
     fd.set("site_id", "7f1c0c2e-3b0e-4c8e-9f0a-2d3a4b5c6d7e");
-    fd.set("blade_length_m", "62,5");
-    fd.set("manufacturer", "Vestas");
-    const { input } = readFieldProjectForm(fd);
+    fd.set("machines", "renglón inválido");
+    const { input, machineError } = readFieldProjectForm(fd);
+    expect(machineError).toBeUndefined();
     expect(input).toMatchObject({
       org: { mode: "existing", id: "6f1c0c2e-3b0e-4c8e-9f0a-2d3a4b5c6d7e" },
       site: { mode: "existing", id: "7f1c0c2e-3b0e-4c8e-9f0a-2d3a4b5c6d7e" },
-      specs: { manufacturer: "Vestas", blade_length_m: 62.5 },
+      turbines: [],
     });
   });
-  test("devuelve los errores de línea de las turbinas", () => {
+  test("«Nuevo parque»: devuelve el error de las máquinas con su línea", () => {
     const fd = base();
-    fd.set("turbines", "A\nA");
-    expect(readFieldProjectForm(fd).lineErrors).toHaveLength(1);
+    fd.set("machines", "A | V | M\nA | V | M");
+    expect(readFieldProjectForm(fd).machineError).toContain("Línea 2:");
   });
   test("correo inválido y sin organización ni sitio existentes quedan para que Zod los rechace", () => {
     const fd = new FormData();
-    fd.set("turbines", "A");
     fd.set("project_name", "P");
     fd.set("technician_email", "no-es-correo");
     const { input } = readFieldProjectForm(fd);

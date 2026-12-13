@@ -5,14 +5,12 @@ import {
   describeSpecs,
   decideSiteSelection,
   filterSites,
-  mergeMachineLines,
   searchSites,
   hubHeights,
   siteLabel,
   summarizeModels,
-  turbineListText,
 } from "./catalog";
-import { parseTurbineList, readFieldProjectForm } from "./form";
+import { readFieldProjectForm } from "./form";
 import { FieldProjectSchema } from "@/contracts/inspections-admin";
 
 const sites = [
@@ -39,9 +37,9 @@ describe("siteLabel", () => {
 });
 
 describe("filterSites", () => {
-  it("sin búsqueda: orden alfabético, con límite", () => {
+  it("sin búsqueda: todos, en orden alfabético (sin límite)", () => {
     expect(filterSites(sites, "").map((s) => s.id)).toEqual(["3", "2", "4", "1"]);
-    expect(filterSites(sites, "  ", 2)).toHaveLength(2);
+    expect(filterSites(sites, "  ", 2)).toHaveLength(4);
   });
   it("busca por nombre, estado o municipio sin importar mayúsculas ni acentos", () => {
     expect(filterSites(sites, "OAXACA").map((s) => s.id)).toEqual(["2"]);
@@ -53,25 +51,6 @@ describe("filterSites", () => {
     expect(filterSites(sites, "guerrero puebla").map((s) => s.id)).toEqual(["1"]);
     expect(filterSites(sites, "guerrero").map((s) => s.id)).toEqual(["3", "1"]);
     expect(filterSites(sites, "vicente guerrero").map((s) => s.id)).toEqual(["1"]);
-  });
-});
-
-describe("lista de turbinas precargada", () => {
-  const machines = [
-    { name: "WTG 10", code: "WTG10" },
-    { name: "WTG 2", code: "WTG2" },
-    { name: "WTG 01", code: null },
-  ];
-  it("genera líneas «nombre | código» en orden natural", () => {
-    expect(turbineListText(machines)).toBe("WTG 01\nWTG 2 | WTG2\nWTG 10 | WTG10");
-  });
-  it("el texto se interpreta de vuelta con el parser actual", () => {
-    const { turbines, errors } = parseTurbineList(turbineListText([{ name: "WTG 01", code: "WTG01" }, { name: "WTG 02", code: "WTG02" }]));
-    expect(errors).toEqual([]);
-    expect(turbines).toEqual([
-      { name: "WTG 01", code: "WTG01" },
-      { name: "WTG 02", code: "WTG02" },
-    ]);
   });
 });
 
@@ -144,28 +123,19 @@ describe("decideSiteSelection (organización nueva + catálogo)", () => {
   });
 });
 
-describe("mergeMachineLines", () => {
-  const machines = [
-    { name: "WTG 01", code: "WTG01" },
-    { name: "WTG 02", code: "WTG02" },
-  ];
-  it("texto vacío o precarga previa: reemplaza", () => {
-    expect(mergeMachineLines("", machines, false)).toBe("WTG 01 | WTG01\nWTG 02 | WTG02");
-    expect(mergeMachineLines("  \n", machines, false)).toBe("WTG 01 | WTG01\nWTG 02 | WTG02");
-    expect(mergeMachineLines("WTG 99", machines, true)).toBe("WTG 01 | WTG01\nWTG 02 | WTG02");
-  });
-  it("líneas manuales: se conservan y se agregan las del parque sin duplicar nombres", () => {
-    expect(mergeMachineLines("WTG 02 | MIO\nEXTRA-1\n", machines, false)).toBe("WTG 02 | MIO\nEXTRA-1\nWTG 01 | WTG01");
-    expect(mergeMachineLines("WTG 01\nWTG 02", machines, false)).toBe("WTG 01\nWTG 02");
-  });
-});
-
 describe("searchSites total", () => {
-  it("informa cuántas coincidencias hubo antes de recortar", () => {
-    const many = Array.from({ length: 60 }, (_, i) => ({ name: `Parque ${i}`, state: "X", city: null }));
-    const r = searchSites(many, "", 50);
+  it("sin consulta devuelve todos los parques: 80 de 80, sin recortar", () => {
+    const many = Array.from({ length: 80 }, (_, i) => ({ name: `Parque ${i}`, state: "X", city: null }));
+    const r = searchSites(many, "");
+    expect(r.items).toHaveLength(80);
+    expect(r.total).toBe(80);
+    expect(searchSites(many, "   ", 50).items).toHaveLength(80);
+  });
+  it("con consulta filtra e informa cuántas coincidencias hubo antes de recortar", () => {
+    const many = Array.from({ length: 80 }, (_, i) => ({ name: `Parque ${i}`, state: "X", city: null }));
+    const r = searchSites(many, "parque", 50);
     expect(r.items).toHaveLength(50);
-    expect(r.total).toBe(60);
-    expect(searchSites(many, "parque 5", 50).total).toBe(15);
+    expect(r.total).toBe(80);
+    expect(searchSites(many, "parque 5", 50).total).toBe(17);
   });
 });

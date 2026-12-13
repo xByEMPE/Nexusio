@@ -193,6 +193,49 @@ export async function setMemberRole(fd: FormData): Promise<ActionResult> {
   return { ok: true };
 }
 
+const NOT_MANAGER_MESSAGE = "Solo el Gerente de este cliente puede marcarse «También vuela».";
+const FLIES_ERROR = "No se pudo guardar «También vuela».";
+
+/**
+ * Casilla «También vuela» de un Gerente en Accesos. Solo admin. La fila debe ser `client_manager` de ese cliente
+ * (se confirma en la base, y la actualización vuelve a filtrar por rol). Casilla sin marcar → `flies = false`:
+ * la base borra entonces sus asignaciones en los proyectos del cliente; conserva su acceso de Gerente.
+ */
+export async function setManagerFlies(fd: FormData): Promise<ActionResult> {
+  const gate = await requireAdminAction();
+  if ("error" in gate) return gate.error;
+  const orgId = z.uuid().safeParse(str(fd, "organization_id"));
+  const userId = z.uuid().safeParse(str(fd, "user_id"));
+  const rawFlies = str(fd, "flies");
+  if (!orgId.success || !userId.success || (rawFlies !== undefined && rawFlies !== "true")) return fail("Solicitud no válida.");
+  const flies = rawFlies === "true";
+  const sb = await createSessionClient();
+  if (!sb) return fail("El servicio no está configurado.");
+
+  const { data: member, error: lookupError } = await sb
+    .from("organization_members")
+    .select("role")
+    .eq("organization_id", orgId.data)
+    .eq("user_id", userId.data)
+    .maybeSingle();
+  if (lookupError) return fail(dbErrorMessage(lookupError, FLIES_ERROR));
+  if (member?.role !== "client_manager") return fail(NOT_MANAGER_MESSAGE);
+
+  const { data, error } = await sb
+    .from("organization_members")
+    .update({ flies })
+    .eq("organization_id", orgId.data)
+    .eq("user_id", userId.data)
+    .eq("role", "client_manager")
+    .select("user_id");
+  if (error) return fail(dbErrorMessage(error, FLIES_ERROR));
+  if (!data?.length) return fail(NOT_MANAGER_MESSAGE);
+  revalidateUsers();
+  // Quitar la marca borra sus asignaciones: la pestaña «Pilotos asignados» de los proyectos cambia.
+  revalidatePath(adminRoutes.projects, "layout");
+  return { ok: true };
+}
+
 /**
  * «Eliminar usuario»: borra la cuenta por completo (datos en la base y usuario de Auth) y deja el correo libre.
  * Solo admin; pide escribir el correo. Ver `deleteUserAccount` para las guardas y la idempotencia.

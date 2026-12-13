@@ -17,6 +17,9 @@ insert into public.pilot_profiles (user_id, license_number) values (:'pilot_a', 
 insert into public.assets (organization_id, site_id, kind, name) values (:'org_a', :'site_a', 'wind_turbine', 'WTG-02') returning id as asset_2 \gset
 insert into public.assets (organization_id, site_id, kind, name) values (:'org_a', :'site_a', 'wind_turbine', 'WTG-03') returning id as asset_3 \gset
 insert into public.assets (organization_id, site_id, kind, name) values (:'org_a', :'site_a', 'wind_turbine', 'WTG-04') returning id as asset_4 \gset
+-- Seis turbinas más, para que quepa la licencia de 10 (tope de máquinas)
+insert into public.assets (organization_id, site_id, kind, name)
+  select :'org_a', :'site_a', 'wind_turbine', 'WTG-' || lpad(g::text, 2, '0') from generate_series(5, 10) g;
 
 insert into public.licenses (project_id, package, machines_total, max_controllers)
   values (:'project_a', 'b_integral', 10, 2) returning id as lic_a \gset
@@ -44,6 +47,7 @@ insert into public.pilot_flight_logs (id, user_id, seconds, started_at, source, 
 
 -- Segundo proyecto de A con licencia suspendida: no cuenta en available_active
 insert into public.projects (organization_id, name, code) values (:'org_a', 'Proyecto A2', 'PA2') returning id as project_a2 \gset
+insert into public.project_sites (project_id, site_id) values (:'project_a2', :'site_a');
 insert into public.licenses (project_id, package, machines_total, max_controllers, status)
   values (:'project_a2', 'a_one_stop', 7, 1, 'suspended');
 -- Tercer proyecto de A sin licencia: license null y números en 0
@@ -101,7 +105,8 @@ select is(array(select jsonb_object_keys(p -> 'license') from jsonb_array_elemen
 select is(array(select jsonb_object_keys(public.portal_client_pilots(:'org_a') -> 0 -> 'projects' -> 0) order by 1),
   array['id','name'], 'pilot project item keys');
 select is(array(select jsonb_object_keys(public.portal_client_pilots(:'org_a') -> 0) order by 1),
-  array['email','flight_seconds','full_name','is_active','license_number','projects','user_id'], 'pilot keys');
+  array['app_device','app_last_seen_at','app_version','email','flight_seconds','full_name','is_active','is_manager',
+    'license_number','projects','user_id'], 'pilot keys');
 select is(array(select jsonb_object_keys(public.portal_client_equipment(:'org_a') -> 'controllers' -> 0) order by 1),
   array['activated_at','label','last_seen_at','open_permits','project_name','rc_serial','status'], 'controller keys');
 select is(array(select jsonb_object_keys(public.portal_client_equipment(:'org_a') -> 'drones' -> 0) order by 1),

@@ -339,6 +339,7 @@ select tests.logout();
 -- 13. machines_total bajado hasta las confirmadas
 insert into public.projects (organization_id, name, code) values (:'org_a', 'Proyecto E', 'PE') returning id as project_e \gset
 insert into public.project_assignments (project_id, user_id) values (:'project_e', :'pilot_a');
+insert into public.project_sites (project_id, site_id) values (:'project_e', :'site_a');
 insert into public.licenses (project_id, package, machines_total, max_controllers) values (:'project_e', 'b_integral', 4, 2) returning id as lic_e \gset
 insert into public.license_usages (license_id, project_id, asset_id, state, confirmed_at) values
   (:'lic_e', :'project_e', :'asset_a', 'confirmed', now()), (:'lic_e', :'project_e', :'wtg2', 'confirmed', now());
@@ -357,6 +358,7 @@ select tests.logout();
 -- Estado desfasado (las confirmadas ya llenan el total pero la licencia sigue active): license_sync lo corrige antes de emitir
 insert into public.projects (organization_id, name, code) values (:'org_a', 'Proyecto F', 'PF') returning id as project_f \gset
 insert into public.project_assignments (project_id, user_id) values (:'project_f', :'pilot_a');
+insert into public.project_sites (project_id, site_id) values (:'project_f', :'site_a');
 insert into public.licenses (project_id, package, machines_total, max_controllers) values (:'project_f', 'b_integral', 2, 2) returning id as lic_f \gset
 insert into public.license_usages (license_id, project_id, asset_id, state, confirmed_at) values
   (:'lic_f', :'project_f', :'asset_a', 'confirmed', now()), (:'lic_f', :'project_f', :'wtg2', 'confirmed', now());

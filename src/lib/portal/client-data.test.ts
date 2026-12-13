@@ -25,10 +25,26 @@ const PILOTS = [
     email: "ana@cliente.test",
     is_active: true,
     license_number: "AFAC-1",
+    is_manager: false,
     flight_seconds: 7200,
     projects: [{ id: "p1", name: "Parque Norte" }],
+    app_last_seen_at: "2026-12-12T10:00:00Z",
+    app_version: "4.1",
+    app_device: "Pixel 7",
   },
-  { user_id: "u2", full_name: null, email: null, is_active: false, license_number: null, flight_seconds: 0, projects: [] },
+  {
+    user_id: "u2",
+    full_name: null,
+    email: null,
+    is_active: false,
+    is_manager: true,
+    license_number: null,
+    flight_seconds: 0,
+    projects: [],
+    app_last_seen_at: null,
+    app_version: null,
+    app_device: null,
+  },
 ];
 
 const CONTROLLER = {
@@ -107,6 +123,12 @@ describe("lectura del portal", () => {
 
   it("piloto con una clave de más (p. ej. rol) → error", async () => {
     ok([{ ...PILOTS[0], role: "client_pilot" }]);
+    await expect(getPortalPilots(ORG)).resolves.toEqual({ status: "error" });
+  });
+
+  it.each(["is_manager", "app_last_seen_at", "app_version", "app_device"] as const)("piloto sin `%s` → error", async (key) => {
+    const { [key]: _omit, ...missing } = PILOTS[0]!;
+    ok([missing]);
     await expect(getPortalPilots(ORG)).resolves.toEqual({ status: "error" });
   });
 

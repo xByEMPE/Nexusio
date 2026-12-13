@@ -479,14 +479,14 @@ isOneToOne: false
                   ]
                 },"organization_members": {
                   Row: {
-                    "created_at": string,"organization_id": string,"role": Database["public"]['Enums']["org_member_role"],"updated_at": string,"user_id": string
+                    "created_at": string,"flies": boolean,"organization_id": string,"role": Database["public"]['Enums']["org_member_role"],"updated_at": string,"user_id": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "created_at"?: string,"organization_id": string,"role": Database["public"]['Enums']["org_member_role"],"updated_at"?: string,"user_id": string
+                    "created_at"?: string,"flies"?: boolean,"organization_id": string,"role": Database["public"]['Enums']["org_member_role"],"updated_at"?: string,"user_id": string
                   }
                   Update: {
-                    "created_at"?: string,"organization_id"?: string,"role"?: Database["public"]['Enums']["org_member_role"],"updated_at"?: string,"user_id"?: string
+                    "created_at"?: string,"flies"?: boolean,"organization_id"?: string,"role"?: Database["public"]['Enums']["org_member_role"],"updated_at"?: string,"user_id"?: string
                   }
                   Relationships: [
                     {
@@ -516,6 +516,26 @@ isOneToOne: false
                   }
                   Relationships: [
                     
+                  ]
+                },"pilot_app_presence": {
+                  Row: {
+                    "device_model": string | null,"last_seen_at": string,"user_id": string,"version_code": number,"version_name": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "device_model"?: string | null,"last_seen_at": string,"user_id": string,"version_code": number,"version_name": string
+                  }
+                  Update: {
+                    "device_model"?: string | null,"last_seen_at"?: string,"user_id"?: string,"version_code"?: number,"version_name"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "pilot_app_presence_user_id_fkey"
+      columns: ["user_id"]
+isOneToOne: true
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
                   ]
                 },"pilot_flight_logs": {
                   Row: {
@@ -784,6 +804,9 @@ isOneToOne: true
 "app_project_wtgm":
 { Args: { "p_project": string }; Returns: Json
                            },
+"app_report_presence":
+{ Args: { "p_device_model": string,"p_version_code": number,"p_version_name": string }; Returns: undefined
+                           },
 "app_turbine_wtgm":
 { Args: { "p_asset": string }; Returns: Json
                            },
@@ -828,6 +851,9 @@ isOneToOne: true
                            },
 "portal_client_pilots":
 { Args: { "p_org": string }; Returns: Json
+                           },
+"project_machine_cap":
+{ Args: { "p": string }; Returns: number
                            }
           }
           Enums: {

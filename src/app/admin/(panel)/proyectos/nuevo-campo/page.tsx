@@ -3,14 +3,21 @@ import { FieldProjectForm } from "@/components/inspections/admin/FieldProjectFor
 import { adminRoutes } from "@/lib/admin/routes";
 import { requireStaff } from "@/lib/auth/viewer";
 import { catalogOrgSlug } from "@/lib/inspections/catalog";
+import { orgParam } from "@/lib/inspections/labels";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
 import { createSessionClient } from "@/services/supabase/server";
 import { createFieldProject, listSiteMachines } from "@/app/admin/_actions/field-projects";
 
 export const metadata = { title: "Nuevo proyecto de campo" };
 
-export default async function NewFieldProjectPage() {
+export default async function NewFieldProjectPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ cliente?: string | string[] }>;
+}) {
   assertInspectionsEnabled();
+  // `?cliente=<id>` preselecciona ese cliente en el asistente.
+  const initialOrgId = orgParam((await searchParams).cliente);
   const viewer = await requireStaff();
   const isAdmin = viewer.platformRole === "admin";
   const sb = isAdmin ? await createSessionClient() : null;
@@ -42,8 +49,8 @@ export default async function NewFieldProjectPage() {
       </Link>
       <h1 className="mt-2 text-2xl font-medium">Nuevo proyecto de campo</h1>
       <p className="mt-1 text-sm text-foreground-muted">
-        Crea en un solo paso el cliente, el parque, sus turbinas, el proyecto y la asignación del técnico: al iniciar
-        sesión en la app verá su proyecto con la lista de máquinas.
+        Crea en un solo paso el cliente, el proyecto ligado a un parque del catálogo y la asignación del piloto: al
+        iniciar sesión en la app verá su proyecto con la lista de máquinas.
       </p>
       {!isAdmin && <div className="panel mt-6 p-6 text-sm text-foreground-muted">Solo un administrador puede crear proyectos de campo.</div>}
       {isAdmin && sitesCapped && (
@@ -54,6 +61,7 @@ export default async function NewFieldProjectPage() {
         <div className="mt-6">
           <FieldProjectForm
             orgs={(orgs?.data ?? []).map((o) => ({ id: o.id, name: o.name }))}
+            initialOrgId={initialOrgId}
             sites={siteList}
             catalogOrgId={catalogOrg?.id ?? null}
             action={createFieldProject}

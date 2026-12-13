@@ -13,10 +13,13 @@ type Who = { platformRole: PlatformRole | null; memberships: { organizationId: s
 
 const NONE: ViewerCapabilities = { editFindings: false, deleteFindings: false, comment: false, review: false, history: false };
 
-/** Personal de NEXUS (admin o técnico). Con la inspección aprobada solo el admin edita. */
+/**
+ * Personal de NEXUS (admin o técnico). Con la inspección aprobada solo el admin edita. El historial (change_log) es
+ * solo del admin: RLS no deja leerlo al técnico.
+ */
 export function staffCapabilities(v: Who, approved: boolean): ViewerCapabilities {
   if (v.platformRole === "admin") return { editFindings: true, deleteFindings: true, comment: true, review: false, history: true };
-  if (v.platformRole === "technician") return { editFindings: !approved, deleteFindings: false, comment: true, review: false, history: true };
+  if (v.platformRole === "technician") return { editFindings: !approved, deleteFindings: false, comment: true, review: false, history: false };
   return NONE;
 }
 

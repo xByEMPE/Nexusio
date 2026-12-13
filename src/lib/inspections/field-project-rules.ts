@@ -71,28 +71,50 @@ export function planTechnician(
   return confirmed === false ? { kind: "resend" } : { kind: "reuse" };
 }
 
+/** «El proyecto incluye las N máquinas del parque.» */
+export const machineCountText = (n: number) =>
+  n === 1 ? "El proyecto incluye la máquina del parque." : `El proyecto incluye las ${n} máquinas del parque.`;
+
+export type PilotPlan =
+  | { kind: "invite_client_pilot" }
+  | { kind: "reuse_client_pilot" }
+  | { kind: "manager_flies" }
+  | { kind: "technician" }
+  | { kind: "fail"; message: string };
+
+export const VIEWER_PILOT_MESSAGE = "Esta persona es Lector de este cliente; cámbiala a piloto en Accesos.";
+
+/**
+ * Qué hacer con el correo de un piloto (o personal adicional) del proyecto. El piloto es del equipo del cliente:
+ * `client_pilot` de su organización o su Gerente marcado como que vuela; nunca personal de NEXUS ni de otro cliente
+ * (una persona, un solo lado). Si el cliente es la organización catálogo (proyecto del propio NEXUS) se conserva el
+ * alta como técnico de NEXUS. `membership`: la del cliente si la tiene; si no, cualquier otra suya (o null).
+ */
+export function planPilot(
+  existing: { platformRole: string | null; membership: { organizationId: string; role: string } | null },
+  orgId: string,
+  isCatalogOrg: boolean,
+): PilotPlan {
+  if (isCatalogOrg) return { kind: "technician" };
+  if (existing.platformRole) {
+    return { kind: "fail", message: "Ese correo es de personal de NEXUS; el piloto debe ser del equipo del cliente. Usa otro correo." };
+  }
+  const m = existing.membership;
+  if (!m) return { kind: "invite_client_pilot" };
+  if (m.organizationId !== orgId) {
+    return { kind: "fail", message: "Ese correo ya pertenece a otro cliente; una persona solo puede estar en un cliente. Usa otro correo." };
+  }
+  if (m.role === "client_pilot") return { kind: "reuse_client_pilot" };
+  if (m.role === "client_manager") return { kind: "manager_flies" };
+  if (m.role === "client_viewer") return { kind: "fail", message: VIEWER_PILOT_MESSAGE };
+  return { kind: "fail", message: "Ese correo tiene un rol en el cliente que no puede volar." };
+}
+
 /** Nota para cuentas que ya existían (no se les envió correo): cómo darles acceso a su contraseña. */
 export function existingAccountNote(kind: TechnicianPlan["kind"]): string | null {
   return kind === "reuse" || kind === "activate" || kind === "promote"
     ? "La cuenta ya existía: si necesita crear o recuperar su contraseña, usa «Reenviar acceso» en Usuarios o en el proyecto."
     : null;
-}
-
-/** Aviso cuando hay turbinas que ya existían en el sitio (no se modifican sus datos). */
-export function reusedTurbinesWarning(
-  requested: { name: string; code?: string; lat?: number; lon?: number }[],
-  existing: Map<string, { code: string | null; lat: number | null; lon: number | null }>,
-): string | undefined {
-  const reused = requested.filter((t) => existing.has(t.name));
-  if (reused.length === 0) return undefined;
-  const differ = reused.filter((t) => {
-    const e = existing.get(t.name)!;
-    return (t.code !== undefined && t.code !== e.code) || (t.lat !== undefined && t.lat !== e.lat) || (t.lon !== undefined && t.lon !== e.lon);
-  });
-  const base = `${reused.length} ${reused.length === 1 ? "turbina ya existía y se reutilizó" : "turbinas ya existían y se reutilizaron"}; no se modificaron sus datos.`;
-  return differ.length > 0
-    ? `${base} ${differ.length} traían código o coordenadas distintos (${differ.slice(0, 3).map((t) => t.name).join(", ")}${differ.length > 3 ? "…" : ""}): edítalas en el parque si hace falta.`
-    : base;
 }
 
 /** Violación de unicidad de Postgres: otro envío simultáneo creó lo mismo. */

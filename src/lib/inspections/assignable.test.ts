@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assignableUsers, withoutViewers } from "./assignable";
+import { assignableUsers, isClientFlyer, withoutViewers } from "./assignable";
 
 const p = (email: string) => ({ id: email.slice(0, 1), email, full_name: null });
 
@@ -10,6 +10,25 @@ describe("assignableUsers", () => {
       { ...p("a@x"), kind: "client_pilot" },
       { ...p("b@x"), kind: "staff" },
     ]);
+  });
+});
+
+describe("assignableUsers: Gerente que vuela", () => {
+  it("el piloto marcado como Gerente queda con kind client_manager", () => {
+    const out = assignableUsers([], [{ ...p("g@x"), is_manager: true }, { ...p("a@x"), is_manager: false }], new Set());
+    expect(out).toEqual([
+      { ...p("a@x"), kind: "client_pilot" },
+      { ...p("g@x"), kind: "client_manager" },
+    ]);
+  });
+});
+
+describe("isClientFlyer", () => {
+  it("vuela el piloto y el Gerente con «También vuela»; no el Gerente sin la marca ni el Lector", () => {
+    expect(isClientFlyer({ role: "client_pilot", flies: false })).toBe(true);
+    expect(isClientFlyer({ role: "client_manager", flies: true })).toBe(true);
+    expect(isClientFlyer({ role: "client_manager", flies: false })).toBe(false);
+    expect(isClientFlyer({ role: "client_viewer", flies: false })).toBe(false);
   });
 });
 

@@ -12,6 +12,7 @@ import { getProject } from "@/lib/admin/project-data";
 import { adminRoutes } from "@/lib/admin/routes";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
+import { machineCapMessage } from "@/lib/inspections/license-rules";
 import { createSessionClient } from "@/services/supabase/server";
 import {
   releaseForfeited,
@@ -81,17 +82,22 @@ export default async function ProjectLicensePage({
   const project = await getProject(id);
   if (!project) notFound();
 
-  const { data: overviewData, error: overviewError } = await sb.rpc("admin_license_overview", { p_project: id });
+  const [{ data: overviewData, error: overviewError }, capResult] = await Promise.all([
+    sb.rpc("admin_license_overview", { p_project: id }),
+    sb.rpc("project_machine_cap", { p: id }),
+  ]);
   if (overviewError || !overviewData) return <p className="text-sm text-signal-critical">No fue posible cargar la licencia.</p>;
   const overview = overviewData as unknown as LicenseOverview;
   const license = overview.license;
+  // Tope de máquinas (assets de los parques del proyecto). Si no se pudo leer, el formulario va sin tope: la base lo exige igual.
+  const cap = capResult.error || typeof capResult.data !== "number" ? null : capResult.data;
 
   if (!license) {
     return (
       <section className="panel p-5">
         <h2 className="label-caps">Contrato</h2>
         <p className="mt-2 text-sm text-foreground-muted">Este proyecto aún no tiene licencia.</p>
-        <ContractForm projectId={id} license={null} />
+        <ContractForm projectId={id} license={null} cap={cap} />
       </section>
     );
   }
@@ -187,7 +193,7 @@ export default async function ProjectLicensePage({
         {license.status === "finished" && (
           <p className="mt-2 text-sm text-foreground-muted">Terminada: sube las máquinas contratadas para reabrirla.</p>
         )}
-        <ContractForm projectId={id} license={license} />
+        <ContractForm projectId={id} license={license} cap={cap} />
       </section>
 
       <section>
@@ -381,8 +387,12 @@ function Counter({ label, value, hint }: { label: string; value: number; hint?: 
   );
 }
 
-/** Contrato: paquete, máquinas, controles y turbinas por lote. Sin licencia, «Crear licencia». */
-function ContractForm({ projectId, license }: { projectId: string; license: LicenseOverview["license"] }) {
+/**
+ * Contrato: paquete, máquinas (hasta el tope `cap`), controles y turbinas por lote. Sin licencia, «Crear licencia».
+ * Con tope 0 (proyecto sin parques) no hay formulario: primero se liga un parque.
+ */
+function ContractForm({ projectId, license, cap }: { projectId: string; license: LicenseOverview["license"]; cap: number | null }) {
+  if (cap === 0) return <p className="mt-4 text-sm text-foreground-muted">{machineCapMessage("machines_over_project", 0)}</p>;
   return (
     <ActionForm
       action={saveLicense}
@@ -403,7 +413,16 @@ function ContractForm({ projectId, license }: { projectId: string; license: Lice
       </div>
       <label className="flex flex-col gap-2 sm:w-32">
         <span className="label-caps">Máquinas</span>
-        <TextInput name="machines_total" type="number" required min={1} step={1} defaultValue={license?.machines_total} />
+        <TextInput
+          name="machines_total"
+          type="number"
+          required
+          min={1}
+          max={cap ?? undefined}
+          step={1}
+          defaultValue={license?.machines_total}
+        />
+        {cap !== null && <span className="text-xs text-foreground-subtle">máximo {cap}</span>}
       </label>
       <label className="flex flex-col gap-2 sm:w-32">
         <span className="label-caps">Controles</span>

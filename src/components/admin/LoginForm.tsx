@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/Button";
 import { TextInput } from "@/components/assessment/fields";
+import { PasswordInput } from "@/components/ui/PasswordInput";
 import { resolveLoginDestination } from "@/app/admin/login/actions";
 import { getBrowserClient } from "@/services/supabase/browser";
 
@@ -49,8 +50,7 @@ export function LoginForm({ area }: { area: "admin" | "portal" }) {
       </label>
       <label className="flex flex-col gap-2">
         <span className="label-caps">Contraseña</span>
-        <TextInput
-          type="password"
+        <PasswordInput
           autoComplete="current-password"
           required
           value={password}

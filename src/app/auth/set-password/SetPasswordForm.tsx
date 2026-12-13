@@ -3,7 +3,7 @@
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/Button";
-import { TextInput } from "@/components/assessment/fields";
+import { PasswordInput } from "@/components/ui/PasswordInput";
 import { setPassword } from "./actions";
 
 export function SetPasswordForm() {
@@ -35,11 +35,11 @@ export function SetPasswordForm() {
     <form onSubmit={onSubmit} className="mt-6 flex flex-col gap-4" noValidate>
       <label className="flex flex-col gap-2">
         <span className="label-caps">Nueva contraseña</span>
-        <TextInput type="password" autoComplete="new-password" required value={password} onChange={(e) => setPasswordValue(e.target.value)} />
+        <PasswordInput autoComplete="new-password" required value={password} onChange={(e) => setPasswordValue(e.target.value)} />
       </label>
       <label className="flex flex-col gap-2">
         <span className="label-caps">Repite la contraseña</span>
-        <TextInput type="password" autoComplete="new-password" required value={confirm} onChange={(e) => setConfirm(e.target.value)} />
+        <PasswordInput autoComplete="new-password" required value={confirm} onChange={(e) => setConfirm(e.target.value)} />
       </label>
       <p className="text-xs text-foreground-subtle">Mínimo 12 caracteres, con mayúsculas, minúsculas, dígitos y símbolos.</p>
       {error && (
