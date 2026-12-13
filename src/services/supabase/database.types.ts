@@ -828,6 +828,9 @@ isOneToOne: true
                            },
 "portal_client_pilots":
 { Args: { "p_org": string }; Returns: Json
+                           },
+"project_machine_cap":
+{ Args: { "p": string }; Returns: number
                            }
           }
           Enums: {

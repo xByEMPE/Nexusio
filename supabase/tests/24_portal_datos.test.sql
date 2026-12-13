@@ -17,6 +17,9 @@ insert into public.pilot_profiles (user_id, license_number) values (:'pilot_a', 
 insert into public.assets (organization_id, site_id, kind, name) values (:'org_a', :'site_a', 'wind_turbine', 'WTG-02') returning id as asset_2 \gset
 insert into public.assets (organization_id, site_id, kind, name) values (:'org_a', :'site_a', 'wind_turbine', 'WTG-03') returning id as asset_3 \gset
 insert into public.assets (organization_id, site_id, kind, name) values (:'org_a', :'site_a', 'wind_turbine', 'WTG-04') returning id as asset_4 \gset
+-- Seis turbinas más, para que quepa la licencia de 10 (tope de máquinas)
+insert into public.assets (organization_id, site_id, kind, name)
+  select :'org_a', :'site_a', 'wind_turbine', 'WTG-' || lpad(g::text, 2, '0') from generate_series(5, 10) g;
 
 insert into public.licenses (project_id, package, machines_total, max_controllers)
   values (:'project_a', 'b_integral', 10, 2) returning id as lic_a \gset
@@ -44,6 +47,7 @@ insert into public.pilot_flight_logs (id, user_id, seconds, started_at, source, 
 
 -- Segundo proyecto de A con licencia suspendida: no cuenta en available_active
 insert into public.projects (organization_id, name, code) values (:'org_a', 'Proyecto A2', 'PA2') returning id as project_a2 \gset
+insert into public.project_sites (project_id, site_id) values (:'project_a2', :'site_a');
 insert into public.licenses (project_id, package, machines_total, max_controllers, status)
   values (:'project_a2', 'a_one_stop', 7, 1, 'suspended');
 -- Tercer proyecto de A sin licencia: license null y números en 0

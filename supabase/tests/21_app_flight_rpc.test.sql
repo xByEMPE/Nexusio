@@ -15,7 +15,7 @@ insert into public.project_assignments (project_id, user_id) values (:'project_a
 update public.profiles set full_name = 'Pilota A' where id = :'pilot_a';
 
 insert into public.licenses (project_id, package, machines_total, max_controllers)
-  values (:'project_a', 'b_integral', 4, 2);
+  values (:'project_a', 'b_integral', 1, 2);
 
 -- Piloto: solo RPC
 select tests.login_as(:'pilot_a');

@@ -3,7 +3,7 @@ begin;
 select plan(44);
 
 select w ->> 'org_a' as org_a, w ->> 'project_a' as project_a, w ->> 'project_b' as project_b,
-  w ->> 'site_a' as site_a, w ->> 'asset_a' as asset_a, w ->> 'asset_b' as asset_b,
+  w ->> 'site_a' as site_a, w ->> 'site_b' as site_b, w ->> 'org_b' as org_b, w ->> 'asset_a' as asset_a, w ->> 'asset_b' as asset_b,
   w ->> 'inspection_a' as insp_a, w ->> 'inspection_b' as insp_b,
   w ->> 'tech_a' as tech_a, w ->> 'tech_b' as tech_b
 from (select tests.make_world() as w) s \gset
@@ -32,6 +32,8 @@ $$;
 grant execute on function tests.add_cap(uuid, uuid, char) to authenticated;
 
 insert into public.licenses (project_id, package, machines_total, max_controllers) values (:'project_a', 'b_integral', 2, 2) returning id as lic_a \gset
+-- Proyecto B: una segunda turbina en su parque, para que quepa la licencia de 2 (tope de máquinas)
+insert into public.assets (organization_id, site_id, kind, name) values (:'org_b', :'site_b', 'wind_turbine', 'WTG-02');
 insert into public.licenses (project_id, package, machines_total, max_controllers) values (:'project_b', 'a_three_stop', 2, 2) returning id as lic_b \gset
 
 -- Propiedades de la función
