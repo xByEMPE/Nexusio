@@ -15,7 +15,7 @@ export const FILTER_UTC_OFFSET = "-06:00";
 // ---------------------------------------------------------------------------------------------------------------
 // Autorización
 // ---------------------------------------------------------------------------------------------------------------
-export type ActivityScope = "all" | "projects";
+export type ActivityScope = "all";
 
 /**
  * Qué parte del registro puede pedir cada rol: solo el admin, todo (incluidos los eventos globales). Técnico,
@@ -166,10 +166,6 @@ export function searchOrFilter(ids: string[]): string {
  */
 export function applyActivityQuery<T>(query: T, scope: ActivityScope, f: ActivityFilters, searchIds?: string[]): T {
   let q = query as unknown as FilterQuery;
-  if (scope === "projects") {
-    // Refuerzo de la RLS: el personal no ve eventos globales ni la gestión de usuarios
-    q = q.not("project_id", "is", null).neq("table_name", "project_assignments");
-  }
   if (f.actor) q = q.eq("actor_id", f.actor);
   if (f.entity) q = q.in("table_name", [...tablesForEntity(f.entity)]);
   if (f.action) q = q.eq("action", f.action);

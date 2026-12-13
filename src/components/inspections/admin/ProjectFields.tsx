@@ -16,27 +16,15 @@ type Defaults = {
 };
 
 export function ProjectFields({
-  orgs,
   organizationId,
   defaults = {},
 }: {
-  orgs?: { id: string; name: string }[];
   organizationId?: string;
   defaults?: Defaults;
 }) {
   return (
     <>
-      {orgs && (
-        <SelectField label="Cliente" name="organization_id" required defaultValue={organizationId}>
-          <option value="">Elige…</option>
-          {orgs.map((o) => (
-            <option key={o.id} value={o.id}>
-              {o.name}
-            </option>
-          ))}
-        </SelectField>
-      )}
-      {!orgs && <input type="hidden" name="organization_id" value={organizationId} />}
+      <input type="hidden" name="organization_id" value={organizationId} />
       <label className="flex flex-col gap-2">
         <span className="label-caps">Nombre</span>
         <TextInput name="name" required minLength={2} maxLength={160} defaultValue={defaults.name} />

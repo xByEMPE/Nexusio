@@ -33,7 +33,7 @@ export function DroneModelField({ name, defaultValue }: { name: string; defaultV
 
   return (
     <div className="flex flex-col gap-2">
-      <select aria-label="Modelo de dron" value={select} onChange={(e) => setSelect(e.target.value)} className={selectClass}>
+      <select value={select} onChange={(e) => setSelect(e.target.value)} className={selectClass}>
         <option value="">Sin especificar</option>
         {DRONE_MODELS.map((m) => (
           <option key={m} value={m}>

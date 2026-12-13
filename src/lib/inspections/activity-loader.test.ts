@@ -49,14 +49,6 @@ describe("loadActivityPage: autorización", () => {
     expect(calls).toHaveLength(0);
   });
 
-  it("técnico: la consulta excluye eventos globales y gestión de usuarios", async () => {
-    const { sb, calls } = fakeSb({ change_log: { data: [] } });
-    await loadActivityPage(sb, "projects", {});
-    const log = calls.filter((c) => c.table === "change_log");
-    expect(log).toContainEqual({ table: "change_log", method: "not", args: ["project_id", "is", null] });
-    expect(log).toContainEqual({ table: "change_log", method: "neq", args: ["table_name", "project_assignments"] });
-  });
-
   it("admin: sin restricciones de proyecto", async () => {
     const { sb, calls } = fakeSb({ change_log: { data: [] } });
     await loadActivityPage(sb, "all", {});

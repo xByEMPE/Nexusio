@@ -83,12 +83,6 @@ describe("applyActivityQuery (filtros y paginación por cursor)", () => {
     applyActivityQuery(q, "all", {});
     expect(calls.some(([n]) => n === "not" || n === "neq")).toBe(false);
   });
-  it("técnico (projects): excluye eventos globales y asignaciones", () => {
-    const { q, calls } = recorder();
-    applyActivityQuery(q, "projects", {});
-    expect(calls).toContainEqual(["not", ["project_id", "is", null]]);
-    expect(calls).toContainEqual(["neq", ["table_name", "project_assignments"]]);
-  });
   it("aplica usuario, entidad (varias tablas), acción, proyecto, rango y cursor", () => {
     const { q, calls } = recorder();
     applyActivityQuery(q, "all", { actor: U1, entity: "asset", action: "update", project: P1, from: "2026-11-01", to: "2026-11-20", cursor: 500 });

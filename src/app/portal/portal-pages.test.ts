@@ -200,7 +200,7 @@ describe("portal: secciones del Gerente", () => {
     expect(t).toContain("45 min");
     expect(t).toContain("LIC-1");
     expect(t).toContain("Parque Norte");
-    expect(t).toContain("activo");
+    expect(t).toMatch(/\bactivo\b/);
     expect(t).toContain("inactivo");
     expect(t).not.toMatch(/total/i);
     expect(t).not.toContain("15 h 5 min");
