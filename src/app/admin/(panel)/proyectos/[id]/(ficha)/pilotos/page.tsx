@@ -4,7 +4,7 @@ import { ActionForm, SelectField } from "@/components/inspections/admin/ActionFo
 import { getProject } from "@/lib/admin/project-data";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
-import { assignableUsers, withoutViewers } from "@/lib/inspections/assignable";
+import { assignableUsers, assignedPersonLabel, withoutViewers } from "@/lib/inspections/assignable";
 import { createSessionClient } from "@/services/supabase/server";
 import { assignUser, unassignUser } from "@/app/admin/_actions/projects";
 import { resendAccess } from "@/app/admin/_actions/users";
@@ -17,6 +17,11 @@ export const maxDuration = 300;
 const PLATFORM_LABEL = { admin: "Administrador", technician: "Técnico", service: "Servicio" } as const;
 const PILOT_LABEL = "Piloto (app de vuelo)";
 const MANAGER_LABEL = "Gerente";
+
+function personLabel(platformRole: keyof typeof PLATFORM_LABEL | null, memberRole: string | null): string {
+  const kind = assignedPersonLabel(platformRole, memberRole);
+  return kind === "platform" && platformRole ? PLATFORM_LABEL[platformRole] : kind === "manager" ? MANAGER_LABEL : PILOT_LABEL;
+}
 
 /** Pestaña Pilotos asignados: personal de NEXUS y pilotos del cliente (con su Gerente si también vuela) asignados al proyecto. */
 export default async function ProjectPilotsPage({ params }: { params: Promise<{ id: string }> }) {
@@ -34,7 +39,7 @@ export default async function ProjectPilotsPage({ params }: { params: Promise<{ 
   // Los Lectores registrados en el proyecto también son filas de `project_assignments`: se quitan de esta lista
   // (se gestionan en «Quién ve este proyecto», en Resumen). Solo el admin lee `organization_members`; el resto
   // del personal solo ve su propia asignación, así que nunca recibe filas de Lectores.
-  const [assignedRes, staff, orgPilots, orgViewers] = await Promise.all([
+  const [assignedRes, staff, orgPilots, orgMembers] = await Promise.all([
     sb.from("project_assignments").select("user_id, profiles!project_assignments_user_id_fkey(email, full_name, platform_role)").eq("project_id", id),
     isAdmin
       ? sb.from("profiles").select("id, email, full_name, platform_role").in("platform_role", ["technician", "service"]).eq("is_active", true).order("email")
@@ -49,22 +54,24 @@ export default async function ProjectPilotsPage({ params }: { params: Promise<{ 
           .eq("profiles.is_active", true)
       : null,
     isAdmin
-      ? sb.from("organization_members").select("user_id").eq("organization_id", project.organization_id).eq("role", "client_viewer")
+      ? sb.from("organization_members").select("user_id, role").eq("organization_id", project.organization_id)
       : null,
   ]);
 
   // Si no se pudo saber quién es Lector, no se muestra una lista que podría incluirlos.
-  const viewersFailed = Boolean(orgViewers?.error);
+  const viewersFailed = Boolean(orgMembers?.error);
+  const members = orgMembers?.data ?? [];
+  // Todos los miembros (también desactivados): la etiqueta de cada asignado sale de su membresía.
+  const roleByUser = new Map(members.map((m) => [m.user_id, m.role]));
   const assigned = {
-    data: assignedRes.data && !viewersFailed ? withoutViewers(assignedRes.data, (orgViewers?.data ?? []).map((m) => m.user_id)) : null,
-    error: assignedRes.error ?? orgViewers?.error ?? null,
+    data: assignedRes.data && !viewersFailed ? withoutViewers(assignedRes.data, members.filter((m) => m.role === "client_viewer").map((m) => m.user_id)) : null,
+    error: assignedRes.error ?? orgMembers?.error ?? null,
   };
 
   const assignedSet = new Set((assigned.data ?? []).map((a) => a.user_id));
   const pilots = (orgPilots?.data ?? []).flatMap((m) =>
     m.profiles ? [{ id: m.profiles.id, email: m.profiles.email ?? "", full_name: m.profiles.full_name, is_manager: m.role === "client_manager" }] : [],
   );
-  const flyingManagers = new Set(pilots.filter((u) => u.is_manager).map((u) => u.id));
   const availableStaff = assignableUsers((staff?.data ?? []).map((u) => ({ ...u, email: u.email ?? "" })), pilots, assignedSet);
 
   return (
@@ -80,7 +87,7 @@ export default async function ProjectPilotsPage({ params }: { params: Promise<{ 
                 <div className="truncate font-medium">{a.profiles?.full_name || a.profiles?.email}</div>
                 <div className="text-xs text-foreground-subtle">
                   {a.profiles?.email}
-                  {` · ${a.profiles?.platform_role ? PLATFORM_LABEL[a.profiles.platform_role] : flyingManagers.has(a.user_id) ? MANAGER_LABEL : PILOT_LABEL}`}
+                  {` · ${personLabel(a.profiles?.platform_role ?? null, roleByUser.get(a.user_id) ?? null)}`}
                 </div>
               </div>
               {isAdmin && (

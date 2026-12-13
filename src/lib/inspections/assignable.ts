@@ -33,3 +33,12 @@ export function withoutViewers<A extends { user_id: string }>(assigned: A[], vie
   const viewers = new Set(viewerIds);
   return assigned.filter((a) => !viewers.has(a.user_id));
 }
+
+/**
+ * Etiqueta de una persona asignada a un proyecto: personal de plataforma (tiene rol de plataforma), Gerente del
+ * cliente o piloto. Se decide por la membresía, no por estar activa, así un Gerente desactivado sigue como «Gerente».
+ */
+export function assignedPersonLabel(platformRole: string | null, memberRole: string | null): "platform" | "manager" | "pilot" {
+  if (platformRole !== null) return "platform";
+  return memberRole === "client_manager" ? "manager" : "pilot";
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assignableUsers, isClientFlyer, withoutViewers } from "./assignable";
+import { assignableUsers, assignedPersonLabel, isClientFlyer, withoutViewers } from "./assignable";
 
 const p = (email: string) => ({ id: email.slice(0, 1), email, full_name: null });
 
@@ -41,5 +41,15 @@ describe("withoutViewers", () => {
   it("sin Lectores devuelve la lista tal cual", () => {
     const assigned = [{ user_id: "staff" }];
     expect(withoutViewers(assigned, [])).toEqual(assigned);
+  });
+});
+
+describe("assignedPersonLabel", () => {
+  it("Gerente, piloto y personal de plataforma", () => {
+    expect(assignedPersonLabel(null, "client_manager")).toBe("manager");
+    expect(assignedPersonLabel(null, "client_pilot")).toBe("pilot");
+    expect(assignedPersonLabel(null, null)).toBe("pilot");
+    expect(assignedPersonLabel("technician", null)).toBe("platform");
+    expect(assignedPersonLabel("technician", "client_manager")).toBe("platform");
   });
 });

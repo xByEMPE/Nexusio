@@ -45,3 +45,18 @@ describe("appPresenceLabel: versión", () => {
     expect(appPresenceLabel(seen("2026-12-12T10:00:00Z", "v4.1", null), NOW)).toBe("Hace 2 h · v4.1");
   });
 });
+
+describe("appPresenceLabel: tope y fecha ilegible", () => {
+  const now = new Date("2026-12-13T12:00:00Z");
+  const at = (iso: string) => ({ app_last_seen_at: iso, app_version: null, app_device: null });
+  it("de 30 a 364 días, en meses", () => {
+    expect(appPresenceLabel(at("2026-11-01T12:00:00Z"), now)).toBe("Hace 1 mes");
+    expect(appPresenceLabel(at("2026-08-13T12:00:00Z"), now)).toBe("Hace 4 meses");
+  });
+  it("desde 365 días, «Hace más de un año»", () => {
+    expect(appPresenceLabel(at("2025-11-01T12:00:00Z"), now)).toBe("Hace más de un año");
+  });
+  it("fecha ilegible y sin versión ni equipo → «Uso sin fecha»", () => {
+    expect(appPresenceLabel(at("no-es-fecha"), now)).toBe("Uso sin fecha");
+  });
+});
