@@ -85,3 +85,16 @@ def test_legacy_entry_without_ids(tmp_path):
     item = pending.load(base_dir=tmp_path)[0]
     assert (item.folder, item.asset, item.status) == ("C:/a", "WTG 25", "ready")
     assert (item.project_id, item.asset_id, item.user) == ("", "", "")
+
+
+def test_owner_of_entry_is_not_replaced_by_another_user(tmp_path):
+    """La jornada es de quien la armó: otra cuenta no se queda con la entrada al escribirla."""
+    folder = tmp_path / "WTG 25"
+    pending.save_status(folder, "P", "WTG-01", "ready", base_dir=tmp_path, project_id="p1", asset_id="a1",
+                        user="tec@nexus.test")
+    pending.save_status(folder, "P", "WTG-01", "interrupted", base_dir=tmp_path, user="otro@nexus.test")
+    assert pending.load(base_dir=tmp_path)[0].user == "tec@nexus.test"
+    other = tmp_path / "WTG 26"  # sin dueño todavía: lo toma
+    pending.save_status(other, "P", "WTG-02", "interrupted", base_dir=tmp_path)
+    pending.save_status(other, "P", "WTG-02", "ready", base_dir=tmp_path, user="Otro@Nexus.Test")
+    assert pending.load(base_dir=tmp_path)[1].user == "otro@nexus.test"

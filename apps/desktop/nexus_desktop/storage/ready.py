@@ -172,14 +172,20 @@ def register_ready(state, keep_existing: bool = False, user: str = "") -> Path:
     para subir»: con el proyecto y la máquina elegidos al importar (nombres e ids) y el correo de
     `user` (la jornada es de quien la armó); sin máquina, solo con el nombre de la turbina.
     `keep_existing`: si la carpeta ya figura en la lista (p. ej. con una subida interrumpida) se deja
-    su estado. Puede lanzar ReadyError u OSError."""
+    su estado; con máquina elegida se actualizan igual sus nombres e ids, para que la entrada nunca
+    apunte a otra máquina que la del archivo recién guardado. Puede lanzar ReadyError u OSError."""
     path = save_ready(state)
     folder = Path(state.wtg.path)
-    if keep_existing and any(pending.key(e.folder) == pending.key(folder) for e in pending.load()):
-        return path
     project, asset = getattr(state, "project", None), getattr(state, "asset", None)
+    status = STATUS_READY
+    if keep_existing:
+        existing = next((e for e in pending.load() if pending.key(e.folder) == pending.key(folder)), None)
+        if existing is not None:
+            if project is None or asset is None:
+                return path
+            status = existing.status
     pending.save_status(folder, project.name if project is not None else "",
-                        asset.name if asset is not None else (state.turbine_name or folder.name), STATUS_READY,
+                        asset.name if asset is not None else (state.turbine_name or folder.name), status,
                         project_id=project.id if project is not None else "",
                         asset_id=asset.id if asset is not None else "", user=user)
     return path

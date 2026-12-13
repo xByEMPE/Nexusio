@@ -31,6 +31,8 @@ LOAD_ERROR = "No se pudo leer la inspección guardada. Abre la carpeta de nuevo 
 LIST_ERROR = "No se pudo actualizar la lista de inspecciones pendientes."
 NO_DATA = "Sin datos guardados: vuelve a importar la carpeta"
 NO_MACHINE = "Sin máquina elegida: vuelve a importar la carpeta"
+OTHER_USER = ("Esta máquina está en la jornada de otra cuenta: inicia sesión con esa cuenta para "
+              "subirla.")
 MACHINE_GONE = ("La máquina de esta inspección no está en la lista del proyecto guardada. Descarga la "
                 "lista de nuevo o vuelve a importar la carpeta.")
 PROJECT_TEXT = "Proyecto: {name}"
@@ -253,6 +255,8 @@ class StartScreen(Screen):
         for entry in items:
             label = " · ".join(x for x in (entry.project, entry.asset) if x)
             has_data = ready.find_file(Path(entry.folder)) is not None
+            if has_data and not entry.asset_id:
+                self._recover_machine(entry)
             blocked = entry.status == "blocked"
             has_data = has_data and not blocked
             if blocked or (has_data and entry.asset_id):
@@ -313,6 +317,27 @@ class StartScreen(Screen):
         self._set_status("")
         self._fill_pending()
 
+    def _recover_machine(self, entry: pending.PendingUpload) -> None:
+        """Entrada anterior a la jornada (sin ids) con nombres de proyecto y máquina: si coinciden
+        (normalizados) con un único proyecto de la lista guardada del usuario y una única máquina en
+        él, se le asignan sus ids (y se guardan). Si no, queda sin máquina."""
+        user = self.app.workday_user()
+        if not (user and entry.project and entry.asset):
+            return
+        projects = [c for c in project_cache.list_cached(user) if _norm(c.project.name) == _norm(entry.project)]
+        if len(projects) != 1:
+            return
+        assets = [a for a in projects[0].assets if _norm(a.name) == _norm(entry.asset)]
+        if len(assets) != 1:
+            return
+        entry.project_id, entry.asset_id = projects[0].project.id, assets[0].id
+        entry.user = entry.user or user.casefold()
+        try:
+            pending.save_status(Path(entry.folder), entry.project, entry.asset, entry.status,
+                                project_id=entry.project_id, asset_id=entry.asset_id, user=entry.user)
+        except OSError as exc:  # se usa igual en memoria; se reintenta al volver al Inicio
+            log.warning("No se pudo guardar la máquina recuperada (%s)", type(exc).__name__)
+
     def _machine_of(self, entry: pending.PendingUpload):
         """Proyecto y máquina de una entrada de la jornada, de la lista guardada de su usuario."""
         user = entry.user or self.app.workday_user()
@@ -332,7 +357,11 @@ class StartScreen(Screen):
         if self._can_resume() and _same(state.wtg.path, folder):
             self.app.show_upload()  # es la que está en memoria: se conserva tal cual
             return
-        project, asset = self._machine_of(self._entries[item])
+        entry = self._entries[item]
+        if entry.user and entry.user != self.app.workday_user().casefold():
+            self._set_status(OTHER_USER, error=True)  # la jornada es de quien la armó
+            return
+        project, asset = self._machine_of(entry)
         if asset is None:
             self._set_status(MACHINE_GONE, error=True)
             return
@@ -434,6 +463,11 @@ class StartScreen(Screen):
             self.app.show(ImportScreen)
 
         self._guard_current(proceed)
+
+
+def _norm(name: str) -> str:
+    """Nombre normalizado (minúsculas, solo letras y números), como en la detección de la máquina."""
+    return "".join(c for c in name.casefold() if c.isalnum())
 
 
 def _same(a, b) -> bool:

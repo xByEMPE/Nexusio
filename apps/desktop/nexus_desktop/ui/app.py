@@ -239,7 +239,12 @@ class App(tk.Tk):
 
     def remember_user(self, email: str) -> None:
         """Tras entrar: el correo pasa a ser el último usuario (con su último proyecto si es el
-        mismo). Un fallo al escribir no impide trabajar."""
+        mismo). Con otra cuenta se olvida la máquina en memoria (era de la jornada del usuario
+        anterior: no se sube con otra cuenta); el trabajo local se conserva. Un fallo al escribir no
+        impide trabajar."""
+        previous = project_cache.last_user()
+        if previous is not None and previous.casefold() != email.casefold():
+            self.state.project = self.state.asset = None
         try:
             project_cache.set_last_user(email)
         except OSError as exc:

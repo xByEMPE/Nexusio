@@ -85,8 +85,9 @@ def load(base_dir: Path | None = None) -> list[PendingUpload]:
 
 def save_status(folder: Path, project: str, asset: str, status: str, base_dir: Path | None = None, *,
                 project_id: str = "", asset_id: str = "", user: str = "") -> None:
-    """Crea o actualiza la entrada de `folder` (se conserva su lugar en la lista). Los ids y el
-    usuario vacíos conservan los ya guardados (la pantalla de subida escribe sin ellos)."""
+    """Crea o actualiza la entrada de `folder` (se conserva su lugar en la lista). Los ids vacíos
+    conservan los ya guardados (la pantalla de subida escribe sin ellos). El usuario guardado no se
+    reemplaza nunca: la jornada es de quien la armó (otra cuenta no se queda con la entrada)."""
     path = _path(base_dir)
     entry = PendingUpload(str(folder), project, asset, status, datetime.now().isoformat(timespec="seconds"),
                           project_id, asset_id, user.casefold())
@@ -96,7 +97,7 @@ def save_status(folder: Path, project: str, asset: str, status: str, base_dir: P
             if key(item.folder) == key(folder):
                 entry.project_id = entry.project_id or item.project_id
                 entry.asset_id = entry.asset_id or item.asset_id
-                entry.user = entry.user or item.user
+                entry.user = item.user or entry.user
                 items[n] = entry
                 break
         else:

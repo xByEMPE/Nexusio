@@ -331,6 +331,85 @@ def test_upload_now_with_session_goes_straight_to_upload(app, tmp_path):
     assert isinstance(app.current, UploadScreen)
 
 
+def test_upload_now_updates_machine_of_existing_entry(app, tmp_path):
+    """La carpeta ya estaba en la jornada como WTG-01; se reimporta como WTG-02 y se procesa:
+    «Subir ahora» (y cancelar el login) deja la entrada con la máquina nueva y su estado."""
+    folder, _ = save_for_later(app, tmp_path)
+    pending.save_status(folder, "Parque Norte", "WTG-01", "interrupted")
+    state = processed(app, tmp_path)
+    state.asset, state.turbine_name = ASSETS[1], "WTG-02"
+    screen = app.show(VerificationScreen)
+    app.tasks.pump()
+    screen.continue_button.invoke()
+    screen.upload_now_button.invoke()
+    assert isinstance(app.current, LoginScreen)
+    app.current.cancel_button.invoke()
+    entry = pending.load()[0]
+    assert (entry.project_id, entry.asset_id, entry.asset, entry.status) == ("p1", "a2", "WTG-02", "interrupted")
+
+
+def test_login_with_another_account_forgets_previous_machine(app, tmp_path):
+    state = processed(app, tmp_path)
+    app.show_initial()
+    app.session_button.invoke()
+    login_through_screen(app, email="otro@nexus.test")
+    assert app.state is state and state.sections  # el trabajo local no se pierde
+    assert state.project is None and state.asset is None  # pero la máquina era de la otra cuenta
+    assert app.current.resume_button.winfo_manager() == ""
+
+
+def test_login_with_same_account_keeps_machine(app, tmp_path):
+    state = processed(app, tmp_path)
+    app.show_initial()
+    app.session_button.invoke()
+    login_through_screen(app, email="TEC@nexus.test")
+    assert state.project is PROJECT and state.asset is ASSETS[0]
+
+
+def test_entry_of_another_account_is_not_uploaded(app, tmp_path):
+    folder, _ = save_for_later(app, tmp_path)
+    pending.save_status(folder, "Parque Norte", "WTG-01", "ready", user="otro@nexus.test")  # dueño: tec
+    entry = pending.load()[0]
+    assert entry.user == USER
+    raw = json.loads(Path(pending._path(None)).read_text(encoding="utf-8"))
+    raw[0]["user"] = "otro@nexus.test"  # entrada armada por otra cuenta en este equipo
+    Path(pending._path(None)).write_text(json.dumps(raw), encoding="utf-8")
+    app.session.login(USER, "x")
+    app.show_initial()
+    select_pending(app, app.current)
+    app.current.upload_pending_button.invoke()
+    app.tasks.pump()
+    assert isinstance(app.current, StartScreen)
+    assert "otra cuenta" in app.current.status_label.cget("text")
+
+
+def test_legacy_entry_with_names_recovers_machine(app, tmp_path):
+    state = processed(app, tmp_path)
+    ready.save_ready(state)
+    pending.save_status(state.wtg.path, "parque norte", "WTG 01", "interrupted")  # anterior: sin ids
+    app.state = AppState()
+    app.show_initial()
+    assert pending_rows(app.current) == [(shown(state.wtg.path), "parque norte · WTG 01", "Subida interrumpida")]
+    entry = pending.load()[0]
+    assert (entry.project_id, entry.asset_id, entry.user) == ("p1", "a1", USER)  # se guardan
+    select_pending(app, app.current)
+    app.current.upload_pending_button.invoke()
+    app.tasks.pump()
+    assert isinstance(app.current, LoginScreen)
+    login_through_screen(app)
+    assert isinstance(app.current, UploadScreen) and app.state.asset.id == "a1"
+
+
+def test_legacy_entry_with_unknown_names_keeps_no_machine(app, tmp_path):
+    state = processed(app, tmp_path)
+    ready.save_ready(state)
+    pending.save_status(state.wtg.path, "Otro parque", "WTG-01", "interrupted")
+    app.state = AppState()
+    app.show_initial()
+    assert pending_rows(app.current) == [(shown(state.wtg.path), "Otro parque · WTG-01", NO_MACHINE)]
+    assert pending.load()[0].asset_id == ""
+
+
 # --- reanudar la subida de lo que está en memoria -------------------------------------------------
 
 def test_resume_button_goes_to_upload_after_login(app, tmp_path):
