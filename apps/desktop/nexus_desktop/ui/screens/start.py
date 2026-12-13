@@ -255,7 +255,7 @@ class StartScreen(Screen):
         tree.delete(*tree.get_children())
         self._pending_rows = {}
         self._no_data = set()
-        self._blocked = set()  # inspección en eliminación: ni subir ni reimportar, solo quitar
+        self._blocked = set()  # en eliminación o aprobada: ni subir ni reimportar, solo quitar
         self._entries: dict[str, pending.PendingUpload] = {}
         owner = self.app.workday_user().casefold()
         # La jornada es de quien la armó: solo las del último usuario (y las anteriores, sin usuario).
@@ -265,7 +265,7 @@ class StartScreen(Screen):
             has_data = ready.find_file(Path(entry.folder)) is not None
             if has_data and not entry.asset_id:
                 self._recover_machine(entry)
-            blocked = entry.status == "blocked"
+            blocked = entry.status in pending.TERMINAL_STATUSES
             has_data = has_data and not blocked
             if blocked or (has_data and entry.asset_id):
                 status = pending.status_text(entry.status)

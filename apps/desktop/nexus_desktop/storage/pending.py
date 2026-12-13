@@ -6,7 +6,7 @@ nombres y los ids del proyecto y la máquina elegidos al importar y el correo de
 minúsculas: la jornada es de quien la armó), la subida al empezar cada máquina (`in_progress`) y
 al terminarla (completa: se quita; si no, el estado de `nexus.batch.outcome`: `cancelled`,
 `errors`, `interrupted`, `blocked` (inspección en eliminación o sin permiso en Storage: no se
-reintenta), `partial` si se omitieron fotos dañadas, `closed` (NEXUS cerró la máquina),
+reintenta), `approved` (inspección ya aprobada: tampoco se reintenta), `partial` si se omitieron fotos dañadas, `closed` (NEXUS cerró la máquina),
 `not_allowed` (la cuenta ya no puede cargar en el proyecto) o `incomplete` (NEXUS rechazó el
 cierre)). Solo guarda la ruta de la carpeta WTG, los nombres y los ids del proyecto y la turbina,
 el correo, el estado y la fecha: nunca tokens ni datos de la sesión. Las entradas anteriores (sin
@@ -22,7 +22,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 
-from nexus_desktop.nexus.projects import CLOSED_TEXT, NOT_ALLOWED_TEXT
+from nexus_desktop.nexus.projects import CLOSED_TEXT, LOCKED_TEXT, NOT_ALLOWED_TEXT
 from nexus_desktop.storage import jsonio
 
 FILE_NAME = "pending.json"
@@ -37,7 +37,11 @@ STATUS_TEXT = {
     "closed": CLOSED_TEXT,
     "not_allowed": NOT_ALLOWED_TEXT,
     "incomplete": "NEXUS rechazó el cierre: faltan secciones.",
+    "approved": LOCKED_TEXT,
 }
+# Terminales: reintentar no sirve. No se ofrece subir ni reimportar (solo quitar) ni entran en
+# «Subir todas».
+TERMINAL_STATUSES = frozenset({"blocked", "approved"})
 _FIELDS = ("folder", "project", "asset", "status", "updated_at", "project_id", "asset_id", "user")
 _lock = threading.Lock()  # la escriben el hilo de Tk y el de la subida
 

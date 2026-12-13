@@ -40,7 +40,7 @@ def err(code: str) -> dict:
     (None, UploadNotAllowed(), "not_allowed"),
     (None, StorageForbidden("sin permiso"), "blocked"),
     (None, InspectionDeleting("se está eliminando"), "blocked"),  # terminal, como el código del reporte
-    (None, InspectionLocked(LOCKED_TEXT), "blocked"),  # aprobada: terminal, no detiene la jornada
+    (None, InspectionLocked(LOCKED_TEXT), "approved"),  # aprobada: terminal, no detiene la jornada
     # problemas de esa máquina (datos guardados ilegibles, fuera de la lista): no detienen la jornada
     (None, ready.ReadyError("El archivo está dañado."), "errors"),
     (None, MachineGone(), "errors"),
@@ -236,6 +236,10 @@ def test_workday_entries_are_the_owners_uploadable_ones(tmp_path):
     legacy = tmp_path / "vieja"
     pending.save_status(legacy, "P", "WTG 25", "ready")  # sin ids
     pending.save_status(Path(entries[1].folder), "", "", "blocked")  # se está eliminando: no se reintenta
+    approved = tmp_path / "aprobada"  # ya aprobada en NEXUS: tampoco se reintenta
+    state = make_state(tmp_path, name="aprobada")
+    ready.save_ready(state)
+    pending.save_status(approved, "P", "WTG-03", "approved", project_id="p1", asset_id="a3", user=USER)
     nodata = tmp_path / "sin datos"  # sin el JSON de la carpeta: hay que reimportarla
     pending.save_status(nodata, "P", "WTG-03", "ready", project_id="p1", asset_id="a3", user=USER)
     assert [e.asset for e in batch.workday_entries("TEC@nexus.test")] == ["WTG-01"]

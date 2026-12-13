@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from nexus_desktop.nexus.projects import (LOCKED_TEXT, InspectionClosed, InspectionDeleting, InspectionLocked,
+from nexus_desktop.nexus.projects import (InspectionClosed, InspectionDeleting, InspectionLocked,
                                           UploadNotAllowed)
 from nexus_desktop.nexus.upload import StorageForbidden
 from nexus_desktop.nexus.uploader import UploadReport
@@ -44,8 +44,10 @@ def outcome(report: UploadReport | None, exc: BaseException | None) -> str | Non
             return "closed"
         if isinstance(exc, UploadNotAllowed):
             return "not_allowed"
-        if isinstance(exc, (StorageForbidden, InspectionDeleting, InspectionLocked)):
-            return "blocked"  # terminal (sin permiso en Storage, en eliminación o aprobada)
+        if isinstance(exc, InspectionLocked):
+            return "approved"  # terminal: ya aprobada en NEXUS
+        if isinstance(exc, (StorageForbidden, InspectionDeleting)):
+            return "blocked"  # terminal: sin permiso en Storage o en eliminación
         if isinstance(exc, (ready.ReadyError, MachineGone)):
             return "errors"  # problema de los datos de esa máquina: se sigue con la próxima
         return "interrupted"  # transitorio (red, sesión, disco): se detiene y se reintenta
@@ -77,12 +79,12 @@ class BatchResult:
 
 def workday_entries(owner: str) -> list[pending.PendingUpload]:
     """Las máquinas de la jornada de `owner` que «Subir todas» sube: con proyecto y máquina
-    elegidos, con sus datos guardados en la carpeta y sin bloquear (en eliminación)."""
+    elegidos, con sus datos guardados en la carpeta y sin estado terminal (en eliminación o aprobada)."""
     owner = owner.casefold()
     if not owner:
         return []
     return [e for e in pending.load()
-            if e.user == owner and e.project_id and e.asset_id and e.status != "blocked"
+            if e.user == owner and e.project_id and e.asset_id and e.status not in pending.TERMINAL_STATUSES
             and ready.find_file(Path(e.folder)) is not None]
 
 
@@ -117,8 +119,6 @@ def _message(status: str | None, exc: BaseException | None) -> str:
     """Texto del resultado de una máquina: el de su estado o, si se sabe, la causa legible."""
     if status is None:
         return UPLOADED_TEXT
-    if isinstance(exc, InspectionLocked):
-        return LOCKED_TEXT
     if isinstance(exc, (ready.ReadyError, MachineGone)):
         return str(exc)
     return pending.status_text(status)

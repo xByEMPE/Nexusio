@@ -431,7 +431,7 @@ def test_generic_error_shows_spanish_message_and_retry(app, monkeypatch):
 
 @pytest.mark.parametrize("exc, expected, kept", [
     (InspectionLocked("La inspección de esta turbina ya está aprobada; no se pueden subir más fotos."),
-     "ya está aprobada", "blocked"),  # aprobada: terminal
+     "ya está aprobada", "approved"),  # aprobada: terminal
     (InspectionError("No se pudo crear la inspección de esta turbina."), "No se pudo crear la inspección",
      "interrupted"),
     (OSError(28, "No space left on device"), "disco", "interrupted"),
@@ -884,6 +884,33 @@ def test_start_lists_only_current_user_entries(app, tmp_path, monkeypatch):
     screen._poll()
     assert [p.asset for p in pending.load()] == ["WTG-09", "WTG 30"]  # solo se subió la de tec
     assert folders[0] != other
+
+
+def test_start_shows_approved_entry_as_terminal(app, tmp_path):
+    """Una máquina ya aprobada en NEXUS se muestra con su texto, no se ofrece subir ni reimportar
+    (solo quitar) y no entra en «Subir todas»."""
+    folders = make_workday(app, tmp_path, n=1)
+    pending.save_status(folders[0], PROJECT.name, "WTG-01", "approved")
+    start = app.show(StartScreen)
+    app.tasks.pump()
+    assert [r[-1] for r in tree_rows(start.pending_tree)] == [
+        "La inspección de esta turbina ya está aprobada; no se pueden subir más fotos."]
+    start.pending_tree.selection_set(start.pending_tree.get_children()[0])
+    app.update()
+    assert start.upload_pending_button.instate(["disabled"]) and start.reimport_button.instate(["disabled"])
+    assert start.remove_pending_button.instate(["!disabled"])
+    assert start.upload_all_button.instate(["disabled"])
+
+
+def test_workday_approved_machine_stays_and_others_go_on(app, tmp_path, monkeypatch):
+    make_workday(app, tmp_path, n=2)
+    fake = FakeUpload(error=[InspectionLocked("La inspección de esta turbina ya está aprobada; no se pueden "
+                                              "subir más fotos."), None])
+    screen = show_workday(app, monkeypatch, fake)
+    assert len(fake.calls) == 2
+    assert [row[-1] for row in tree_rows(screen.tree)] == [
+        "La inspección de esta turbina ya está aprobada; no se pueden subir más fotos.", "Subida"]
+    assert [(p.asset, p.status) for p in pending.load()] == [("WTG-01", "approved")]
 
 
 def test_start_upload_all_needs_an_entry_with_machine(app, tmp_path):

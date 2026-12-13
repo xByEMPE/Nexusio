@@ -67,6 +67,9 @@ def test_workday_status_texts():
     assert pending.status_text("closed") == CLOSED_TEXT
     assert pending.status_text("not_allowed") == NOT_ALLOWED_TEXT
     assert pending.status_text("incomplete") == "NEXUS rechazó el cierre: faltan secciones."
+    assert pending.status_text("approved") == ("La inspección de esta turbina ya está aprobada; no se pueden "
+                                               "subir más fotos.")
+    assert pending.TERMINAL_STATUSES == {"blocked", "approved"}
 
 
 def test_pending_keeps_ids_and_user(tmp_path):
