@@ -15,7 +15,7 @@ import { deleteAsset, upsertAsset } from "./catalog";
 const ID = "11111111-1111-4111-8111-111111111111";
 const SITE = "22222222-2222-4222-8222-222222222222";
 
-function client(opts: { asset?: unknown; count?: number; delError?: { code: string } | null; delRows?: unknown[] }) {
+function client(opts: { asset?: unknown; count?: number; delError?: { code: string; message?: string; details?: string } | null; delRows?: unknown[] }) {
   const del = vi.fn();
   const upsert = vi.fn().mockResolvedValue({ error: null });
   const sb = {
@@ -70,6 +70,15 @@ describe("deleteAsset", () => {
     m.createSessionClient.mockResolvedValue(client({ asset, delError: { code: "23503" } }));
     expect(await deleteAsset(ID, "WTG-01")).toEqual({ ok: false, message: ASSET_HAS_INSPECTIONS });
   });
+  it("licencia de 60 máquinas en un proyecto del parque: pide bajarla antes de quitar la turbina", async () => {
+    const sb = client({ asset, delError: { code: "P0001", message: "machines_under_license", details: "60" } });
+    m.createSessionClient.mockResolvedValue(sb);
+    expect(await deleteAsset(ID, "WTG-01")).toEqual({
+      ok: false,
+      message: "La licencia de este proyecto cuenta 60 máquinas; bájala antes de quitar esta turbina.",
+    });
+    expect(m.revalidatePath).not.toHaveBeenCalled();
+  });
   it("sin inspecciones: borra y revalida sitio, sitios y portal", async () => {
     const sb = client({ asset });
     m.createSessionClient.mockResolvedValue(sb);
@@ -103,5 +112,25 @@ describe("upsertAsset: Buje fuera de contrato", () => {
     const payload = sb.upsert.mock.calls[0]![0];
     expect(payload).not.toHaveProperty("hub_height_m");
     expect(payload.blade_length_m).toBe(52);
+  });
+});
+
+describe("upsertAsset: mover la turbina a otro parque", () => {
+  it("licencia de 60 máquinas en el proyecto del parque de origen: mismo mensaje que al borrar", async () => {
+    const site = { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { id: SITE, organization_id: SITE } }) }) }) };
+    const err = { code: "P0001", message: "machines_under_license", details: "60" };
+    m.createSessionClient.mockResolvedValue({
+      from: (t: string) =>
+        t === "sites" ? site : { update: () => ({ eq: () => ({ select: async () => ({ data: null, error: err }) }) }) },
+    });
+    const fd = new FormData();
+    fd.set("id", ID);
+    fd.set("site_id", SITE);
+    fd.set("kind", "wind_turbine");
+    fd.set("name", "WTG-01");
+    expect(await upsertAsset(fd)).toEqual({
+      ok: false,
+      message: "La licencia de este proyecto cuenta 60 máquinas; bájala antes de quitar esta turbina.",
+    });
   });
 });

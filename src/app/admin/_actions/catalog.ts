@@ -7,6 +7,7 @@ import { adminRoutes } from "@/lib/admin/routes";
 import { dbErrorMessage, fail, requireAdminAction, type ActionResult } from "@/lib/inspections/admin-action";
 import { ASSET_HAS_INSPECTIONS } from "@/lib/inspections/asset-messages";
 import { optNum, optStr } from "@/lib/inspections/form";
+import { machineCapErrorMessage } from "@/lib/inspections/license-rules";
 import { latestInspectionPositions } from "@/lib/inspections/map";
 import { createSessionClient } from "@/services/supabase/server";
 
@@ -88,7 +89,14 @@ export async function upsertAsset(fd: FormData): Promise<ActionResult> {
   let assetId = id;
   if (id) {
     const { data, error } = await sb.from("assets").update(row).eq("id", id).select("id");
-    if (error) return fail(error.code === "23505" ? DUP_ASSET : dbErrorMessage(error, "No se pudo guardar el activo."));
+    if (error) {
+      // Mover la turbina a otro parque baja el tope de los proyectos del parque de origen.
+      return fail(
+        error.code === "23505"
+          ? DUP_ASSET
+          : (machineCapErrorMessage(error, "turbine") ?? dbErrorMessage(error, "No se pudo guardar el activo.")),
+      );
+    }
     if (!data?.length) return fail("No se encontró el activo.");
   } else {
     const { data, error } = await sb.from("assets").insert(row).select("id").single();
@@ -133,7 +141,13 @@ export async function deleteAsset(id: string, confirmName: string): Promise<Acti
   if ((count ?? 0) > 0) return fail(ASSET_HAS_INSPECTIONS);
 
   const { data, error } = await sb.from("assets").delete().eq("id", id).select("id");
-  if (error) return fail(error.code === "23503" ? ASSET_HAS_INSPECTIONS : dbErrorMessage(error, "No se pudo eliminar el activo.", "delete"));
+  if (error) {
+    return fail(
+      error.code === "23503"
+        ? ASSET_HAS_INSPECTIONS
+        : (machineCapErrorMessage(error, "turbine") ?? dbErrorMessage(error, "No se pudo eliminar el activo.", "delete")),
+    );
+  }
   if (!data?.length) return fail("No se encontró el activo; quizá ya se eliminó.");
   revalidateCatalog(asset.site_id);
   revalidatePath(adminRoutes.projects);

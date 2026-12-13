@@ -6,6 +6,7 @@ import { AssignmentSchema, InspectionInputSchema, ProjectInputSchema } from "@/c
 import { adminRoutes } from "@/lib/admin/routes";
 import { dbErrorMessage, fail, requireAdminAction, type ActionResult } from "@/lib/inspections/admin-action";
 import { optStr, parseContacts } from "@/lib/inspections/form";
+import { machineCapCode, machineCapDetail, machineCapErrorMessage } from "@/lib/inspections/license-rules";
 import { revalidateProjectPaths } from "@/lib/inspections/revalidate";
 import { createSessionClient } from "@/services/supabase/server";
 
@@ -103,7 +104,24 @@ export async function unlinkProjectSite(fd: FormData): Promise<ActionResult> {
     .delete()
     .eq("project_id", parsed.data.project_id)
     .eq("site_id", parsed.data.site_id);
-  if (error) return fail(dbErrorMessage(error, "No se pudo quitar el sitio."));
+  if (error) {
+    // Licencia viva que cuenta más máquinas que las que quedarían: N sale del detalle o de la licencia.
+    if (machineCapCode(error)) {
+      let total: number | null = null;
+      if (machineCapDetail(error) === null) {
+        const { data: lic } = await sb
+          .from("licenses")
+          .select("machines_total")
+          .eq("project_id", parsed.data.project_id)
+          .neq("status", "finished")
+          .maybeSingle();
+        total = lic?.machines_total ?? null;
+      }
+      const capMessage = machineCapErrorMessage(error, "park", total);
+      if (capMessage) return fail(capMessage);
+    }
+    return fail(dbErrorMessage(error, "No se pudo quitar el sitio."));
+  }
   revalidateProject(parsed.data.project_id);
   return { ok: true };
 }
