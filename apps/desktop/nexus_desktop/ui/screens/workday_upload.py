@@ -19,7 +19,7 @@ from pathlib import Path
 from tkinter import ttk
 
 from nexus_desktop.config import resolve_exiftool
-from nexus_desktop.nexus.batch import UPLOADED_TEXT, BatchResult, upload_all, workday_entries
+from nexus_desktop.nexus.batch import BatchResult, MachineGone, upload_all, workday_entries
 from nexus_desktop.nexus.session import SessionLost
 from nexus_desktop.nexus.uploader import upload_inspection
 from nexus_desktop.storage import pending, project_cache, ready
@@ -44,14 +44,8 @@ SOME_LEFT = ("Subidas {n} de {total} máquinas. Las demás siguen en la jornada 
 CONTINUE = "Lo ya subido queda guardado: pulsa «Subir todas» y se continúa sin duplicar nada."
 STOPPED = "La subida se detuvo en {name}: {reason} Las que faltan siguen en la jornada."
 CANCELLED = "Subida cancelada. " + CONTINUE
-MACHINE_GONE = ("La máquina no está en la lista del proyecto guardada. Descarga la lista de nuevo o "
-                "vuelve a importar la carpeta.")
 FAILED = "No se pudo completar la subida de la jornada. " + CONTINUE
 PATH_LIMIT = 44
-
-
-class MachineGone(Exception):
-    """La máquina de la entrada ya no está en la lista guardada del proyecto."""
 
 
 class WorkdayUploadScreen(Screen):
@@ -63,6 +57,7 @@ class WorkdayUploadScreen(Screen):
         self._poll_job: str | None = None
         self.running = False
         self.log_lines: list[str] = []
+        self._uploaded: list[str] = []  # carpetas ya subidas en esta corrida (las escribe el hilo)
         self._rows: dict[str, str] = {}  # clave de la carpeta -> item del árbol
 
         ttk.Label(self, text=TITLE, style="Title.TLabel").pack(anchor="w")
@@ -154,6 +149,12 @@ class WorkdayUploadScreen(Screen):
         total = len(entries)
         last_error: list[BaseException] = []
         put = self._queue.put
+        uploaded = self._uploaded = []
+
+        def on_result(result: BatchResult) -> None:
+            if result.status is None:  # se anota aquí: sirve aunque la corrida termine con un fallo
+                uploaded.append(result.folder)
+            put(("result", result, None))
 
         def upload_one(entry: pending.PendingUpload):
             last_error.clear()  # solo cuenta el fallo de la máquina en la que se detuvo
@@ -165,7 +166,7 @@ class WorkdayUploadScreen(Screen):
                 cached = project_cache.load(entry.user, entry.project_id)
                 asset = next((a for a in cached.assets if a.id == entry.asset_id), None) if cached else None
                 if asset is None:
-                    raise MachineGone(MACHINE_GONE)
+                    raise MachineGone()
                 state.project, state.asset = cached.project, asset
                 plan = build_upload_plan(state)
                 index = LocalIndex(Path(entry.folder))
@@ -177,7 +178,7 @@ class WorkdayUploadScreen(Screen):
                 raise
 
         def work() -> tuple[list[BatchResult], BaseException | None]:
-            results = upload_all(entries, upload_one, lambda r: put(("result", r, None)), cancel)
+            results = upload_all(entries, upload_one, on_result, cancel)
             stopped = last_error[0] if results and results[-1].status == "interrupted" and last_error else None
             return results, stopped
 
@@ -226,12 +227,13 @@ class WorkdayUploadScreen(Screen):
         self._poll()
         self.running = False
         results, stopped = value
+        # Antes de salir (también al login): lo subido no debe volver a la jornada desde la memoria.
+        self._forget_uploaded_in_memory()
         if isinstance(stopped, SessionLost):  # se vuelve a entrar; lo subido queda guardado
             self.app.session_lost()
             return
         self.detail_label.configure(text="")
         uploaded = [r for r in results if r.status is None]
-        self._forget_uploaded_in_memory(uploaded)
         total = self._total
         last = results[-1] if results else None
         if last is not None and last.status == "not_allowed":
@@ -252,17 +254,19 @@ class WorkdayUploadScreen(Screen):
         self._poll()
         self.running = False
         log.warning("«Subir todas» falló (%s)", type(exc).__name__)
+        self._forget_uploaded_in_memory()
         self._set_status(FAILED, TOKENS["critical"])
         self.entries = workday_entries(self.owner)
         self._set_buttons(running=False)
 
-    def _forget_uploaded_in_memory(self, uploaded: list[BatchResult]) -> None:
-        """Si la máquina en memoria (la de «Continuar la subida») ya se subió, se olvida su carpeta."""
+    def _forget_uploaded_in_memory(self) -> None:
+        """Si la máquina en memoria (la de «Continuar la subida») ya se subió, se olvida su carpeta:
+        si no, al volver al Inicio su guardado la devolvería a la jornada como «Lista para subir»."""
         state = self.app.state
         if state.wtg is None:
             return
         current = pending.key(state.wtg.path)
-        if any(pending.key(r.folder) == current for r in uploaded):
+        if any(pending.key(folder) == current for folder in list(self._uploaded)):
             state.forget_folder()
 
     def cancel(self) -> None:
@@ -305,9 +309,7 @@ class WorkdayUploadScreen(Screen):
 
 
 def _reason(exc: BaseException | None, last: BatchResult) -> str:
-    """Por qué se detuvo, en español y sin el texto crudo de la excepción."""
-    if isinstance(exc, (MachineGone, ready.ReadyError)):
-        return str(exc)
+    """Por qué se detuvo (red, sesión, disco…), en español y sin el texto crudo de la excepción."""
     if exc is None:
         return f"{last.message}. {CONTINUE}"
     text = error_message(exc)

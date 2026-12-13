@@ -429,19 +429,20 @@ def test_generic_error_shows_spanish_message_and_retry(app, monkeypatch):
     assert screen.status_label.cget("text").startswith("Subida completa")
 
 
-@pytest.mark.parametrize("exc, expected", [
+@pytest.mark.parametrize("exc, expected, kept", [
     (InspectionLocked("La inspección de esta turbina ya está aprobada; no se pueden subir más fotos."),
-     "ya está aprobada"),
-    (InspectionError("No se pudo crear la inspección de esta turbina."), "No se pudo crear la inspección"),
-    (OSError(28, "No space left on device"), "disco"),
-    (FileNotFoundError(2, "No such file", str(EXIFTOOL)), "exiftool.exe"),
+     "ya está aprobada", "blocked"),  # aprobada: terminal
+    (InspectionError("No se pudo crear la inspección de esta turbina."), "No se pudo crear la inspección",
+     "interrupted"),
+    (OSError(28, "No space left on device"), "disco", "interrupted"),
+    (FileNotFoundError(2, "No such file", str(EXIFTOOL)), "exiftool.exe", "interrupted"),
 ])
-def test_known_errors_are_readable(app, monkeypatch, exc, expected):
+def test_known_errors_are_readable(app, monkeypatch, exc, expected, kept):
     screen = run_upload(app, monkeypatch, FakeUpload(error=exc))
     status = screen.status_label.cget("text")
     assert expected in status
     assert "Errno" not in status and "Traceback" not in status
-    assert [p.status for p in pending.load()] == ["interrupted"]
+    assert [p.status for p in pending.load()] == [kept]
 
 
 def test_index_load_warning_is_visible(app, monkeypatch):
@@ -499,7 +500,7 @@ def test_start_screen_lists_pending_uploads_and_removes(app):
     start.remove_pending_button.invoke()
     assert pending.load() == []
     assert start.pending_tree.get_children() == ()
-    assert "No hay inspecciones locales pendientes." in texts(app)
+    assert "No hay máquinas en la jornada." in texts(app)
 
 
 def test_upload_screen_spanish_without_vnd(app, monkeypatch):
@@ -806,6 +807,52 @@ def test_workday_network_error_stops_and_explains(app, tmp_path, monkeypatch):
     app.tasks.pump()
     screen._poll()
     assert len(fake.calls) == 3 and pending.load() == []
+
+
+def test_workday_damaged_machine_does_not_stop_the_rest(app, tmp_path, monkeypatch):
+    folders = make_workday(app, tmp_path, n=2)
+    ready.find_file(folders[0]).write_text("{no es json", encoding="utf-8")
+    fake = FakeUpload()
+    screen = show_workday(app, monkeypatch, fake)
+    assert [c["plan"].asset.id for c in fake.calls] == ["a2"]  # la dañada no se sube; la otra sí
+    rows = tree_rows(screen.tree)
+    assert "dañado" in rows[0][-1] and rows[1][-1] == "Subida"
+    assert [(p.asset, p.status) for p in pending.load()] == [("WTG-01", "errors")]
+
+
+def test_workday_session_lost_forgets_uploaded_machine_in_memory(app, tmp_path, monkeypatch):
+    """La primera (la que está en memoria) se subió y la sesión se perdió en la segunda: al
+    volver al Inicio, el guardado de lo que hay en memoria no la devuelve a la jornada."""
+    folders = make_workday(app, tmp_path, n=2)
+    state = ready.load_ready(folders[0]).to_state()
+    state.project, state.asset = PROJECT, ASSETS[0]
+    app.state = state
+    show_workday(app, monkeypatch, FakeUpload(error=[None, SessionLost("Sesión perdida")]))
+    assert isinstance(app.current, LoginScreen)
+    assert app.state.wtg is None
+    start = app.show(StartScreen)
+    app.tasks.pump()
+    start._guard_current(lambda: None)
+    assert [(p.asset, p.status) for p in pending.load()] == [("WTG-02", "interrupted")]
+    assert ready.load_ready(folders[0]).status == "uploaded"
+
+
+def test_workday_failure_forgets_uploaded_machine_in_memory(app, tmp_path, monkeypatch):
+    """Aunque «Subir todas» falle de forma inesperada, la máquina ya subida se olvida de memoria."""
+    folders = make_workday(app, tmp_path, n=2)
+    state = ready.load_ready(folders[0]).to_state()
+    state.project, state.asset = PROJECT, ASSETS[0]
+    app.state = state
+    real = workday_module.upload_all
+
+    def broken(entries, upload_one, on_result, cancel):
+        real(entries[:1], upload_one, on_result, cancel)
+        raise RuntimeError("fallo inesperado")
+
+    monkeypatch.setattr(workday_module, "upload_all", broken)
+    screen = show_workday(app, monkeypatch, FakeUpload())
+    assert "No se pudo completar la subida de la jornada" in screen.status_label.cget("text")
+    assert app.state.wtg is None
 
 
 def test_workday_session_lost_goes_to_login(app, tmp_path, monkeypatch):

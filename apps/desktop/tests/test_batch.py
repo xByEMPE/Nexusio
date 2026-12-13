@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 
 from nexus_desktop.nexus import batch
-from nexus_desktop.nexus.batch import BatchResult, outcome, upload_all
-from nexus_desktop.nexus.projects import (CLOSED_TEXT, NOT_ALLOWED_TEXT, InspectionClosed, InspectionDeleting,
-                                          UploadNotAllowed)
+from nexus_desktop.nexus.batch import MACHINE_GONE_TEXT, BatchResult, MachineGone, outcome, upload_all
+from nexus_desktop.nexus.projects import (CLOSED_TEXT, LOCKED_TEXT, NOT_ALLOWED_TEXT, InspectionClosed,
+                                          InspectionDeleting, InspectionLocked, UploadNotAllowed)
 from nexus_desktop.nexus.session import SessionLost
 from nexus_desktop.nexus.upload import StorageForbidden
 from nexus_desktop.nexus.uploader import UploadReport
@@ -40,6 +40,10 @@ def err(code: str) -> dict:
     (None, UploadNotAllowed(), "not_allowed"),
     (None, StorageForbidden("sin permiso"), "blocked"),
     (None, InspectionDeleting("se está eliminando"), "blocked"),  # terminal, como el código del reporte
+    (None, InspectionLocked(LOCKED_TEXT), "blocked"),  # aprobada: terminal, no detiene la jornada
+    # problemas de esa máquina (datos guardados ilegibles, fuera de la lista): no detienen la jornada
+    (None, ready.ReadyError("El archivo está dañado."), "errors"),
+    (None, MachineGone(), "errors"),
     (None, ConnectionError("red caída"), "interrupted"),
     (None, SessionLost("sesión"), "interrupted"),
     (None, RuntimeError("otra"), "interrupted"),
@@ -141,6 +145,26 @@ def test_upload_all_continues_after_machine_errors(tmp_path, status, rep):
     assert [r.status for r in results] == [status, None]
     assert results[0].message == pending.status_text(status)
     assert statuses() == {"WTG-01": status}
+
+
+@pytest.mark.parametrize("exc, message", [
+    (ready.ReadyError("El archivo de la inspección guardada está dañado."),
+     "El archivo de la inspección guardada está dañado."),
+    (MachineGone(), "La máquina ya no está en la lista del proyecto; descarga la lista de nuevo o vuelve a "
+                    "importar la carpeta."),
+    (InspectionLocked(LOCKED_TEXT), "La inspección de esta turbina ya está aprobada; no se pueden subir más fotos."),
+])
+def test_upload_all_machine_problem_does_not_stop(tmp_path, exc, message):
+    """Un problema de esa máquina (datos guardados que no se leen, máquina fuera de la lista,
+    inspección aprobada) no detiene «Subir todas» en la misma máquina cada vez: se sigue."""
+    entries = workday(tmp_path, 2)
+    fake = FakeOne(exc, report())
+    results = run(entries, fake)
+    assert fake.calls == ["WTG-01", "WTG-02"]
+    assert [r.status for r in results] == [outcome(None, exc), None]
+    assert results[0].message == message
+    assert statuses() == {"WTG-01": outcome(None, exc)}
+    assert MACHINE_GONE_TEXT == str(MachineGone())
 
 
 def test_upload_all_stops_on_not_allowed(tmp_path):

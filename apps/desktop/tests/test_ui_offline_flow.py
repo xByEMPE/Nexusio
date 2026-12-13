@@ -552,7 +552,7 @@ def test_remove_from_list_keeps_the_technician_data(app, tmp_path):
     app.current.remove_pending_button.invoke()
     assert pending.load() == [] and app.current.pending_tree.get_children() == ()
     assert ready.find_file(folder) is not None and next(folder.glob("Blade A/LE/*.JPG")).is_file()
-    assert "No hay inspecciones locales pendientes." in texts(app)
+    assert "No hay máquinas en la jornada." in texts(app)
 
 
 def test_upload_from_list_keeps_unsaved_in_memory_inspection(app, tmp_path):

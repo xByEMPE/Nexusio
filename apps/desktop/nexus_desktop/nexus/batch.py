@@ -14,7 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from nexus_desktop.nexus.projects import InspectionClosed, InspectionDeleting, UploadNotAllowed
+from nexus_desktop.nexus.projects import (LOCKED_TEXT, InspectionClosed, InspectionDeleting, InspectionLocked,
+                                          UploadNotAllowed)
 from nexus_desktop.nexus.upload import StorageForbidden
 from nexus_desktop.nexus.uploader import UploadReport
 from nexus_desktop.storage import pending, project_cache, ready
@@ -22,9 +23,18 @@ from nexus_desktop.storage import pending, project_cache, ready
 log = logging.getLogger(__name__)
 
 UPLOADED_TEXT = "Subida"
+MACHINE_GONE_TEXT = ("La máquina ya no está en la lista del proyecto; descarga la lista de nuevo o vuelve a "
+                     "importar la carpeta.")
 # Detienen «Subir todas» (la cuenta ya no puede cargar, o se cortó la conexión): las siguientes
 # quedan como estaban. Las demás son de esa máquina y se sigue con la próxima.
 STOP = frozenset({"not_allowed", "interrupted"})
+
+
+class MachineGone(Exception):
+    """La máquina de la entrada ya no está en la lista guardada del proyecto."""
+
+    def __init__(self, text: str = MACHINE_GONE_TEXT):
+        super().__init__(text)
 
 
 def outcome(report: UploadReport | None, exc: BaseException | None) -> str | None:
@@ -34,9 +44,11 @@ def outcome(report: UploadReport | None, exc: BaseException | None) -> str | Non
             return "closed"
         if isinstance(exc, UploadNotAllowed):
             return "not_allowed"
-        if isinstance(exc, (StorageForbidden, InspectionDeleting)):
-            return "blocked"  # terminal: reintentar no sirve
-        return "interrupted"
+        if isinstance(exc, (StorageForbidden, InspectionDeleting, InspectionLocked)):
+            return "blocked"  # terminal (sin permiso en Storage, en eliminación o aprobada)
+        if isinstance(exc, (ready.ReadyError, MachineGone)):
+            return "errors"  # problema de los datos de esa máquina: se sigue con la próxima
+        return "interrupted"  # transitorio (red, sesión, disco): se detiene y se reintenta
     if report is None:
         return "interrupted"
     codes = {e.get("code") for e in report.errors}
@@ -93,13 +105,23 @@ def upload_all(entries: list[pending.PendingUpload], upload_one: Callable[[pendi
             _finish(entry)
         else:
             _save(entry, status)
-        result = BatchResult(entry.folder, entry.asset, status,
-                             UPLOADED_TEXT if status is None else pending.status_text(status))
+        result = BatchResult(entry.folder, entry.asset, status, _message(status, exc))
         results.append(result)
         on_result(result)
         if status in STOP:
             break
     return results
+
+
+def _message(status: str | None, exc: BaseException | None) -> str:
+    """Texto del resultado de una máquina: el de su estado o, si se sabe, la causa legible."""
+    if status is None:
+        return UPLOADED_TEXT
+    if isinstance(exc, InspectionLocked):
+        return LOCKED_TEXT
+    if isinstance(exc, (ready.ReadyError, MachineGone)):
+        return str(exc)
+    return pending.status_text(status)
 
 
 def _save(entry: pending.PendingUpload, status: str) -> None:

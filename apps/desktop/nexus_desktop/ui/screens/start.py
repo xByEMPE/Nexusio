@@ -26,7 +26,7 @@ from nexus_desktop.ui.screens.import_ import NO_LIST
 from nexus_desktop.ui.screens.upload import short_path
 from nexus_desktop.ui.theme import TOKENS
 
-NO_PENDING = "No hay inspecciones locales pendientes."
+NO_PENDING = "No hay máquinas en la jornada."
 INTRO = ("Trabaja sin conexión con la lista del proyecto descargada: importa la carpeta de una "
          "turbina, márcala y procésala. La sesión solo hace falta para descargar la lista y para subir.")
 LOADING = "Preparando la inspección guardada…"
