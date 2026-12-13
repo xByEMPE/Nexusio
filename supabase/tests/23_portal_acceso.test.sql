@@ -94,11 +94,11 @@ select ok(private.can_comment_project(:'project_a2'), 'mgr_a: comenta en A2');
 select lives_ok(format('select public.mark_finding_reviewed(%L)', :'f_a2'), 'mgr_a: marca revisado en A2');
 select tests.logout();
 
--- 4. Regresión: técnico asignado solo a A sigue leyendo todos los parques del cliente
+-- 4. Técnico asignado solo a A: desde 20261216000100 lee por proyecto (parques ligados a A), no todo el cliente
 select tests.login_as(:'tech_a');
-select is((select count(*) from public.sites where id in (:'site_a', :'site_a2')), 2::bigint, 'tech_a: site_a y site_a2');
-select is((select count(*) from public.assets where id in (:'asset_a', :'asset_a2')), 2::bigint, 'tech_a: activos de ambos');
-select is((select count(*) from public.wind_turbine_specs where asset_id in (:'asset_a', :'asset_a2')), 2::bigint, 'tech_a: specs de ambos');
+select is((select array_agg(id::text) from public.sites where id in (:'site_a', :'site_a2')), array[:'site_a'], 'tech_a: site_a, no site_a2');
+select is((select array_agg(id::text) from public.assets where id in (:'asset_a', :'asset_a2')), array[:'asset_a'], 'tech_a: activos de A, no de A2');
+select is((select array_agg(asset_id::text) from public.wind_turbine_specs where asset_id in (:'asset_a', :'asset_a2')), array[:'asset_a'], 'tech_a: specs de A, no de A2');
 select tests.logout();
 
 -- 5. Regresión: el piloto asignado sigue con la app (por RPC) y sin lectura directa de tablas (como desde 20261213000100)
