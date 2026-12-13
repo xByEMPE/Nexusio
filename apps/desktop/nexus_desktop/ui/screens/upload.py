@@ -35,7 +35,6 @@ from nexus_desktop.nexus.builder import DIRECTIONS  # "unknown" no se envía al 
 from nexus_desktop.nexus.projects import (CLOSED_TEXT, DELETING_TEXT, NOT_ALLOWED_TEXT, InspectionClosed,
                                           InspectionDeleting, InspectionError, InspectionIncomplete,
                                           InspectionLocked, UploadNotAllowed)
-from nexus_desktop.nexus.upload import StorageForbidden
 from nexus_desktop.nexus.uploader import PhotoInfo, StripInput, UploadPlan, UploadReport, upload_inspection
 from nexus_desktop.storage import pending, project_cache, ready
 from nexus_desktop.storage.local_index import LocalIndex
@@ -99,8 +98,9 @@ ERROR_TEXT: dict[str, str] = {
 }
 DELETING_MESSAGE = (f"{DELETING_TEXT} No reintentes: si necesitas volver a cargarla, pide a un "
                     "administrador que termine o cancele la eliminación.")
-# Con estos fallos reintentar no sirve: solo se ofrece volver al inicio.
-TERMINAL = (InspectionLocked, StorageForbidden, InspectionClosed, UploadNotAllowed, InspectionDeleting)
+# Con estos fallos reintentar no sirve: solo se ofrece volver al inicio. (Un 403 de Storage no llega
+# tal cual: el orquestador lo reclasifica preguntando a NEXUS.)
+TERMINAL = (InspectionLocked, InspectionClosed, UploadNotAllowed, InspectionDeleting)
 UNKNOWN_CODE_TEXT = ("Error no reconocido por esta versión de la app. "
                      "Qué hacer: actualiza la app; si se repite, avisa a soporte con esta lista.")
 
@@ -139,7 +139,7 @@ def error_message(exc: Exception) -> str:
         return DELETING_MESSAGE
     if isinstance(exc, InspectionIncomplete):
         return incomplete_text(exc.missing)
-    if isinstance(exc, (InspectionLocked, InspectionError, StorageForbidden)):
+    if isinstance(exc, (InspectionLocked, InspectionError)):
         return str(exc)
     if isinstance(exc, FileNotFoundError):
         name = Path(exc.filename).name if exc.filename else "un archivo necesario"

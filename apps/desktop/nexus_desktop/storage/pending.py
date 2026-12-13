@@ -5,7 +5,7 @@ La escribe el final de la verificación («Agregar a la jornada»: `ready`, «Li
 nombres y los ids del proyecto y la máquina elegidos al importar y el correo del usuario en
 minúsculas: la jornada es de quien la armó), la subida al empezar cada máquina (`in_progress`) y
 al terminarla (completa: se quita; si no, el estado de `nexus.batch.outcome`: `cancelled`,
-`errors`, `interrupted`, `blocked` (inspección en eliminación o sin permiso en Storage: no se
+`errors`, `interrupted`, `blocked` (inspección en eliminación: no se
 reintenta), `approved` (inspección ya aprobada: tampoco se reintenta), `partial` si se omitieron fotos dañadas, `closed` (NEXUS cerró la máquina),
 `not_allowed` (la cuenta ya no puede cargar en el proyecto) o `incomplete` (NEXUS rechazó el
 cierre)). Solo guarda la ruta de la carpeta WTG, los nombres y los ids del proyecto y la turbina,

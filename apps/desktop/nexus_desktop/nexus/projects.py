@@ -22,6 +22,9 @@ LOCKED_TEXT = "La inspección de esta turbina ya está aprobada; no se pueden su
 DELETING_TEXT = "La inspección de esta turbina se está eliminando en NEXUS."
 GENERIC_TEXT = ("No se pudo crear la inspección en NEXUS; revise la conexión y sus permisos "
                 "sobre el proyecto e inténtelo de nuevo.")
+ASSET_NOT_IN_PROJECT_TEXT = "La máquina ya no pertenece a este proyecto en NEXUS; descarga la lista de nuevo."
+STORAGE_REJECTED_TEXT = "NEXUS rechazó algunas fotos; vuelve a intentar la subida."
+REJECTED_TEXT = "NEXUS rechazó la operación para esta máquina; si se repite, avisa a soporte."
 
 
 class InspectionLocked(Exception):
@@ -36,7 +39,12 @@ class InspectionDeleting(InspectionError):
     """La inspección se está eliminando en NEXUS (terminal: reintentar no sirve)."""
 
 
-class InvalidPosition(InspectionError):
+class ServerRejected(InspectionError):
+    """NEXUS respondió y rechazó lo pedido para ESTA máquina (determinista, no es de red ni de sesión):
+    «Subir todas» la deja con errores y sigue con la próxima."""
+
+
+class InvalidPosition(ServerRejected):
     """NEXUS rechazó la posición de la turbina (permanente)."""
 
 
@@ -104,6 +112,12 @@ def rpc_error(exc: Exception) -> Exception:
             return InspectionIncomplete([str(m) for m in missing])
     if code == "22023" and message == "invalid_position":
         return InvalidPosition(GENERIC_TEXT)
+    if code == "22023" and message == "asset_not_in_project":
+        return ServerRejected(ASSET_NOT_IN_PROJECT_TEXT)
+    # Datos rechazados (22xxx), integridad (23xxx) u otro `raise` de la RPC (P0001): lo decidió el
+    # servidor y repetir no cambia la respuesta. El resto (PostgREST, tiempo agotado…) es transitorio.
+    if isinstance(code, str) and (code.startswith(("22", "23")) or code == "P0001"):
+        return ServerRejected(REJECTED_TEXT)
     return InspectionError(GENERIC_TEXT)
 
 
@@ -135,7 +149,8 @@ def list_assets(client, project_id: str) -> list[Asset]:
 
 def resolve_inspection(client, project_id: str, asset_id: str, index: LocalIndex) -> str:
     """Abre (o crea) la inspección de la máquina en el servidor, que decide cuál; el índice local
-    solo propone su id. Falla con InspectionClosed, InspectionLocked, UploadNotAllowed o InspectionError."""
+    solo propone su id. Falla con InspectionClosed, InspectionLocked, UploadNotAllowed, ServerRejected
+    (rechazo que respondió el servidor) o InspectionError (red u otro fallo transitorio)."""
     try:
         data = _rpc(client, "desktop_open_inspection", {
             "p_project": project_id, "p_asset": asset_id, "p_inspection": index.inspection_id(asset_id)})

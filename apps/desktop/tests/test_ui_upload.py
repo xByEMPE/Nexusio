@@ -558,19 +558,26 @@ def test_inspection_deleting_text_says_do_not_retry():
 
 @pytest.mark.parametrize("how", ["report", "storage"])
 def test_inspection_deleting_is_terminal(app, monkeypatch, how):
-    from nexus_desktop.nexus.upload import StorageForbidden
     if how == "report":
         fake = FakeUpload(ok_report(errors=[{"path": "/inspection/id", "code": "inspection_deleting", "blade": "A"}]))
-    else:
-        from nexus_desktop.nexus.upload import FORBIDDEN_TEXT
-        fake = FakeUpload(error=StorageForbidden(FORBIDDEN_TEXT))
+    else:  # 403 de Storage: el orquestador preguntó a NEXUS y la inspección se está eliminando
+        fake = FakeUpload(error=InspectionDeleting(DELETING_TEXT))
     screen = run_upload(app, monkeypatch, fake)
     assert screen.upload_button.winfo_manager() == ""  # sin «Reintentar»/«Reanudar»
     assert screen.home_button.winfo_manager() != "" and screen.home_button.instate(["!disabled"])
     assert "Reintentar" not in texts(app) and "Reanudar" not in texts(app)
     assert [p.status for p in pending.load()] == ["blocked"]
     if how == "storage":
-        assert "No tienes permiso para subir a esta inspección" in screen.status_label.cget("text")
+        assert DELETING_TEXT in screen.status_label.cget("text")
+
+
+def test_storage_rejection_on_open_inspection_offers_retry(app, monkeypatch):
+    """403 de Storage con la inspección aún abierta: error de la máquina, no terminal; se reintenta."""
+    from nexus_desktop.nexus.projects import STORAGE_REJECTED_TEXT, ServerRejected
+    screen = run_upload(app, monkeypatch, FakeUpload(error=ServerRejected(STORAGE_REJECTED_TEXT)))
+    assert STORAGE_REJECTED_TEXT in screen.status_label.cget("text")
+    assert screen.upload_button.winfo_manager() != "" and screen.upload_button.cget("text") == "Reintentar"
+    assert [p.status for p in pending.load()] == ["errors"]
 
 
 def test_report_replaces_log_and_toggles(app, monkeypatch):

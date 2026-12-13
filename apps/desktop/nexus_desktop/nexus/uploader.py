@@ -19,6 +19,7 @@ from typing import Callable
 
 from jsonschema import ValidationError
 from PIL import Image, UnidentifiedImageError
+from postgrest.exceptions import APIError
 
 from .. import config
 from ..domain import mosaics
@@ -29,11 +30,11 @@ from ..domain.wtg_folder import FACES, WtgFolder
 from ..storage.local_index import LocalIndex
 from .builder import build_blade_manifest, build_calibration, build_capture, scale_row
 from .manifest import build_manifest, object_prefix, validate
-from .projects import (KIND, Asset, InspectionClosed, InspectionDeleting, InspectionError,
-                       InspectionIncomplete, InspectionLocked, InvalidPosition, Project, UploadNotAllowed,
-                       close_inspection, resolve_inspection, save_position)
+from .projects import (KIND, STORAGE_REJECTED_TEXT, Asset, InspectionClosed, InspectionDeleting, InspectionError,
+                       InspectionIncomplete, InspectionLocked, InvalidPosition, Project, ServerRejected,
+                       UploadNotAllowed, close_inspection, resolve_inspection, rpc_error, save_position)
 from .session import SessionLost
-from .upload import tus_upload
+from .upload import StorageForbidden, tus_upload
 
 Progress = Callable[[str, float], None]
 
@@ -43,6 +44,14 @@ Progress = Callable[[str, float], None]
 _EXIF_FILE_ERRORS = (subprocess.CalledProcessError, ValueError, IndexError)  # ValueError incluye JSONDecodeError
 _SOURCE_ERRORS = (UnidentifiedImageError, Image.DecompressionBombError, OSError)  # al leer la foto de ORIGEN
 POSITION_NOT_SAVED = "No se pudo guardar la posición de la turbina; reintenta la subida."
+# Rechazos de ingest_manifest que no son del manifiesto sino de la máquina o de la cuenta: se
+# clasifican como en abrir y cerrar (la jornada decide si sigue), no como un error del reporte.
+_INGEST_STATE_MESSAGES = frozenset({"inspection_closed", "inspection_locked", "inspection_deleting"})
+
+
+def _is_state_rejection(exc: Exception) -> bool:
+    code, message = getattr(exc, "code", None), getattr(exc, "message", None)
+    return code == "42501" or (code == "P0001" and message in _INGEST_STATE_MESSAGES)
 
 
 @dataclass
@@ -390,7 +399,9 @@ class _Run:
         try:
             res = self.session.client.rpc("ingest_manifest", {"p_manifest": manifest}).execute()
         except Exception as e:  # postgrest.APIError u otro fallo del servidor
-            errs = [self.describe_error(err, manifest) | tag for err in ingest_errors(e)]
+            if isinstance(e, APIError) and _is_state_rejection(e):  # cerrada, aprobada, en eliminación o sin permiso
+                raise rpc_error(e) from None
+            errs =[self.describe_error(err, manifest) | tag for err in ingest_errors(e)]
             report.errors.extend(errs)
             self.forget_missing(errs, manifest)
             self.say(f"El servidor rechazó {label} ({len(errs)} error(es)).")
@@ -540,9 +551,22 @@ class _Run:
         except _Cancelled:
             self.report.cancelled = True
             self.say("Subida cancelada; lo ya subido queda guardado para continuar después.")
+        except StorageForbidden:
+            self.storage_rejected()
         finally:
             index.save()
         return self.report
+
+    def storage_rejected(self) -> None:
+        """Storage negó un archivo (403) con la inspección ya abierta: la licencia se suspendió, la
+        cuenta ya no está asignada, alguien cerró la máquina o se está eliminando. Se pregunta a NEXUS
+        la causa real abriendo otra vez la inspección (idempotente) y se lanza su error clasificado
+        (InspectionClosed, UploadNotAllowed, InspectionLocked, InspectionDeleting; InspectionError si no
+        hay red). Si sigue abierta y permitida, ServerRejected: error de esta máquina, se reintenta."""
+        self.say("NEXUS rechazó un archivo; revisando el estado de la máquina…")
+        self.session.access_token()  # SessionLost se propaga
+        resolve_inspection(self.session.client, self.plan.project.id, self.plan.asset.id, self.index)
+        raise ServerRejected(STORAGE_REJECTED_TEXT)
 
 
 def upload_inspection(plan: UploadPlan, session, index: LocalIndex, exiftool: Path, progress: Progress,
@@ -551,8 +575,9 @@ def upload_inspection(plan: UploadPlan, session, index: LocalIndex, exiftool: Pa
     """Sube la carpeta WTG y registra un manifiesto por pala.
 
     `progress(mensaje, fracción 0..1)` recibe avisos en español (nunca el token). Propaga
-    `SessionLost` (con el índice guardado), `InspectionLocked`, `InspectionClosed`, `UploadNotAllowed` e
-    `InspectionError`. Con `cancel`
+    `SessionLost` (con el índice guardado), `InspectionLocked`, `InspectionClosed`, `UploadNotAllowed`,
+    `InspectionDeleting`, `ServerRejected` (NEXUS rechazó esta máquina) e `InspectionError` (red). Un
+    403 de Storage no sale tal cual: se reclasifica preguntando a NEXUS (`storage_rejected`). Con `cancel`
     activo termina el archivo en curso y devuelve el reporte parcial (`cancelled=True`), sin llamar
     a `ingest_manifest` para las palas sin terminar. `tus`, `supabase_url` y `publishable_key`
     existen para las pruebas; por omisión, `upload.tus_upload` y `config`."""

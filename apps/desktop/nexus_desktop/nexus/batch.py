@@ -14,9 +14,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from nexus_desktop.nexus.projects import (InspectionClosed, InspectionDeleting, InspectionLocked,
+from nexus_desktop.domain.completeness import missing_text
+from nexus_desktop.nexus.projects import (InspectionClosed, InspectionDeleting, InspectionLocked, ServerRejected,
                                           UploadNotAllowed)
-from nexus_desktop.nexus.upload import StorageForbidden
 from nexus_desktop.nexus.uploader import UploadReport
 from nexus_desktop.storage import pending, project_cache, ready
 
@@ -46,10 +46,10 @@ def outcome(report: UploadReport | None, exc: BaseException | None) -> str | Non
             return "not_allowed"
         if isinstance(exc, InspectionLocked):
             return "approved"  # terminal: ya aprobada en NEXUS
-        if isinstance(exc, (StorageForbidden, InspectionDeleting)):
-            return "blocked"  # terminal: sin permiso en Storage o en eliminación
-        if isinstance(exc, (ready.ReadyError, MachineGone)):
-            return "errors"  # problema de los datos de esa máquina: se sigue con la próxima
+        if isinstance(exc, InspectionDeleting):
+            return "blocked"  # terminal: en eliminación (el único estado «blocked»)
+        if isinstance(exc, (ready.ReadyError, MachineGone, ServerRejected)):
+            return "errors"  # de esa máquina (datos, lista o rechazo de NEXUS): se sigue con la próxima
         return "interrupted"  # transitorio (red, sesión, disco): se detiene y se reintenta
     if report is None:
         return "interrupted"
@@ -104,10 +104,10 @@ def upload_all(entries: list[pending.PendingUpload], upload_one: Callable[[pendi
             exc = error
         status = outcome(report, exc)
         if status is None:
-            _finish(entry)
+            finish(entry)
         else:
             _save(entry, status)
-        result = BatchResult(entry.folder, entry.asset, status, _message(status, exc))
+        result = BatchResult(entry.folder, entry.asset, status, _message(status, exc, report))
         results.append(result)
         on_result(result)
         if status in STOP:
@@ -115,13 +115,28 @@ def upload_all(entries: list[pending.PendingUpload], upload_one: Callable[[pendi
     return results
 
 
-def _message(status: str | None, exc: BaseException | None) -> str:
-    """Texto del resultado de una máquina: el de su estado o, si se sabe, la causa legible."""
+def _message(status: str | None, exc: BaseException | None, report: UploadReport | None = None) -> str:
+    """Texto del resultado de una máquina: el de su estado o, si se sabe, la causa legible (y, si
+    NEXUS rechazó el cierre y dijo qué falta, las caras que faltan)."""
     if status is None:
         return UPLOADED_TEXT
-    if isinstance(exc, (ready.ReadyError, MachineGone)):
+    if isinstance(exc, (ready.ReadyError, MachineGone, ServerRejected)):
         return str(exc)
+    if status == "incomplete" and report is not None:
+        missing = incomplete_missing(report)
+        if missing:
+            return f"NEXUS rechazó el cierre. {missing_text(missing)}"
     return pending.status_text(status)
+
+
+def incomplete_missing(report: UploadReport) -> list[str]:
+    """Las caras que faltan según el rechazo del cierre (`inspection_incomplete`), si vienen."""
+    for error in report.errors:
+        if error.get("code") == "inspection_incomplete" and isinstance(error.get("missing"), list):
+            missing = [str(m) for m in error["missing"] if isinstance(m, str) and "-" in m]
+            if missing:
+                return missing
+    return []
 
 
 def _save(entry: pending.PendingUpload, status: str) -> None:
@@ -133,7 +148,7 @@ def _save(entry: pending.PendingUpload, status: str) -> None:
         log.warning("No se pudo guardar el estado de la jornada (%s)", type(error).__name__)
 
 
-def _finish(entry: pending.PendingUpload) -> None:
+def finish(entry: pending.PendingUpload) -> None:
     """Subida completa: sale de la jornada, su archivo queda como subido y la máquina, cerrada en
     la lista guardada (ya no se ofrece al importar)."""
     folder = Path(entry.folder)

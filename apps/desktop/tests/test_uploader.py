@@ -11,7 +11,9 @@ from nexus_desktop.domain.media import sha256_file
 from nexus_desktop.domain.wtg_folder import scan_wtg
 from nexus_desktop.nexus import uploader
 from nexus_desktop.nexus.manifest import validate
-from nexus_desktop.nexus.projects import Asset, Project
+from nexus_desktop.nexus.projects import (STORAGE_REJECTED_TEXT, Asset, InspectionClosed, InspectionDeleting,
+                                          InspectionError, InspectionLocked, Project, ServerRejected,
+                                          UploadNotAllowed)
 from nexus_desktop.nexus.session import SessionLost
 from nexus_desktop.nexus.uploader import PhotoInfo, StripInput, UploadPlan, upload_inspection
 from nexus_desktop.storage.local_index import INDEX_NAME, LocalIndex
@@ -251,7 +253,7 @@ def test_manifest_invalid_returns_path_and_code(tmp_path):
 @pytest.mark.parametrize("exc", [
     APIError({"code": "22023", "message": "manifest_invalid", "details": "no es json"}),
     APIError({"code": "22023", "message": "manifest_invalid", "details": json.dumps([{"path": 3}])}),
-    APIError({"code": "42501", "message": "permission denied", "details": None}),
+    APIError({"code": "P0001", "message": "otra_cosa", "details": None}),
     RuntimeError("sin red"),
 ])
 def test_unknown_ingest_error_becomes_unknown_code(tmp_path, exc):
@@ -264,6 +266,27 @@ def test_unknown_ingest_error_becomes_unknown_code(tmp_path, exc):
     report = run(plan, client, tus)
     assert report.errors == [{"path": "", "code": "unknown", "blade": "A"},
                              {"path": "", "code": "unknown", "blade": "B"}]
+
+
+@pytest.mark.parametrize("code, message, expected", [
+    ("42501", "not_allowed", UploadNotAllowed),
+    ("P0001", "inspection_closed", InspectionClosed),
+    ("P0001", "inspection_locked", InspectionLocked),
+    ("P0001", "inspection_deleting", InspectionDeleting),
+])
+def test_ingest_state_rejection_is_raised_classified(tmp_path, code, message, expected):
+    """Sin permiso, cerrada, aprobada o en eliminación al registrar una pala: no es un error del
+    manifiesto («actualiza la app»), se lanza clasificado como al abrir o cerrar."""
+    root, plan, client, tus = setup(tmp_path)
+
+    def handler(name, params):
+        raise APIError({"code": code, "message": message, "details": None})
+
+    route(client, handler)
+    with pytest.raises(expected):
+        run(plan, client, tus)
+    assert len(ingest_calls(client)) == 1  # no se siguen registrando palas
+    assert client.desktop.named("desktop_close_inspection") == []
 
 
 def test_manifest_invalid_details_already_parsed(tmp_path):
@@ -709,17 +732,53 @@ def test_tus_other_failures_stay_generic_and_retryable(tmp_path, monkeypatch, er
         _call(upload, tmp_path)
 
 
-def test_storage_forbidden_stops_the_run_without_retry(tmp_path):
+def _storage_403(tus):
     from nexus_desktop.nexus.upload import StorageForbidden
-    root, plan, client, tus = setup(tmp_path)
 
     def boom(t):
         raise StorageForbidden("No tienes permiso para subir a esta inspección")
 
     tus.hook = boom
-    with pytest.raises(StorageForbidden):
+
+
+def test_storage_forbidden_reprobes_and_open_inspection_is_a_machine_error(tmp_path):
+    """403 de Storage con la inspección abierta y permitida: se pregunta a NEXUS (se abre otra vez) y,
+    como sigue abierta, es un error de esta máquina que se reintenta (no «blocked»)."""
+    root, plan, client, tus = setup(tmp_path)
+    _storage_403(tus)
+    with pytest.raises(ServerRejected) as info:
         run(plan, client, tus)
+    assert str(info.value) == STORAGE_REJECTED_TEXT
     assert len(tus.calls) == 1 and ingest_calls(client) == []
+    assert len(client.desktop.named("desktop_open_inspection")) == 2  # abrir y la consulta tras el 403
+
+
+@pytest.mark.parametrize("probe, expected", [
+    (APIError({"code": "P0001", "message": "inspection_closed", "details": None}), InspectionClosed),
+    (APIError({"code": "42501", "message": "not_allowed", "details": None}), UploadNotAllowed),
+    (APIError({"code": "P0001", "message": "inspection_deleting", "details": None}), InspectionDeleting),
+    (APIError({"code": "P0001", "message": "inspection_locked", "details": None}), InspectionLocked),
+    (ConnectionError("sin red"), InspectionError),
+])
+def test_storage_forbidden_raises_the_real_cause(tmp_path, probe, expected):
+    root, plan, client, tus = setup(tmp_path)
+    _storage_403(tus)
+    desktop = client.desktop
+    opens = []
+
+    def handler(name, params):
+        if name == "desktop_open_inspection":
+            opens.append(params)
+            if len(opens) == 2:
+                raise probe
+        return desktop(name, params) if name.startswith("desktop_") else FakeIngest(tus)(name, params)
+
+    client.rpc_handler = handler
+    with pytest.raises(expected) as info:
+        run(plan, client, tus)
+    assert len(opens) == 2
+    if expected is InspectionError:  # sin red: transitorio, no un rechazo de NEXUS
+        assert not isinstance(info.value, ServerRejected)
 
 
 # --- tiras versionadas y caché de 6 meses ------------------------------------------------------

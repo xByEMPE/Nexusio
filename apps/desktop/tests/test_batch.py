@@ -8,10 +8,15 @@ import pytest
 
 from nexus_desktop.nexus import batch
 from nexus_desktop.nexus.batch import MACHINE_GONE_TEXT, BatchResult, MachineGone, outcome, upload_all
-from nexus_desktop.nexus.projects import (CLOSED_TEXT, LOCKED_TEXT, NOT_ALLOWED_TEXT, InspectionClosed,
-                                          InspectionDeleting, InspectionLocked, UploadNotAllowed)
+from postgrest.exceptions import APIError
+
+from nexus_desktop.domain.completeness import missing_text
+from nexus_desktop.nexus.projects import (ASSET_NOT_IN_PROJECT_TEXT, CLOSED_TEXT, GENERIC_TEXT, LOCKED_TEXT,
+                                          NOT_ALLOWED_TEXT, STORAGE_REJECTED_TEXT, InspectionClosed,
+                                          InspectionDeleting, InspectionError, InspectionLocked, ServerRejected,
+                                          UploadNotAllowed)
 from nexus_desktop.nexus.session import SessionLost
-from nexus_desktop.nexus.upload import StorageForbidden
+from nexus_desktop.nexus.upload import FORBIDDEN_TEXT, StorageForbidden
 from nexus_desktop.nexus.uploader import UploadReport
 from nexus_desktop.storage import pending, project_cache, ready
 from tests.test_ready import make_state
@@ -38,7 +43,13 @@ def err(code: str) -> dict:
     # por excepción
     (None, InspectionClosed(), "closed"),
     (None, UploadNotAllowed(), "not_allowed"),
-    (None, StorageForbidden("sin permiso"), "blocked"),
+    # «blocked» solo por eliminación: el uploader reclasifica el 403 de Storage preguntando a NEXUS;
+    # si llegara sin clasificar, no es terminal
+    (None, StorageForbidden("sin permiso"), "interrupted"),
+    # rechazo que respondió NEXUS (determinista): es de esa máquina, se sigue con la próxima
+    (None, ServerRejected(ASSET_NOT_IN_PROJECT_TEXT), "errors"),
+    (None, ServerRejected(STORAGE_REJECTED_TEXT), "errors"),
+    (None, InspectionError(GENERIC_TEXT), "interrupted"),  # red al abrir la inspección: se reintenta
     (None, InspectionDeleting("se está eliminando"), "blocked"),  # terminal, como el código del reporte
     (None, InspectionLocked(LOCKED_TEXT), "approved"),  # aprobada: terminal, no detiene la jornada
     # problemas de esa máquina (datos guardados ilegibles, fuera de la lista): no detienen la jornada
@@ -245,3 +256,97 @@ def test_workday_entries_are_the_owners_uploadable_ones(tmp_path):
     assert [e.asset for e in batch.workday_entries("TEC@nexus.test")] == ["WTG-01"]
     assert batch.workday_entries("otro@nexus.test") == []  # su carpeta no tiene datos guardados
     assert batch.workday_entries("") == []
+
+
+# --- rechazos a mitad de una máquina, con el uploader real (§5.6) -------------------------------
+
+def api(code: str, message: str) -> APIError:
+    return APIError({"code": code, "message": message, "details": None})
+
+
+NETWORK = ConnectionError("sin red")
+
+
+def machine_one_real(tmp_path, monkeypatch, *, storage_403=False, open_errors=(), ingest_error=None):
+    """upload_one: WTG-01 corre el uploader real contra un NEXUS falso que falla como se pide; las
+    demás suben bien. `open_errors`: una excepción (o None: responde bien) por llamada a
+    desktop_open_inspection, en orden (la primera abre; la segunda es la consulta tras el 403)."""
+    from nexus_desktop.nexus import uploader
+    from tests import test_uploader as tu
+
+    monkeypatch.setattr(uploader, "read_exif", lambda path, exiftool: {})
+    _root, plan, client, tus = tu.setup(tmp_path / "maquina1")
+    base, opens = client.rpc_handler, list(open_errors)
+
+    def handler(name, params):
+        if name == "desktop_open_inspection" and opens:
+            error = opens.pop(0)
+            if error is not None:
+                raise error
+        if name == "ingest_manifest" and ingest_error is not None:
+            raise ingest_error
+        return base(name, params)
+
+    client.rpc_handler = handler
+    if storage_403:
+        def deny(_tus):
+            raise StorageForbidden(FORBIDDEN_TEXT)
+        tus.hook = deny
+    calls: list[str] = []
+
+    def one(entry):
+        calls.append(entry.asset)
+        return tu.run(plan, client, tus) if entry.asset == "WTG-01" else report()
+
+    return one, calls
+
+
+@pytest.mark.parametrize("kw, status, message", [
+    # (a) 403 de Storage con la inspección ya abierta: se pregunta a NEXUS la causa real
+    (dict(storage_403=True, open_errors=[None, api("P0001", "inspection_closed")]), "closed", CLOSED_TEXT),
+    (dict(storage_403=True, open_errors=[None, api("P0001", "inspection_deleting")]), "blocked",
+     pending.status_text("blocked")),
+    (dict(storage_403=True, open_errors=[None, api("P0001", "inspection_locked")]), "approved", LOCKED_TEXT),
+    (dict(storage_403=True, open_errors=[None, None]), "errors", STORAGE_REJECTED_TEXT),  # sigue abierta
+    # (b) ingest_manifest rechaza por cierre, aprobación o eliminación
+    (dict(ingest_error=api("P0001", "inspection_closed")), "closed", CLOSED_TEXT),
+    (dict(ingest_error=api("P0001", "inspection_locked")), "approved", LOCKED_TEXT),
+    (dict(ingest_error=api("P0001", "inspection_deleting")), "blocked", pending.status_text("blocked")),
+    # (c) rechazo determinista al abrir: la máquina ya no es del proyecto
+    (dict(open_errors=[api("22023", "asset_not_in_project")]), "errors", ASSET_NOT_IN_PROJECT_TEXT),
+], ids=["403-cerrada", "403-eliminando", "403-aprobada", "403-abierta", "ingest-cerrada", "ingest-aprobada",
+        "ingest-eliminando", "activo-fuera"])
+def test_upload_all_mid_machine_rejection_continues(tmp_path, monkeypatch, kw, status, message):
+    """La máquina 1 queda con su estado y su texto; la 2 se sube. Al reactivar, la misma subida se
+    repite sin duplicar: nada queda como «blocked» salvo la eliminación."""
+    entries = workday(tmp_path, 2)
+    one, calls = machine_one_real(tmp_path, monkeypatch, **kw)
+    results = run(entries, one)
+    assert calls == ["WTG-01", "WTG-02"]
+    assert [r.status for r in results] == [status, None]
+    assert results[0].message == message
+    assert statuses() == {"WTG-01": status}
+
+
+@pytest.mark.parametrize("kw, status", [
+    (dict(storage_403=True, open_errors=[None, api("42501", "not_allowed")]), "not_allowed"),
+    (dict(storage_403=True, open_errors=[None, NETWORK]), "interrupted"),  # no se pudo preguntar
+    (dict(ingest_error=api("42501", "not_allowed")), "not_allowed"),
+    (dict(open_errors=[NETWORK]), "interrupted"),  # red al abrir: se reintenta, no es de la máquina
+], ids=["403-sin-permiso", "403-sin-red", "ingest-sin-permiso", "abrir-sin-red"])
+def test_upload_all_mid_machine_stop(tmp_path, monkeypatch, kw, status):
+    entries = workday(tmp_path, 2)
+    one, calls = machine_one_real(tmp_path, monkeypatch, **kw)
+    results = run(entries, one)
+    assert calls == ["WTG-01"]
+    assert [r.status for r in results] == [status]
+    assert statuses() == {"WTG-01": status, "WTG-02": "ready"}
+
+
+def test_upload_all_incomplete_message_lists_missing_faces(tmp_path):
+    entries = workday(tmp_path, 2)
+    missing = ["B-PS", "B-SS", "C-LE"]
+    rep = report(errors=[{"path": "/inspection", "code": "inspection_incomplete", "missing": missing}])
+    results = run(entries, FakeOne(rep, report()))
+    assert [r.status for r in results] == ["incomplete", None]
+    assert missing_text(missing) in results[0].message and "pala B (PS, SS)" in results[0].message

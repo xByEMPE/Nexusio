@@ -4,7 +4,8 @@ import pytest
 from postgrest.exceptions import APIError
 
 from nexus_desktop.nexus import projects
-from nexus_desktop.nexus.projects import (CLOSED_TEXT, NOT_ALLOWED_TEXT, Asset, InspectionClosed, InspectionError,
+from nexus_desktop.nexus.projects import (ASSET_NOT_IN_PROJECT_TEXT, CLOSED_TEXT, NOT_ALLOWED_TEXT, REJECTED_TEXT,
+                                          ServerRejected, Asset, InspectionClosed, InspectionError,
                                           InspectionIncomplete, InspectionLocked, Project, UploadNotAllowed,
                                           close_inspection, list_assets, list_projects, resolve_inspection,
                                           rpc_error, save_position)
@@ -72,8 +73,17 @@ def test_rpc_error_maps_codes():
     e = rpc_error(api("P0001", "inspection_incomplete", json.dumps(["B-PS", "B-SS"])))
     assert isinstance(e, InspectionIncomplete) and e.missing == ["B-PS", "B-SS"]
     assert rpc_error(api("P0001", "inspection_incomplete", ["C-LE"])).missing == ["C-LE"]
+    # Rechazos que el servidor respondió (deterministas): ServerRejected, que no es de red
+    e = rpc_error(api("22023", "asset_not_in_project"))
+    assert isinstance(e, ServerRejected) and str(e) == ASSET_NOT_IN_PROJECT_TEXT
     e = rpc_error(api("22023", "invalid_blades"))
-    assert type(e) is InspectionError and "No se pudo crear la inspección" in str(e)
+    assert type(e) is ServerRejected and str(e) == REJECTED_TEXT
+    assert type(rpc_error(api("23505", "duplicate key"))) is ServerRejected
+    assert type(rpc_error(api("P0001", "otra_cosa"))) is ServerRejected
+    assert isinstance(rpc_error(api("22023", "invalid_position")), ServerRejected)
+    # Lo que no se sabe determinista (PostgREST, tiempo agotado…) sigue siendo transitorio
+    assert type(rpc_error(api("PGRST301", "JWT expired"))) is InspectionError
+    assert type(rpc_error(api("57014", "canceling statement due to statement timeout"))) is InspectionError
     assert type(rpc_error(RuntimeError("Bearer eyJsecreto"))) is InspectionError
     assert "eyJ" not in str(rpc_error(RuntimeError("Bearer eyJsecreto")))
 
@@ -132,3 +142,16 @@ def test_list_assets_required_blades_none_defaults_but_empty_kept():
                                           {**row, "id": "a2"},
                                           {**row, "id": "a3", "required_blades": []}]
     assert [a.required_blades for a in list_assets(c, "p")] == [("A", "B", "C"), ("A", "B", "C"), ()]
+
+
+def test_resolve_inspection_server_rejection_is_not_network(tmp_path):
+    """asset_not_in_project lo respondió el servidor: ServerRejected con su texto, no el genérico de red."""
+    c = FakeClient()
+    c.rpc_handler = lambda name, params: (_ for _ in ()).throw(api("22023", "asset_not_in_project"))
+    with pytest.raises(ServerRejected) as exc:
+        resolve_inspection(c, "p", "a", LocalIndex(tmp_path))
+    assert str(exc.value) == ASSET_NOT_IN_PROJECT_TEXT
+    c.rpc_handler = lambda name, params: (_ for _ in ()).throw(ConnectionError("sin red"))
+    with pytest.raises(InspectionError) as exc:
+        resolve_inspection(c, "p", "a", LocalIndex(tmp_path))
+    assert not isinstance(exc.value, ServerRejected)
