@@ -88,11 +88,11 @@ export const VIEWER_PILOT_MESSAGE = "Esta persona es Lector de este cliente; cá
  * Qué hacer con el correo de un piloto (o personal adicional) del proyecto. El piloto es del equipo del cliente:
  * `client_pilot` de su organización o su Gerente marcado como que vuela; nunca personal de NEXUS ni de otro cliente
  * (una persona, un solo lado). Si el cliente es la organización catálogo (proyecto del propio NEXUS) se conserva el
- * alta como técnico de NEXUS. `membership`: la del cliente si la tiene; si no, cualquier otra suya (o null).
+ * alta como técnico de NEXUS. `orgId` null = cliente que aún no existe (toda membresía es de otro cliente). `membership`: la del cliente si la tiene; si no, cualquier otra suya (o null).
  */
 export function planPilot(
   existing: { platformRole: string | null; membership: { organizationId: string; role: string } | null },
-  orgId: string,
+  orgId: string | null,
   isCatalogOrg: boolean,
 ): PilotPlan {
   if (isCatalogOrg) return { kind: "technician" };

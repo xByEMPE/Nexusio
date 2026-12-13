@@ -75,6 +75,10 @@ describe("planPilot", () => {
   test("correo nuevo (o cuenta sin acceso): invita como piloto del cliente", () => {
     expect(planPilot(none, ORG, false)).toEqual({ kind: "invite_client_pilot" });
   });
+  test("cliente que aún no existe (orgId null): cualquier membresía es de otro cliente", () => {
+    expect(planPilot(member("client_pilot"), null, false)).toMatchObject({ kind: "fail" });
+    expect(planPilot(none, null, false)).toEqual({ kind: "invite_client_pilot" });
+  });
   test("ya es piloto del mismo cliente: se reutiliza", () => {
     expect(planPilot(member("client_pilot"), ORG, false)).toEqual({ kind: "reuse_client_pilot" });
   });

@@ -138,29 +138,29 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
     }
   }
 
-  // 1. Organización
-  let orgId: string;
+  // 1. Organización: se resuelve sin escribir nada. `orgId` null = el cliente es nuevo y se crea después de revisar las
+  // cuentas (así un piloto rechazado no deja un cliente creado).
+  let orgId: string | null;
+  let orgReusedText: string | null = null;
   if (v.org.mode === "existing") {
     const { data: org, error } = await sb.from("organizations").select("id, name").eq("id", v.org.id).maybeSingle();
     if (error || !org) return stop("organization", "Cliente", "No se encontró el cliente.");
     orgId = org.id;
-    add("organization", "Cliente", "reused", `«${org.name}» (existente).`);
+    orgReusedText = `«${org.name}» (existente).`;
   } else {
     const { data: found } = await sb.from("organizations").select("id, name").eq("slug", v.org.slug).maybeSingle();
     if (found) {
       const d = decideOrganization(found.name, v.org.name);
       if (d.action === "stop") return stop("organization", "Cliente", d.message);
       orgId = found.id;
-      add("organization", "Cliente", "reused", `«${found.name}» ya existía con el identificador ${v.org.slug}.`);
+      orgReusedText = `«${found.name}» ya existía con el identificador ${v.org.slug}.`;
     } else {
-      const { data, error } = await sb.from("organizations").insert({ name: v.org.name, slug: v.org.slug }).select("id").single();
-      if (error || !data) return stop("organization", "Cliente", dupOr(error, "No se pudo crear el cliente."));
-      orgId = data.id;
-      add("organization", "Cliente", "created", `«${v.org.name}» (${v.org.slug}).`);
+      orgId = null;
     }
   }
+  if (orgId && orgReusedText) add("organization", "Cliente", "reused", orgReusedText);
 
-  const isCatalogOrg = catalogOrgId === orgId;
+  const isCatalogOrg = orgId !== null && catalogOrgId === orgId;
   const crewLabel = isCatalogOrg ? "Técnico" : "Piloto";
   const crewNoun = isCatalogOrg ? "técnico" : "piloto";
 
@@ -180,6 +180,16 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
     prepared.push({ ...r, person });
   }
 
+  // Cuentas revisadas: ahora sí se crea el cliente nuevo.
+  if (orgId === null) {
+    if (v.org.mode !== "new") return stop("organization", "Cliente", "No se encontró el cliente.");
+    const { data, error } = await sb.from("organizations").insert({ name: v.org.name, slug: v.org.slug }).select("id").single();
+    if (error || !data) return stop("organization", "Cliente", dupOr(error, "No se pudo crear el cliente."));
+    orgId = data.id;
+    add("organization", "Cliente", "created", `«${v.org.name}» (${v.org.slug}).`);
+  }
+  const clientOrgId: string = orgId;
+
   // 3. Parque: del catálogo (se liga sin copia), «Nuevo parque» (se crea en el catálogo) o, con datos viejos, uno
   // propio de la organización del proyecto.
   let siteId: string;
@@ -187,7 +197,7 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
   if (v.site.mode === "existing") {
     const { data: site } = await sb.from("sites").select("id, name, kind, organization_id").eq("id", v.site.id).maybeSingle();
     if (!site) return stop("site", "Parque", "No se encontró el parque.");
-    if (site.organization_id !== orgId) return stop("site", "Parque", "El parque pertenece a otro cliente.");
+    if (site.organization_id !== clientOrgId) return stop("site", "Parque", "El parque pertenece a otro cliente.");
     if (site.kind !== "wind_farm") return stop("site", "Parque", "El parque elegido no es un parque eólico.");
     siteId = site.id;
     add("site", "Parque", "reused", `«${site.name}» (existente).`);
@@ -278,7 +288,7 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
   let q = sb
     .from("projects")
     .select("id, name, status, default_pilot_name, default_assistant_name, default_drone_model")
-    .eq("organization_id", orgId);
+    .eq("organization_id", clientOrgId);
   q = p.code ? q.eq("code", p.code) : q.eq("name", p.name);
   const { data: foundProjects, error: findErr } = await q.order("created_at").limit(1);
   if (findErr) return stop("project", "Proyecto", "No se pudo consultar el proyecto.");
@@ -298,7 +308,7 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
     const { data, error } = await sb
       .from("projects")
       .insert({
-        organization_id: orgId,
+        organization_id: clientOrgId,
         name: p.name,
         code: p.code ?? null,
         status: p.status,
@@ -384,6 +394,12 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
     if (!res.ok) return { error: res.message };
     return { userId: res.userId, invited: true, status: "created", detail: `Invitación enviada a ${person.email}.`, note: inviteNote };
   };
+  const resentText = (mail: string, r: "sent" | "failed" | null) =>
+    r === "sent"
+      ? `La cuenta ${mail} aún no aceptó la invitación; se reenvió.`
+      : r === "failed"
+        ? `La cuenta ${mail} existe, pero aún no aceptó la invitación.`
+        : null;
   const provision = async (pr: Prepared, main: boolean): Promise<Account> => {
     const { person, profile: prof, plan } = pr;
     const who = main ? `del ${crewNoun}` : `de ${person.email}`;
@@ -394,7 +410,7 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
         email: person.email,
         full_name: person.fullName,
         kind: "client",
-        organization_id: orgId,
+        organization_id: clientOrgId,
         member_role: "client_pilot",
       });
       if (!res.ok) return { error: res.message };
@@ -404,25 +420,40 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
       return { userId: res.userId, invited: true, status: "created", detail: `Invitación enviada a ${person.email} como piloto del cliente.`, note: inviteNote };
     }
     const userId = prof!.id;
-    if (!prof!.is_active) {
+    const wasActive = prof!.is_active;
+    if (!wasActive) {
       const { data, error } = await sb.from("profiles").update({ is_active: true }).eq("id", userId).select("id");
       if (error || !data?.length) return { error: `No se pudo activar la cuenta ${who}.` };
     }
-    const activated = prof!.is_active ? "" : " Se activó la cuenta.";
-    const note = appendNote(loginNote, existingAccountNote("reuse"));
+    const activated = wasActive ? "" : " Se activó la cuenta.";
+    let note = appendNote(loginNote, existingAccountNote("reuse"));
+    // ¿Nunca aceptó la invitación? Se reenvía, igual que con un técnico pendiente (si no se puede consultar, no se reenvía).
+    let resent: "sent" | "failed" | null = null;
+    const { data: au } = await service.auth.admin.getUserById(userId);
+    if (au?.user && !au.user.email_confirmed_at) {
+      const { error } = await service.auth.admin.inviteUserByEmail(person.email, { data: { full_name: person.fullName } });
+      if (error) {
+        warnings.push(`${person.email} aún no aceptó la invitación y no se pudo reenviar; pídele que revise su correo o reintenta más tarde.`);
+        resent = "failed";
+      } else {
+        note = inviteNote;
+        resent = "sent";
+      }
+    }
+    const invitedNow = resent === "sent";
     if (plan.kind === "manager_flies") {
       // El Gerente sigue siendo Gerente (conserva su portal); la marca `flies` lo deja volar en los proyectos del cliente.
       const { data, error } = await sb
         .from("organization_members")
         .update({ flies: true })
-        .eq("organization_id", orgId)
+        .eq("organization_id", clientOrgId)
         .eq("user_id", userId)
         .eq("role", "client_manager")
         .select("user_id");
       if (error || !data?.length) return { error: `No se pudo marcar a ${person.email} como Gerente que vuela.` };
-      return { userId, invited: false, status: "reused", detail: `${person.email} es Gerente del cliente: también vuela.${activated}`, note };
+      return { userId, invited: invitedNow, status: "reused", detail: `${resentText(person.email, resent) ?? `${person.email} es Gerente del cliente: también vuela.`}${activated}`, note };
     }
-    return { userId, invited: false, status: "reused", detail: `${person.email} ya era piloto del cliente.${activated}`, note };
+    return { userId, invited: invitedNow, status: "reused", detail: `${resentText(person.email, resent) ?? `${person.email} ya era piloto del cliente.`}${activated}`, note };
   };
   // 8. Asignación al proyecto (idempotente)
   const assign = async (userId: string): Promise<{ error: "lookup" | "insert" } | { created: boolean }> => {
@@ -486,12 +517,12 @@ type Prepared = { person: Person; profile: Profile | null; plan: PersonPlan };
 
 const appendNote = (base: string, extra: string | null) => (extra ? `${base} ${extra}` : base);
 
-/** Revisión previa de una cuenta por correo: qué hacer con ella en el cliente `orgId` (o por qué se detiene el alta). */
+/** Revisión previa de una cuenta por correo: qué hacer con ella en el cliente `orgId` (null: aún no existe) o por qué se detiene el alta. */
 async function prepare(
   sb: Sb,
   service: Service,
   email: string,
-  orgId: string,
+  orgId: string | null,
   isCatalogOrg: boolean,
 ): Promise<{ profile: Profile | null; plan: PersonPlan } | { error: string }> {
   const { data: profile, error: profileErr } = await sb

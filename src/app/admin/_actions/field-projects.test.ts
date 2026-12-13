@@ -531,6 +531,63 @@ describe("createFieldProject: pilotos del cliente", () => {
     expect(assigned()).toHaveLength(3);
   });
 
+  it("cliente nuevo y piloto de otro cliente: falla sin crear el cliente", async () => {
+    people([{ organization_id: OTHER, user_id: PILOT, role: "client_pilot", flies: false }]);
+    const r = await createFieldProject(
+      form({ org_mode: "new", organization_id: "", org_name: "Cliente Sur", org_slug: "cliente-sur", technician_email: "piloto@cliente.com" }),
+    );
+    expect(r.ok).toBe(false);
+    expect(!r.ok && r.message).toContain("Ese correo ya pertenece a otro cliente");
+    expect(db.inserted("organizations")).toHaveLength(0);
+    expect(db.inserted("projects")).toHaveLength(0);
+  });
+
+  const pending = (email_confirmed_at: string | null = null) => {
+    const invite = vi.fn().mockResolvedValue({ error: null });
+    m.createServiceClient.mockReturnValue({ auth: { admin: { inviteUserByEmail: invite, getUserById: vi.fn().mockResolvedValue({ data: { user: { email_confirmed_at } } }) } } });
+    return invite;
+  };
+  const technicianStep = (r: Awaited<ReturnType<typeof createFieldProject>>) => r.steps.find((s) => s.key === "technician")!;
+
+  it("ya es piloto del cliente y no aceptó la invitación: se reenvía", async () => {
+    people([{ organization_id: CLIENT, user_id: PILOT, role: "client_pilot", flies: false }]);
+    const invite = pending();
+    const r = await createFieldProject(form({ technician_email: "piloto@cliente.com" }));
+    expect(r.ok).toBe(true);
+    expect(invite).toHaveBeenCalledWith("piloto@cliente.com", { data: { full_name: "piloto" } });
+    expect(technicianStep(r).detail).toBe("La cuenta piloto@cliente.com aún no aceptó la invitación; se reenvió.");
+    expect(r.ok && r.invited).toBe(true);
+  });
+
+  it("reenvío fallido: el alta sigue con aviso", async () => {
+    people([{ organization_id: CLIENT, user_id: PILOT, role: "client_pilot", flies: false }]);
+    const invite = pending();
+    invite.mockResolvedValue({ error: { message: "boom" } });
+    const r = await createFieldProject(form({ technician_email: "piloto@cliente.com" }));
+    expect(r.ok).toBe(true);
+    expect(technicianStep(r).detail).toBe("La cuenta piloto@cliente.com existe, pero aún no aceptó la invitación.");
+    expect(r.ok && r.warnings.join(" ")).toContain("no se pudo reenviar");
+    expect(assigned()).toEqual([PILOT]);
+  });
+
+  it("piloto que ya aceptó la invitación: no se reenvía", async () => {
+    people([{ organization_id: CLIENT, user_id: PILOT, role: "client_pilot", flies: false }]);
+    const invite = pending("2026-01-01");
+    expect((await createFieldProject(form({ technician_email: "piloto@cliente.com" }))).ok).toBe(true);
+    expect(invite).not.toHaveBeenCalled();
+  });
+
+  it("piloto del cliente desactivado: se activa y se asigna", async () => {
+    people([{ organization_id: CLIENT, user_id: u(504), role: "client_pilot", flies: false }], [
+      { id: u(504), email: "baja@cliente.com", platform_role: null, is_active: false },
+    ]);
+    const r = await createFieldProject(form({ technician_email: "baja@cliente.com" }));
+    expect(r.ok).toBe(true);
+    expect(db.tables.profiles!.find((p) => p.id === u(504))!.is_active).toBe(true);
+    expect(technicianStep(r).detail).toContain("Se activó la cuenta.");
+    expect(assigned()).toEqual([u(504)]);
+  });
+
   it("proyecto del propio NEXUS (cliente = catálogo): el piloto se da de alta como técnico, sin error", async () => {
     const r = await createFieldProject(form({ organization_id: CAT_ORG, technician_email: "tecnico@nexus.com" }));
     expect(r.ok).toBe(true);
