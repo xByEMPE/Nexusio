@@ -140,7 +140,7 @@ describe("upsertSite: parque del catálogo con sus máquinas", () => {
   const OTHER_ORG = "44444444-4444-4444-8444-444444444444";
 
   /** Doble que registra inserciones, actualizaciones y borrados; las inserciones de máquinas devuelven ids. */
-  function siteDb(opts: { catalog?: boolean; specsError?: { code: string } | null } = {}) {
+  function siteDb(opts: { catalog?: boolean; specsError?: { code: string } | null; assetsError?: { code: string } | null; siteDelError?: { code: string } | null } = {}) {
     const calls: { table: string; op: string; payload?: unknown; filter?: unknown }[] = [];
     let n = 0;
     const from = (table: string) => ({
@@ -153,10 +153,12 @@ describe("upsertSite: parque del catálogo con sus máquinas", () => {
         calls.push({ table, op: "insert", payload });
         const rows = (Array.isArray(payload) ? payload : [payload]).map((r) => ({ id: `id-${++n}`, ...(r as object) }));
         const error = table === "wind_turbine_specs" ? (opts.specsError ?? null) : null;
+        const selError = table === "assets" ? (opts.assetsError ?? null) : null;
         return {
           select: () => ({
             single: async () => ({ data: rows[0], error: null }),
-            then: (res: (v: unknown) => unknown) => Promise.resolve({ data: rows, error: null }).then(res),
+            then: (res: (v: unknown) => unknown) =>
+              Promise.resolve(selError ? { data: null, error: selError } : { data: rows, error: null }).then(res),
           }),
           then: (res: (v: unknown) => unknown) => Promise.resolve({ error }).then(res),
         };
@@ -166,8 +168,14 @@ describe("upsertSite: parque del catálogo con sus máquinas", () => {
         return { eq: () => ({ select: async () => ({ data: [{ id: SITE }], error: null }) }) };
       },
       delete: () => ({
-        eq: async (_k: string, v: unknown) => calls.push({ table, op: "delete", filter: v }),
-        in: async (_k: string, v: unknown) => calls.push({ table, op: "delete", filter: v }),
+        eq: async (_k: string, v: unknown) => {
+          calls.push({ table, op: "delete", filter: v });
+          return { error: table === "sites" ? (opts.siteDelError ?? null) : null };
+        },
+        in: async (_k: string, v: unknown) => {
+          calls.push({ table, op: "delete", filter: v });
+          return { error: null };
+        },
       }),
     });
     return { calls, from, of: (table: string, op: string) => calls.filter((c) => c.table === table && c.op === op) };
@@ -224,6 +232,36 @@ describe("upsertSite: parque del catálogo con sus máquinas", () => {
     m.createSessionClient.mockResolvedValue(db);
     expect(await upsertSite(newSite({}))).toEqual({ ok: false, message: "Agrega al menos una máquina." });
     expect(db.calls).toEqual([]);
+  });
+
+  it("fallan las especificaciones: se deshace y lo dice", async () => {
+    const db = siteDb({ specsError: { code: "XX" } });
+    m.createSessionClient.mockResolvedValue(db);
+    expect(await upsertSite(newSite({ machines: ROWS }))).toEqual({
+      ok: false,
+      message: "No se pudo crear el parque: fallaron las especificaciones de las máquinas. No quedó nada guardado; vuelve a intentar.",
+    });
+    expect(db.of("assets", "delete")).toHaveLength(1);
+    expect(db.of("sites", "delete")).toHaveLength(1);
+  });
+
+  it("fallan las máquinas", async () => {
+    const db = siteDb({ assetsError: { code: "XX" } });
+    m.createSessionClient.mockResolvedValue(db);
+    expect(await upsertSite(newSite({ machines: ROWS }))).toEqual({
+      ok: false,
+      message: "No se pudo crear el parque: no se pudieron crear sus máquinas. No quedó nada guardado; vuelve a intentar.",
+    });
+    expect(db.of("sites", "delete")).toHaveLength(1);
+  });
+
+  it("la reversa falla", async () => {
+    const db = siteDb({ specsError: { code: "XX" }, siteDelError: { code: "XX" } });
+    m.createSessionClient.mockResolvedValue(db);
+    expect(await upsertSite(newSite({ machines: ROWS }))).toEqual({
+      ok: false,
+      message: "No se pudieron crear las máquinas y el parque «La Ventosa» quedó sin ellas en el catálogo; edítalo para agregarlas o pide que se borre.",
+    });
   });
 
   it("numeración por defecto con 3: crea WTG 01…03 con las medidas comunes", async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { FieldProjectSchema } from "@/contracts/inspections-admin";
-import { defaultMachineNames, formatContacts, optNum, optStr, parseContacts, parseTurbineList, readFieldProjectForm, readMachines } from "./form";
+import { defaultMachineNames, formatContacts, optNum, optStr, parseContacts, parseMachineRows, readFieldProjectForm, readMachines } from "./form";
 
 describe("form helpers", () => {
   test("optStr / optNum", () => {
@@ -27,9 +27,9 @@ describe("form helpers", () => {
   });
 });
 
-describe("parseTurbineList (renglones de máquinas)", () => {
+describe("parseMachineRows (renglones de máquinas)", () => {
   test("lee nombre | fabricante | modelo | buje | rotor | pala, con las tres medidas opcionales", () => {
-    const r = parseTurbineList("WTG 01 | Vestas | V136 | 82 | 136 | 66,7\nWTG 02 | Vestas | V136\nWTG 03 | Goldwind | GW87 | | 87");
+    const r = parseMachineRows("WTG 01 | Vestas | V136 | 82 | 136 | 66,7\nWTG 02 | Vestas | V136\nWTG 03 | Goldwind | GW87 | | 87");
     expect(r.errors).toEqual([]);
     expect(r.turbines).toEqual([
       { name: "WTG 01", manufacturer: "Vestas", model: "V136", hub_height_m: 82, rotor_diameter_m: 136, blade_length_m: 66.7 },
@@ -38,12 +38,12 @@ describe("parseTurbineList (renglones de máquinas)", () => {
     ]);
   });
   test("ignora líneas vacías y comentarios, y conserva el número de línea original", () => {
-    const r = parseTurbineList("# lista\n\nA | V | M\n   \n# otra\nA | V | M");
+    const r = parseMachineRows("# lista\n\nA | V | M\n   \n# otra\nA | V | M");
     expect(r.turbines).toEqual([{ name: "A", manufacturer: "V", model: "M" }]);
     expect(r.errors).toEqual([{ line: 6, message: expect.stringContaining("línea 3") }]);
   });
   test("nombre demasiado largo", () => {
-    expect(parseTurbineList(`${"x".repeat(61)} | V | M`).errors).toEqual([{ line: 1, message: expect.stringContaining("60") }]);
+    expect(parseMachineRows(`${"x".repeat(61)} | V | M`).errors).toEqual([{ line: 1, message: expect.stringContaining("60") }]);
   });
   test.each([
     ["sin nombre", " | V | M"],
@@ -56,14 +56,14 @@ describe("parseTurbineList (renglones de máquinas)", () => {
     ["medida no decimal", "A | V | M | 1e2"],
     ["demasiadas columnas", "A | V | M | 1 | 2 | 3 | 4"],
   ])("rechaza %s con «Línea 1»", (_n, raw) => {
-    const r = parseTurbineList(raw);
+    const r = parseMachineRows(raw);
     expect(r.turbines).toEqual([]);
     expect(r.errors).toHaveLength(1);
     expect(r.errors[0]!.line).toBe(1);
   });
   test("el aviso de máximo se da una sola vez", () => {
     const raw = Array.from({ length: 305 }, (_, i) => `T${i} | V | M`).join("\n");
-    const r = parseTurbineList(raw);
+    const r = parseMachineRows(raw);
     expect(r.turbines).toHaveLength(300);
     expect(r.errors.filter((e) => e.message.includes("300"))).toHaveLength(1);
   });

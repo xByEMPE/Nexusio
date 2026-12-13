@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { TextArea, TextInput } from "@/components/assessment/fields";
-import { MACHINE_FIELDS as F, MACHINE_ROW_FORMAT, MACHINE_ROWS_EXAMPLE, MAX_MACHINES, parseTurbineList } from "@/lib/inspections/form";
+import { MACHINE_FIELDS as F, MACHINE_ROW_FORMAT, MACHINE_ROWS_EXAMPLE, MAX_MACHINES, parseMachineRows } from "@/lib/inspections/form";
 
 function Labeled({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -22,7 +22,7 @@ export function MachinesFields({ onReadyChange, compact = false }: { onReadyChan
   const [useDefault, setUseDefault] = useState(false);
   const [rows, setRows] = useState("");
   const [count, setCount] = useState("");
-  const preview = useMemo(() => parseTurbineList(useDefault ? "" : rows), [rows, useDefault]);
+  const preview = useMemo(() => parseMachineRows(useDefault ? "" : rows), [rows, useDefault]);
   const countOk = /^\d+$/.test(count) && Number(count) >= 1 && Number(count) <= MAX_MACHINES;
   const ready = useDefault ? countOk : preview.errors.length === 0 && preview.turbines.length > 0;
   useEffect(() => onReadyChange?.(ready), [ready, onReadyChange]);

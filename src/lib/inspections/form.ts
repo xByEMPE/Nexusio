@@ -89,7 +89,7 @@ function readSpecs(raw: { manufacturer: string; model: string; hub: string; roto
  * metros y opcionales). Se ignoran líneas vacías y las que empiezan con «#». Los errores llevan el número de línea
  * original. Es el único lector de renglones: lo usan la pantalla Parques y el «Nuevo parque» del asistente.
  */
-export function parseTurbineList(raw: string): { turbines: MachineRow[]; errors: MachineRowError[] } {
+export function parseMachineRows(raw: string): { turbines: MachineRow[]; errors: MachineRowError[] } {
   const turbines: MachineRow[] = [];
   const errors: MachineRowError[] = [];
   const firstSeen = new Map<string, number>();
@@ -156,7 +156,7 @@ export function lineErrorsText(errors: MachineRowError[]): string {
 export function readMachines(fd: FormData): { ok: true; machines: MachineRow[] } | { ok: false; message: string } {
   const F = MACHINE_FIELDS;
   if (fd.get(F.useDefault) === null) {
-    const { turbines, errors } = parseTurbineList(String(fd.get(F.rows) ?? ""));
+    const { turbines, errors } = parseMachineRows(String(fd.get(F.rows) ?? ""));
     if (errors.length > 0) return { ok: false, message: `Revisa la lista de máquinas. ${lineErrorsText(errors)}` };
     if (turbines.length === 0) return { ok: false, message: "Agrega al menos una máquina." };
     return { ok: true, machines: turbines };

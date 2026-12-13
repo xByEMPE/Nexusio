@@ -99,14 +99,16 @@ export default async function SitesPage() {
         )}
       </section>
 
-      <aside className="panel h-fit p-5">
-        <h2 className="label-caps">Nuevo parque</h2>
-        <p className="mt-1 text-xs text-foreground-subtle">Se crea en el catálogo NEXUS, con sus máquinas.</p>
-        <ActionForm action={upsertSite} submitLabel="Crear" successMessage="Parque creado." className="mt-4 flex flex-col gap-4">
-          <SiteFields />
-          <MachinesFields compact />
-        </ActionForm>
-      </aside>
+      {catalogOrgId && (
+        <aside className="panel h-fit p-5">
+          <h2 className="label-caps">Nuevo parque</h2>
+          <p className="mt-1 text-xs text-foreground-subtle">Se crea en el catálogo NEXUS, con sus máquinas.</p>
+          <ActionForm action={upsertSite} submitLabel="Crear" successMessage="Parque creado." className="mt-4 flex flex-col gap-4">
+            <SiteFields />
+            <MachinesFields compact />
+          </ActionForm>
+        </aside>
+      )}
     </div>
   );
 }

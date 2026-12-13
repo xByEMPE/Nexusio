@@ -141,7 +141,7 @@ export const FieldStaffSchema = z.object({
 });
 export type FieldStaff = z.infer<typeof FieldStaffSchema>;
 
-/** Máquina de un «Nuevo parque» (la lee `parseTurbineList`/`readMachines`; aquí se revalida). */
+/** Máquina de un «Nuevo parque» (la lee `parseMachineRows`/`readMachines`; aquí se revalida). */
 export const TurbineLineSchema = z.object({
   name: z.string().trim().min(1, "Falta el nombre de la máquina").max(60, "El nombre de la máquina no puede pasar de 60 caracteres"),
   manufacturer: z.string().trim().min(1).max(80, "El fabricante no puede pasar de 80 caracteres").optional(),

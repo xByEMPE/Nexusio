@@ -67,9 +67,18 @@ export async function upsertSite(fd: FormData): Promise<ActionResult> {
   const made = await insertMachines(sb, catOrg.id, site.id, machines?.ok ? machines.machines : []);
   if (!made.ok) {
     // Sin máquinas el parque queda a medias: se deshace (las especificaciones caen en cascada con sus máquinas).
-    if (made.created.length > 0) await sb.from("assets").delete().in("id", made.created.map((a) => a.id));
-    await sb.from("sites").delete().eq("id", site.id);
-    return fail(made.message);
+    let undone = true;
+    if (made.created.length > 0) {
+      const { error: delAssets } = await sb.from("assets").delete().in("id", made.created.map((a) => a.id));
+      if (delAssets) undone = false;
+    }
+    const { error: delSite } = await sb.from("sites").delete().eq("id", site.id);
+    if (delSite) undone = false;
+    if (!undone) {
+      return fail(`No se pudieron crear las máquinas y el parque «${row.name}» quedó sin ellas en el catálogo; edítalo para agregarlas o pide que se borre.`);
+    }
+    const what = made.created.length > 0 ? "fallaron las especificaciones de las máquinas" : "no se pudieron crear sus máquinas";
+    return fail(`No se pudo crear el parque: ${what}. No quedó nada guardado; vuelve a intentar.`);
   }
   revalidateCatalog();
   return { ok: true };
