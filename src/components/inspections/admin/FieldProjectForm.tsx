@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState, useTransition, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useState, useTransition, type FormEvent, type ReactNode } from "react";
 import { TextArea, TextInput } from "@/components/assessment/fields";
 import { DroneModelField } from "@/components/inspections/admin/DroneModelField";
 import { NEW_SITE, SiteCombobox } from "@/components/inspections/admin/SiteCombobox";
@@ -9,7 +9,8 @@ import { Button } from "@/components/ui/Button";
 import { MAX_FIELD_STAFF } from "@/contracts/inspections-admin";
 import { adminRoutes } from "@/lib/admin/routes";
 import { FIELD_STEP_STATUS_LABEL, type FieldProjectResult, type FieldStepStatus } from "@/lib/inspections/field-project";
-import { decideSiteSelection, describeSpecs, mergeMachineLines, turbineListText, type CatalogMachine, type PickerSite } from "@/lib/inspections/catalog";
+import { decideSiteSelection, describeSpecs, type CatalogMachine, type PickerSite } from "@/lib/inspections/catalog";
+import { machineCountText } from "@/lib/inspections/field-project-rules";
 import { parseTurbineList } from "@/lib/inspections/form";
 import { PROJECT_STATUS_LABEL } from "@/lib/inspections/labels";
 
@@ -78,8 +79,6 @@ export function FieldProjectForm({
   const [orgChoice, setOrgChoice] = useState(() => (initialOrgId && orgs.some((o) => o.id === initialOrgId) ? initialOrgId : ""));
   const [siteChoice, setSiteChoice] = useState(NEW);
   const [turbines, setTurbines] = useState("");
-  /** true mientras la lista de turbinas es la precargada del parque (sin que el usuario la haya tocado). */
-  const [preloaded, setPreloaded] = useState(false);
   const [machinesState, setMachinesState] = useState<MachinesState>({ status: "idle" });
   const [pending, start] = useTransition();
   const [result, setResult] = useState<FieldProjectResult | null>(null);
@@ -97,15 +96,10 @@ export function FieldProjectForm({
   const siteMode = decideSiteSelection({ orgChoice, orgIsNew, siteChoice, sites, catalogOrgId });
   const siteIsNew = siteMode === "new";
   const siteIsCatalog = siteMode === "catalog";
-  const turbinesRef = useRef("");
-  const preloadedRef = useRef(false);
-  useEffect(() => {
-    turbinesRef.current = turbines;
-    preloadedRef.current = preloaded;
-  }, [turbines, preloaded]);
-  const preview = useMemo(() => parseTurbineList(turbines), [turbines]);
+  // Solo «Nuevo parque» lleva lista de turbinas; un parque del catálogo se liga con todas sus máquinas.
+  const preview = useMemo(() => parseTurbineList(siteIsNew ? turbines : ""), [turbines, siteIsNew]);
 
-  // Al elegir un parque existente o del catálogo se cargan SUS máquinas (bajo demanda) y se precarga la lista.
+  // Al elegir un parque del catálogo se cargan sus máquinas (bajo demanda) para mostrar sus especificaciones.
   const pickedId = siteIsNew ? null : siteChoice;
   useEffect(() => {
     if (!pickedId) return;
@@ -114,14 +108,7 @@ export function FieldProjectForm({
     loadMachines(pickedId)
       .then((r) => {
         if (cancelled) return;
-        if (!r.ok) return setMachinesState({ status: "error", siteId: pickedId, message: r.message });
-        setMachinesState({ status: "ready", siteId: pickedId, machines: r.machines, truncated: r.truncated });
-        // No se pierden las líneas que el usuario ya escribió: se reemplaza solo una precarga previa sin tocar (o el
-        // texto vacío); si no, se conservan y se agregan las máquinas cuyo nombre no esté ya en la lista.
-        const snapshot = turbinesRef.current;
-        const replace = preloadedRef.current || snapshot.trim() === "";
-        setTurbines((prev) => mergeMachineLines(prev, r.machines, replace && prev === snapshot));
-        setPreloaded(replace);
+        setMachinesState(r.ok ? { status: "ready", siteId: pickedId, machines: r.machines, truncated: r.truncated } : { status: "error", siteId: pickedId, message: r.message });
       })
       .catch(() => {
         if (!cancelled) setMachinesState({ status: "error", siteId: pickedId, message: "No se pudieron cargar las máquinas del parque." });
@@ -133,32 +120,11 @@ export function FieldProjectForm({
 
   const chooseSite = (id: string) => {
     setSiteChoice(id);
-    if (id === NEW) {
-      setMachinesState({ status: "idle" });
-      // Quita la lista precargada de otro parque; lo que el usuario escribió a mano se conserva.
-      if (preloaded) setTurbines("");
-      setPreloaded(false);
-    }
+    if (id === NEW) setMachinesState({ status: "idle" });
   };
   const readyMachines = machinesState.status === "ready" && machinesState.siteId === pickedId ? machinesState : null;
-  const machineNames = useMemo(() => new Set((readyMachines?.machines ?? []).map((m) => m.name)), [readyMachines]);
-  const selectedCount = preview.turbines.filter((t) => machineNames.has(t.name)).length;
-  const selectAll = () => {
-    if (!readyMachines) return;
-    // Todas las del parque + las líneas que el usuario agregó a mano (nombres que no son del parque).
-    const extras = turbines
-      .split(/\r?\n/)
-      .filter((l) => l.trim() !== "" && !machineNames.has(l.split("|")[0]!.trim()));
-    setTurbines([turbineListText(readyMachines.machines), ...extras].join("\n"));
-  };
-  const selectNone = () => {
-    setTurbines(
-      turbines
-        .split(/\r?\n/)
-        .filter((l) => l.trim() !== "" && !machineNames.has(l.split("|")[0]!.trim()))
-        .join("\n"),
-    );
-  };
+  // Cuántas máquinas tiene el parque elegido (el conteo de la lista de parques es exacto; la carga se limita a 300).
+  const parkMachines = sites.find((x) => x.id === pickedId)?.machines ?? readyMachines?.machines.length ?? 0;
 
   const onSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -233,6 +199,12 @@ export function FieldProjectForm({
               <Labeled label="Nombre del parque">
                 <TextInput name="site_name" required minLength={2} maxLength={120} />
               </Labeled>
+              <Labeled label="Estado (opcional)">
+                <TextInput name="site_state" maxLength={120} />
+              </Labeled>
+              <Labeled label="Municipio (opcional)">
+                <TextInput name="site_city" maxLength={120} />
+              </Labeled>
               <Labeled label="Latitud (opcional)">
                 <TextInput name="site_lat" inputMode="decimal" placeholder="52.5" />
               </Labeled>
@@ -243,85 +215,67 @@ export function FieldProjectForm({
           )}
         </Section>
 
-        <Section title="2 · Turbinas" hint="Una por línea: nombre | código | latitud | longitud. Código y coordenadas son opcionales; las líneas vacías y las que empiezan con # se ignoran.">
-          {machinesState.status === "loading" && <p role="status" className="text-xs text-foreground-muted">Cargando las máquinas del parque…</p>}
-          {machinesState.status === "error" && <p role="alert" className="text-xs text-signal-critical">{machinesState.message}</p>}
-          {readyMachines && (
-            <div className="flex flex-col gap-2 rounded-[2px] border border-border-subtle p-3 text-xs">
-              <p className="text-foreground-muted">
-                {readyMachines.machines.length === 0
-                  ? "Este parque aún no tiene máquinas registradas: escribe las turbinas abajo."
-                  : `${readyMachines.machines.length} ${readyMachines.machines.length === 1 ? "máquina" : "máquinas"} en el parque${siteIsCatalog ? " (catálogo NEXUS)" : ""}.`}
-                {readyMachines.truncated && " Se muestran solo las primeras; agrega el resto a mano."}
+        {siteIsNew ? (
+          <Section title="2 · Turbinas" hint="Una por línea: nombre | código | latitud | longitud. Código y coordenadas son opcionales; las líneas vacías y las que empiezan con # se ignoran.">
+            <TextArea
+              name="turbines"
+              aria-label="Lista de turbinas"
+              rows={8}
+              required={preview.turbines.length === 0}
+              value={turbines}
+              onChange={(e) => setTurbines(e.target.value)}
+              className="font-mono text-xs"
+              placeholder={"WTG-01 | A1 | 52.5012 | 13.4001\nWTG-02\nWTG-03 | C3"}
+              invalid={preview.errors.length > 0}
+            />
+            <div aria-live="polite" className="text-xs">
+              <p className={preview.errors.length ? "text-signal-critical" : "text-foreground-muted"}>
+                {preview.turbines.length} {preview.turbines.length === 1 ? "turbina detectada" : "turbinas detectadas"}
+                {preview.errors.length > 0 &&
+                  ` · ${preview.errors.length} ${preview.errors.length === 1 ? "línea con error" : "líneas con error"}`}
               </p>
-              {readyMachines.machines.length > 0 && (
-                <>
-                  <p className="text-foreground-muted" data-testid="catalog-specs">
-                    {describeSpecs(readyMachines.machines) || "Sin especificaciones registradas."}
-                    {" "}
-                    <span className="text-foreground-subtle">(altura de buje solo informativa; el proyecto usa las máquinas del parque con sus especificaciones)</span>
-                  </p>
-                  <div className="flex flex-wrap items-center gap-3">
-                    <Button type="button" variant="secondary" onClick={selectAll}>
-                      Seleccionar todas
-                    </Button>
-                    <Button type="button" variant="secondary" onClick={selectNone}>
-                      Ninguna
-                    </Button>
-                    <span aria-live="polite" className="tabular text-foreground-muted">
-                      {selectedCount} de {readyMachines.machines.length} seleccionadas
-                    </span>
-                  </div>
-                </>
+              {preview.errors.length > 0 && (
+                <ul className="mt-1 list-disc pl-5 text-signal-critical">
+                  {preview.errors.slice(0, 10).map((e) => (
+                    <li key={`${e.line}-${e.message}`}>
+                      Línea {e.line}: {e.message}
+                    </li>
+                  ))}
+                </ul>
               )}
             </div>
-          )}
-          <TextArea
-            name="turbines"
-            aria-label="Lista de turbinas"
-            rows={8}
-            required={preview.turbines.length === 0}
-            value={turbines}
-            onChange={(e) => {
-              setTurbines(e.target.value);
-              setPreloaded(false);
-            }}
-            className="font-mono text-xs"
-            placeholder={"WTG-01 | A1 | 52.5012 | 13.4001\nWTG-02\nWTG-03 | C3"}
-            invalid={preview.errors.length > 0}
-          />
-          <div aria-live="polite" className="text-xs">
-            <p className={preview.errors.length ? "text-signal-critical" : "text-foreground-muted"}>
-              {preview.turbines.length} {preview.turbines.length === 1 ? "turbina detectada" : "turbinas detectadas"}
-              {preview.errors.length > 0 &&
-                ` · ${preview.errors.length} ${preview.errors.length === 1 ? "línea con error" : "líneas con error"}`}
-            </p>
-            {preview.errors.length > 0 && (
-              <ul className="mt-1 list-disc pl-5 text-signal-critical">
-                {preview.errors.slice(0, 10).map((e) => (
-                  <li key={`${e.line}-${e.message}`}>
-                    Línea {e.line}: {e.message}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <Labeled label="Fabricante">
-              <TextInput name="manufacturer" maxLength={80} />
-            </Labeled>
-            <Labeled label="Modelo">
-              <TextInput name="model" maxLength={80} />
-            </Labeled>
-            <Labeled label="Pala (m)">
-              <TextInput name="blade_length_m" inputMode="decimal" />
-            </Labeled>
-            <Labeled label="Rotor (m)">
-              <TextInput name="rotor_diameter_m" inputMode="decimal" />
-            </Labeled>
-          </div>
-          <p className="-mt-2 text-xs text-foreground-subtle">Medidas comunes opcionales: se aplican a las turbinas nuevas y a las ya existentes que no tengan especificaciones (en un parque del catálogo solo completan lo que el catálogo no trae). Las turbinas que ya existen en el parque se reutilizan por nombre y no se modifican su código ni sus coordenadas.</p>
-        </Section>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <Labeled label="Fabricante">
+                <TextInput name="manufacturer" maxLength={80} />
+              </Labeled>
+              <Labeled label="Modelo">
+                <TextInput name="model" maxLength={80} />
+              </Labeled>
+              <Labeled label="Pala (m)">
+                <TextInput name="blade_length_m" inputMode="decimal" />
+              </Labeled>
+              <Labeled label="Rotor (m)">
+                <TextInput name="rotor_diameter_m" inputMode="decimal" />
+              </Labeled>
+            </div>
+            <p className="-mt-2 text-xs text-foreground-subtle">Medidas comunes opcionales: se aplican a las turbinas del parque nuevo que no tengan especificaciones.</p>
+          </Section>
+        ) : (
+          orgChoice !== "" && (
+            <Section title="2 · Máquinas">
+              <p className="text-sm text-foreground" data-testid="park-machines">
+                {machineCountText(parkMachines)}
+              </p>
+              {machinesState.status === "loading" && <p role="status" className="text-xs text-foreground-muted">Cargando las especificaciones del parque…</p>}
+              {machinesState.status === "error" && <p role="alert" className="text-xs text-signal-critical">{machinesState.message}</p>}
+              {readyMachines && readyMachines.machines.length > 0 && (
+                <p className="text-xs text-foreground-muted" data-testid="catalog-specs">
+                  {describeSpecs(readyMachines.machines) || "Sin especificaciones registradas."}
+                </p>
+              )}
+            </Section>
+          )
+        )}
 
         <Section title="3 · Proyecto">
           <div className="grid gap-3 sm:grid-cols-2">
@@ -437,7 +391,7 @@ export function FieldProjectForm({
         </Section>
 
         <div className="flex flex-wrap items-center gap-3">
-          <Button type="submit" disabled={pending || preview.errors.length > 0 || preview.turbines.length === 0}>
+          <Button type="submit" disabled={pending || (siteIsNew && (preview.errors.length > 0 || preview.turbines.length === 0))}>
             {pending ? "Creando…" : "Crear proyecto de campo"}
           </Button>
           <Link href={adminRoutes.projects} className="text-xs text-foreground-muted hover:text-foreground">

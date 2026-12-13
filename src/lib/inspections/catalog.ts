@@ -87,28 +87,6 @@ export function decideSiteSelection(args: {
   return inCatalog ? "catalog" : "new";
 }
 
-/**
- * Lista de turbinas al cargar las máquinas de un parque: si el texto actual está vacío o es una precarga previa sin
- * tocar, se reemplaza; si el usuario escribió líneas, se conservan y se añaden las del parque cuyo nombre no esté ya.
- */
-export function mergeMachineLines(
-  current: string,
-  machines: { name: string; code?: string | null }[],
-  replace: boolean,
-): string {
-  if (replace || current.trim() === "") return turbineListText(machines);
-  const have = new Set(
-    current
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter((l) => l !== "" && !l.startsWith("#"))
-      .map((l) => l.split("|")[0]!.trim()),
-  );
-  const extra = turbineListText(machines.filter((m) => !have.has(m.name)));
-  if (extra === "") return current;
-  return `${current.replace(/\s+$/, "")}\n${extra}`;
-}
-
 export type CatalogMachine = {
   name: string;
   code: string | null;

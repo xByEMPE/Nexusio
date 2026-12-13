@@ -5,7 +5,6 @@ import {
   describeSpecs,
   decideSiteSelection,
   filterSites,
-  mergeMachineLines,
   searchSites,
   hubHeights,
   siteLabel,
@@ -141,22 +140,6 @@ describe("decideSiteSelection (organización nueva + catálogo)", () => {
     expect(decide({ siteChoice: "other" })).toBe("new");
     expect(decide({ siteChoice: "zzz" })).toBe("new");
     expect(decide({ catalogOrgId: null })).toBe("new");
-  });
-});
-
-describe("mergeMachineLines", () => {
-  const machines = [
-    { name: "WTG 01", code: "WTG01" },
-    { name: "WTG 02", code: "WTG02" },
-  ];
-  it("texto vacío o precarga previa: reemplaza", () => {
-    expect(mergeMachineLines("", machines, false)).toBe("WTG 01 | WTG01\nWTG 02 | WTG02");
-    expect(mergeMachineLines("  \n", machines, false)).toBe("WTG 01 | WTG01\nWTG 02 | WTG02");
-    expect(mergeMachineLines("WTG 99", machines, true)).toBe("WTG 01 | WTG01\nWTG 02 | WTG02");
-  });
-  it("líneas manuales: se conservan y se agregan las del parque sin duplicar nombres", () => {
-    expect(mergeMachineLines("WTG 02 | MIO\nEXTRA-1\n", machines, false)).toBe("WTG 02 | MIO\nEXTRA-1\nWTG 01 | WTG01");
-    expect(mergeMachineLines("WTG 01\nWTG 02", machines, false)).toBe("WTG 01\nWTG 02");
   });
 });
 

@@ -141,6 +141,8 @@ export function readFieldProjectForm(fd: FormData): { input: unknown; lineErrors
             mode: "new",
             kind: "wind_farm",
             name: optStr(fd, "site_name"),
+            state: optStr(fd, "site_state"),
+            city: optStr(fd, "site_city"),
             lat: optNum(fd, "site_lat"),
             lon: optNum(fd, "site_lon"),
           }

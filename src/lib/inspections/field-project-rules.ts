@@ -71,6 +71,10 @@ export function planTechnician(
   return confirmed === false ? { kind: "resend" } : { kind: "reuse" };
 }
 
+/** «El proyecto incluye las N máquinas del parque.» */
+export const machineCountText = (n: number) =>
+  n === 1 ? "El proyecto incluye la máquina del parque." : `El proyecto incluye las ${n} máquinas del parque.`;
+
 export type PilotPlan =
   | { kind: "invite_client_pilot" }
   | { kind: "reuse_client_pilot" }

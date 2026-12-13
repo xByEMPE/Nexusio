@@ -178,14 +178,17 @@ export const FieldProjectSchema = z
         mode: z.literal("new"),
         kind: z.literal("wind_farm", "El sitio debe ser un parque eólico"),
         name: z.string().trim().min(2, "El nombre del sitio debe tener entre 2 y 120 caracteres").max(120),
+        state: z.string().trim().min(1).max(120, "El estado no puede pasar de 120 caracteres").optional(),
+        city: z.string().trim().min(1).max(120, "El municipio no puede pasar de 120 caracteres").optional(),
         lat: z.number("La latitud debe ser un número").min(-90, "La latitud va de -90 a 90").max(90, "La latitud va de -90 a 90").optional(),
         lon: z.number("La longitud debe ser un número").min(-180, "La longitud va de -180 a 180").max(180, "La longitud va de -180 a 180").optional(),
       }),
     ]),
+    /** Máquinas de un «Nuevo parque» (con un parque existente o del catálogo se ignoran: el proyecto usa las del parque). */
     turbines: z
       .array(TurbineLineSchema)
-      .min(1, "Agrega al menos una turbina")
-      .max(MAX_FIELD_TURBINES, `Máximo ${MAX_FIELD_TURBINES} turbinas por proyecto`),
+      .max(MAX_FIELD_TURBINES, `Máximo ${MAX_FIELD_TURBINES} turbinas por proyecto`)
+      .default([]),
     specs: FieldSpecsSchema.optional(),
     project: z.object({
       name: z.string().trim().min(2, "El nombre del proyecto debe tener entre 2 y 160 caracteres").max(160),
@@ -206,6 +209,9 @@ export const FieldProjectSchema = z
   .superRefine((v, ctx) => {
     if (v.org.mode === "new" && v.site.mode === "existing") {
       ctx.addIssue({ code: "custom", path: ["site"], message: "Una organización nueva no tiene sitios existentes: crea el sitio" });
+    }
+    if (v.site.mode === "new" && v.turbines.length === 0) {
+      ctx.addIssue({ code: "custom", path: ["turbines"], message: "Agrega al menos una turbina" });
     }
     const { start_date, end_date } = v.project;
     if (start_date && end_date && end_date < start_date) {

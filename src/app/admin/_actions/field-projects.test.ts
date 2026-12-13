@@ -232,14 +232,27 @@ describe("createFieldProject con parque del catálogo (sin copia)", () => {
     expect(r.steps.find((s) => s.key === "assignment")).toMatchObject({ status: "reused" });
   });
 
-  it("una máquina que no está en el parque del catálogo se agrega al parque, con aviso", async () => {
-    const r = await createFieldProject(form({ turbines: "WTG 01\nWTG 99", manufacturer: "Genérico" }));
+  it("nunca agrega máquinas a un parque del catálogo: la lista de turbinas se ignora y el proyecto incluye todas", async () => {
+    // «WTG-01» (errata de «WTG 01») y «WTG 99» no existen en el parque: no se crean
+    const r = await createFieldProject(form({ turbines: "WTG-01\nWTG 99", manufacturer: "Genérico" }));
     expect(r.ok).toBe(true);
-    const added = db.inserted("assets");
-    expect(added).toEqual([expect.objectContaining({ name: "WTG 99", site_id: VG, organization_id: CAT_ORG })]);
-    expect(specsOf(added[0]!.id)).toMatchObject({ manufacturer: "Genérico" });
-    expect(specsOf(u(101))).toMatchObject({ manufacturer: "Vestas" }); // no se pisa
-    expect(r.ok && r.warnings.some((w) => w.includes("WTG 99") && w.includes("catálogo"))).toBe(true);
+    expect(db.inserted("assets")).toHaveLength(0);
+    expect(db.inserted("wind_turbine_specs")).toHaveLength(0);
+    expect(catalogAssets(VG)).toHaveLength(5);
+    expect(r.steps.find((s) => s.key === "turbines")).toMatchObject({ status: "reused", detail: "El proyecto incluye las 5 máquinas del parque." });
+  });
+
+  it("con un parque del catálogo no exige lista de turbinas", async () => {
+    const r = await createFieldProject(form({ turbines: "" }));
+    expect(r.ok).toBe(true);
+    expect(db.tables.project_sites![0]!.site_id).toBe(VG);
+  });
+
+  it("cliente = catálogo con su parque (modo existente): tampoco crea máquinas", async () => {
+    const r = await createFieldProject(form({ organization_id: CAT_ORG, site_mode: "existing", catalog_site_id: "", site_id: VG, turbines: "WTG 99" }));
+    expect(r.ok).toBe(true);
+    expect(db.inserted("assets")).toHaveLength(0);
+    expect(db.tables.project_sites![0]!.site_id).toBe(VG);
   });
 
   it("organización nueva: el proyecto se liga al parque del catálogo, sin copiarlo", async () => {
@@ -292,7 +305,7 @@ describe("createFieldProject con parque del catálogo (sin copia)", () => {
     const r = await createFieldProject(form({ catalog_site_id: FOREIGN_SITE, turbines: "WTG-X" }));
     expect(r.ok).toBe(true);
     expect(db.tables.project_sites![0]!.site_id).toBe(FOREIGN_SITE);
-    expect(db.inserted("assets")).toEqual([expect.objectContaining({ site_id: FOREIGN_SITE, organization_id: OTHER })]);
+    expect(db.inserted("assets")).toHaveLength(0);
   });
 
   it("sin organización de catálogo: lo informa", async () => {
@@ -317,13 +330,13 @@ describe("createFieldProject con «Nuevo parque»", () => {
     inviteCreatesAccount();
   });
   const nuevo = (over: Record<string, string> = {}) =>
-    form({ site_mode: "new", catalog_site_id: "", site_name: "La Ventosa", site_lat: "16.5", turbines: "V-1 | A1\nV-2", manufacturer: "Acciona", ...over });
+    form({ site_mode: "new", catalog_site_id: "", site_name: "La Ventosa", site_state: "Oaxaca", site_city: "Juchitán", site_lat: "16.5", turbines: "V-1 | A1\nV-2", manufacturer: "Acciona", ...over });
 
   it("crea el parque en la organización catálogo con sus máquinas y lo liga al proyecto del cliente", async () => {
     const r = await createFieldProject(nuevo());
     expect(r.ok).toBe(true);
     const site = db.inserted("sites")[0]!;
-    expect(site).toMatchObject({ organization_id: CAT_ORG, kind: "wind_farm", name: "La Ventosa", lat: 16.5 });
+    expect(site).toMatchObject({ organization_id: CAT_ORG, kind: "wind_farm", name: "La Ventosa", state: "Oaxaca", city: "Juchitán", lat: 16.5 });
     expect(catalogAssets(site.id as string).map((a) => [a.name, a.organization_id])).toEqual([
       ["V-1", CAT_ORG],
       ["V-2", CAT_ORG],
@@ -331,6 +344,16 @@ describe("createFieldProject con «Nuevo parque»", () => {
     expect(catalogAssets(site.id as string).every((a) => specsOf(a.id)?.manufacturer === "Acciona")).toBe(true);
     expect(db.tables.project_sites).toEqual([expect.objectContaining({ site_id: site.id })]);
     expect(db.tables.sites!.some((s) => s.organization_id === CLIENT)).toBe(false);
+  });
+
+  it("sin estado ni municipio los deja vacíos; sin turbinas se rechaza sin tocar la base", async () => {
+    expect((await createFieldProject(nuevo({ site_state: "", site_city: "" }))).ok).toBe(true);
+    expect(db.inserted("sites")[0]).toMatchObject({ state: null, city: null });
+    use(makeDb());
+    const r = await createFieldProject(nuevo({ turbines: "" }));
+    expect(r.ok).toBe(false);
+    expect(!r.ok && r.message).toContain("Agrega al menos una turbina");
+    expect(db.log).toHaveLength(0);
   });
 
   it("reenviar no duplica el parque ni sus máquinas", async () => {

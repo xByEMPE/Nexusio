@@ -5,6 +5,7 @@ import {
   decideProjectDefaults,
   decideProject,
   isUniqueViolation,
+  machineCountText,
   normalizeName,
   planPilot,
   planTechnician,
@@ -88,6 +89,11 @@ test("isUniqueViolation", () => {
   expect(isUniqueViolation({ code: "23505" })).toBe(true);
   expect(isUniqueViolation({ code: "42501" })).toBe(false);
   expect(isUniqueViolation(null)).toBe(false);
+});
+
+test("machineCountText", () => {
+  expect(machineCountText(20)).toBe("El proyecto incluye las 20 máquinas del parque.");
+  expect(machineCountText(1)).toBe("El proyecto incluye la máquina del parque.");
 });
 
 describe("planPilot", () => {
