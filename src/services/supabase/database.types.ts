@@ -825,6 +825,15 @@ isOneToOne: true
 "deletion_preview":
 { Args: { "p_id": string,"p_kind": string,"p_project_id"?: string }; Returns: Json
                            },
+"desktop_project_turbines":
+{ Args: { "p_project": string }; Returns: Json
+                           },
+"reopen_inspection_upload":
+{ Args: { "p_inspection": string }; Returns: undefined
+                           },
+"set_turbine_required_blades":
+{ Args: { "p_project": string,"p_asset": string,"p_blades": string[] }; Returns: undefined
+                           },
 "finish_inspection_delete":
 { Args: { "p_inspection_id": string }; Returns: Json
                            },

@@ -44,3 +44,12 @@ export async function requireAdminAction(): Promise<{ viewer: Viewer } | { error
   if (viewer.platformRole !== "admin") return { error: fail("No tienes permiso para esta acción.") };
   return { viewer };
 }
+
+/** Entrada de las acciones que también puede usar el personal no admin (técnico o servicio): módulo activo y personal. */
+export async function requireStaffAction(): Promise<{ viewer: Viewer } | { error: ActionResult }> {
+  assertInspectionsEnabled();
+  const viewer = await requireStaff();
+  const role = viewer.platformRole;
+  if (role !== "admin" && role !== "technician" && role !== "service") return { error: fail("No tienes permiso para esta acción.") };
+  return { viewer };
+}

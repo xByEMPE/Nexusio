@@ -8,6 +8,10 @@ import { adminRoutes } from "@/lib/admin/routes";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled, deleteEnabled } from "@/lib/inspections/flag";
 import { INSPECTION_KIND_LABEL, INSPECTION_STATUS_LABEL } from "@/lib/inspections/labels";
+import { closedLabel } from "@/lib/inspections/upload-closure";
+import { RequiredBladesForm } from "@/components/inspections/admin/RequiredBladesForm";
+import { ReopenUploadButton } from "@/components/inspections/admin/ReopenUploadButton";
+import { TH, TD } from "@/components/ui/table-classes";
 import { createSessionClient } from "@/services/supabase/server";
 import { createInspection } from "@/app/admin/_actions/projects";
 
@@ -15,6 +19,14 @@ export const metadata = { title: "Inspecciones del proyecto" };
 
 // Las acciones de borrado de esta página heredan este límite (la plataforma lo recorta a su máximo).
 export const maxDuration = 300;
+
+type TurbineRow = {
+  id: string;
+  name: string;
+  site_name: string | null;
+  required_blades: string[];
+  inspection: { id: string; status: string; closed_at: string | null } | null;
+};
 
 /** Pestaña Inspecciones del proyecto: lista, borrado por máquina y «Nueva inspección». */
 export default async function ProjectInspectionsPage({ params }: { params: Promise<{ id: string }> }) {
@@ -30,14 +42,22 @@ export default async function ProjectInspectionsPage({ params }: { params: Promi
   const project = await getProject(id);
   if (!project) notFound();
 
-  const [linked, inspections] = await Promise.all([
+  const [linked, inspections, turbinesRes] = await Promise.all([
     sb.from("project_sites").select("site_id").eq("project_id", id),
     sb
       .from("inspections")
       .select("id, kind, status, asset_id, deleting_at, assets(name, code), captures!captures_inspection_id_fkey(count)")
       .eq("project_id", id)
       .order("created_at"),
+    sb.rpc("desktop_project_turbines", { p_project: id }),
   ]);
+
+  // 42501: la cuenta no puede cambiar este proyecto; los controles no se muestran.
+  const canEdit = !turbinesRes.error && Array.isArray(turbinesRes.data);
+  const turbines = canEdit ? (turbinesRes.data as unknown as TurbineRow[]) : [];
+  const closedByInspection = new Map(
+    turbines.filter((t) => t.inspection?.closed_at).map((t) => [t.inspection!.id, t.inspection!.closed_at as string]),
+  );
 
   const linkedSiteIds = (linked.data ?? []).map((l) => l.site_id);
   const { data: assets } = linkedSiteIds.length
@@ -55,6 +75,7 @@ export default async function ProjectInspectionsPage({ params }: { params: Promi
         <ul className="panel mt-3 divide-y divide-border-subtle">
           {inspections.data.map((i) => {
             const n = i.captures[0]?.count ?? 0;
+            const closedAt = closedByInspection.get(i.id);
             return (
               <li key={i.id} className="flex items-center gap-3 pr-4 hover:bg-surface-raised">
                 <Link href={adminRoutes.inspection(project.id, i.id)} className="flex flex-1 items-center justify-between gap-4 px-5 py-3.5">
@@ -67,8 +88,10 @@ export default async function ProjectInspectionsPage({ params }: { params: Promi
                     <div>
                       {n} {n === 1 ? "foto" : "fotos"}
                     </div>
+                    {closedAt && <div>{closedLabel(closedAt)}</div>}
                   </div>
                 </Link>
+                {closedAt && canEdit && <ReopenUploadButton projectId={project.id} inspectionId={i.id} turbineName={i.assets?.name ?? "la máquina"} />}
                 {isAdmin && canDelete && (
                   <DeleteDialog
                     kind="asset_inspections"
@@ -82,6 +105,31 @@ export default async function ProjectInspectionsPage({ params }: { params: Promi
             );
           })}
         </ul>
+      )}
+      {canEdit && turbines.length > 0 && (
+        <div className="panel mt-3 overflow-x-auto">
+          <h3 className="label-caps px-5 pt-5">Palas a inspeccionar</h3>
+          <table className="mt-3 w-full text-left text-sm">
+            <thead>
+              <tr>
+                <th className={TH}>Turbina</th>
+                <th className={TH}>Parque</th>
+                <th className={TH}>Palas</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border-subtle">
+              {turbines.map((t) => (
+                <tr key={t.id}>
+                  <td className={TD}>{t.name}</td>
+                  <td className={`${TD} text-foreground-muted`}>{t.site_name}</td>
+                  <td className={TD}>
+                    <RequiredBladesForm projectId={project.id} assetId={t.id} required={t.required_blades} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
       {isAdmin && assets && assets.length > 0 && (
         <div className="panel mt-3 p-5">
