@@ -29,7 +29,8 @@ from ..domain.wtg_folder import FACES, WtgFolder
 from ..storage.local_index import LocalIndex
 from .builder import build_blade_manifest, build_calibration, build_capture, scale_row
 from .manifest import build_manifest, object_prefix, validate
-from .projects import KIND, Asset, Project, resolve_inspection
+from .projects import (KIND, Asset, InspectionClosed, InspectionError, InspectionIncomplete, InspectionLocked,
+                       Project, UploadNotAllowed, close_inspection, resolve_inspection, save_position)
 from .upload import tus_upload
 
 Progress = Callable[[str, float], None]
@@ -423,14 +424,15 @@ class _Run:
             lat, lon, source = self.id_pos
             self.session.access_token()  # SessionLost se propaga
             try:
-                res = (self.session.client.table("inspections")
-                       .update({"asset_lat": lat, "asset_lon": lon, "asset_position_source": source})
-                       .eq("id", self.insp_id).execute())
+                save_position(self.session.client, self.insp_id, lat, lon, source)
+                saved = True
+            except (InspectionClosed, UploadNotAllowed, InspectionLocked):
+                raise
             except Exception:
-                res = None
-            if res is not None and getattr(res, "data", None):
+                saved = False
+            if saved:
                 self.say(f"Posición de la turbina: {lat}, {lon} ({source}).")
-            else:  # fallo, o 0 filas actualizadas (RLS): no se guardó
+            else:  # no se guardó
                 self.warn(POSITION_NOT_SAVED, retryable=True)
         elif self.id_read:
             self.warn("La foto _ID no tiene láser ni GPS válidos: sin posición de la turbina.")
@@ -496,6 +498,23 @@ class _Run:
             self.say("Ninguna foto se pudo leer: no se registró nada en NEXUS.")
         self.save_position()
 
+    def close(self) -> None:
+        """Cierra la carga de la máquina en NEXUS, solo si la subida quedó completa y limpia."""
+        r = self.report
+        if r.errors or r.cancelled or r.skipped.get("local_files") or r.retryable_warnings:
+            return
+        self.session.access_token()  # SessionLost se propaga
+        try:
+            close_inspection(self.session.client, self.insp_id)
+        except InspectionIncomplete as exc:
+            r.errors.append({"path": "/inspection", "code": "inspection_incomplete", "missing": exc.missing})
+            self.say("Faltan caras por cargar para cerrar la máquina: " + ", ".join(exc.missing))
+        except InspectionError:
+            self.warn("No se pudo cerrar la carga de la máquina en NEXUS; reintenta la subida.", retryable=True)
+            return
+        else:
+            self.say("Carga de la máquina cerrada en NEXUS.")
+
     def run(self) -> UploadReport:
         plan, index = self.plan, self.index
         if index.load_warning:
@@ -507,6 +526,7 @@ class _Run:
             with tempfile.TemporaryDirectory(prefix="nexus_upload_") as tmp_dir:
                 self.tmp = Path(tmp_dir)
                 self.upload_all()
+                self.close()
                 self.done = self.total
                 self.say("Subida terminada con errores." if self.report.errors else "Subida terminada.")
         except _Cancelled:
@@ -523,7 +543,8 @@ def upload_inspection(plan: UploadPlan, session, index: LocalIndex, exiftool: Pa
     """Sube la carpeta WTG y registra un manifiesto por pala.
 
     `progress(mensaje, fracción 0..1)` recibe avisos en español (nunca el token). Propaga
-    `SessionLost` (con el índice guardado), `InspectionLocked` e `InspectionError`. Con `cancel`
+    `SessionLost` (con el índice guardado), `InspectionLocked`, `InspectionClosed`, `UploadNotAllowed` e
+    `InspectionError`. Con `cancel`
     activo termina el archivo en curso y devuelve el reporte parcial (`cancelled=True`), sin llamar
     a `ingest_manifest` para las palas sin terminar. `tus`, `supabase_url` y `publishable_key`
     existen para las pruebas; por omisión, `upload.tus_upload` y `config`."""

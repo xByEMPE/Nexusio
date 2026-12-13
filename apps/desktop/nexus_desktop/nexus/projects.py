@@ -1,12 +1,25 @@
-"""Proyectos, turbinas e inspección (RLS ya limita lo visible a las asignaciones del usuario)."""
+"""Proyectos, turbinas e inspección: todo pasa por las RPC `desktop_*`; la base decide qué ve y
+qué puede cargar cada usuario (el importador no decide nada por rol)."""
 from __future__ import annotations
 
-import uuid
+import json
 from dataclasses import dataclass
+
+from postgrest.exceptions import APIError
 
 from nexus_desktop.storage.local_index import LocalIndex
 
 KIND = "wind_blade"
+
+CLOSED_TEXT = "NEXUS ya cerró esta máquina; pide que la reabran si hay que volver a cargarla."
+NOT_ALLOWED_TEXT = ("Tu cuenta ya no puede cargar en este proyecto "
+                    "(la licencia está suspendida o ya no estás asignado).")
+NO_PROJECTS_TEXT = ("No tienes proyectos donde puedas cargar. Si eres piloto del cliente, "
+                    "el proyecto necesita licencia del paquete B activa o terminada.")
+LOCKED_TEXT = "La inspección de esta turbina ya está aprobada; no se pueden subir más fotos."
+DELETING_TEXT = "La inspección de esta turbina se está eliminando en NEXUS."
+GENERIC_TEXT = ("No se pudo crear la inspección en NEXUS; revise la conexión y sus permisos "
+                "sobre el proyecto e inténtelo de nuevo.")
 
 
 class InspectionLocked(Exception):
@@ -17,11 +30,34 @@ class InspectionError(Exception):
     """No se pudo crear o resolver la inspección (mensaje legible, sin datos sensibles)."""
 
 
+class InspectionClosed(Exception):
+    """NEXUS cerró la carga de esta máquina."""
+
+    def __init__(self, text: str = CLOSED_TEXT):
+        super().__init__(text)
+
+
+class UploadNotAllowed(Exception):
+    """La cuenta ya no puede cargar en el proyecto (licencia o asignación)."""
+
+    def __init__(self, text: str = NOT_ALLOWED_TEXT):
+        super().__init__(text)
+
+
+class InspectionIncomplete(Exception):
+    """Faltan caras de pala para cerrar la máquina (p. ej. ["B-PS"])."""
+
+    def __init__(self, missing: list[str]):
+        self.missing = list(missing)
+        super().__init__("Faltan caras por cargar: " + ", ".join(self.missing))
+
+
 @dataclass
 class Project:
     id: str
     name: str  # projects.name
     organization_id: str
+    client_name: str = ""
 
 
 @dataclass
@@ -29,85 +65,78 @@ class Asset:
     id: str
     name: str  # assets.name
     status_hint: str | None  # estado de la inspección del activo en el proyecto, si existe
+    site_name: str = ""
+    required_blades: tuple[str, ...] = ("A", "B", "C")
+    inspection_id: str | None = None
+    closed: bool = False
+
+
+def rpc_error(exc: Exception) -> Exception:
+    """Traduce el error de PostgREST (`APIError` con `.code`, `.message` y `.details`)."""
+    code, message = getattr(exc, "code", None), getattr(exc, "message", None)
+    if code == "42501":
+        return UploadNotAllowed()
+    if code == "P0001":
+        if message == "inspection_closed":
+            return InspectionClosed()
+        if message == "inspection_locked":
+            return InspectionLocked(LOCKED_TEXT)
+        if message == "inspection_deleting":
+            return InspectionError(DELETING_TEXT)
+        if message == "inspection_incomplete":
+            details = getattr(exc, "details", None)
+            try:
+                missing = json.loads(details) if isinstance(details, (str, bytes)) else details
+                if not isinstance(missing, list):
+                    raise ValueError
+            except ValueError:
+                missing = []
+            return InspectionIncomplete([str(m) for m in missing])
+    return InspectionError(GENERIC_TEXT)
+
+
+def _rpc(client, name: str, params: dict):
+    try:
+        return client.rpc(name, params).execute().data
+    except APIError as exc:  # red caída o sesión perdida (SessionLost) se propagan tal cual
+        raise rpc_error(exc) from None
 
 
 def list_projects(client) -> list[Project]:
-    rows = client.table("projects").select("id,name,organization_id").order("name").execute().data
-    return [Project(r["id"], r["name"], r["organization_id"]) for r in rows or []]
+    rows = _rpc(client, "desktop_projects", {})
+    return [Project(r["id"], r["name"], r["organization_id"], r.get("client_name") or "")
+            for r in rows or []]
 
 
 def list_assets(client, project_id: str) -> list[Asset]:
-    """Turbinas eólicas de los sitios del proyecto (project_sites -> assets)."""
-    sites = client.table("project_sites").select("site_id").eq("project_id", project_id).execute().data
-    site_ids = [r["site_id"] for r in sites or []]
-    if not site_ids:
-        return []
-    assets = (client.table("assets").select("id,name").in_("site_id", site_ids)
-              .eq("kind", "wind_turbine").order("name").execute().data)
-    insp = (client.table("inspections").select("asset_id,status").eq("project_id", project_id)
-            .eq("kind", KIND).execute().data)
-    status = {r["asset_id"]: r["status"] for r in insp or []}
-    return [Asset(a["id"], a["name"], status.get(a["id"])) for a in assets or []]
-
-
-def choose_inspection(explicit: str | None, indexed: str | None, indexed_exists: bool,
-                      pending: str | None, new_id=lambda: str(uuid.uuid4())) -> tuple[str, bool]:
-    """Decide qué inspección usar. Devuelve (id, hay_que_crearla).
-
-    Orden: id explícito, el índice local (si la fila existe), la inspección reanudable del activo,
-    o una nueva. La nueva reutiliza el id del índice si lo había (así coinciden las rutas ya subidas).
-    """
-    if explicit:
-        return explicit.lower(), False
-    if indexed and indexed_exists:
-        return indexed, False
-    if pending:
-        return pending, False
-    return indexed or new_id(), True
-
-
-def _find(client, project_id: str, asset_id: str):
-    rows = (client.table("inspections").select("id,status").eq("project_id", project_id)
-            .eq("asset_id", asset_id).eq("kind", KIND).limit(1).execute().data)
-    return rows[0] if rows else None
+    """Turbinas del proyecto con sus palas requeridas y el estado de su inspección."""
+    rows = _rpc(client, "desktop_project_turbines", {"p_project": project_id})
+    out = []
+    for r in rows or []:
+        insp = r.get("inspection")
+        out.append(Asset(r["id"], r["name"], insp["status"] if insp else None, r.get("site_name") or "",
+                         tuple(r.get("required_blades") or ("A", "B", "C")),
+                         insp["id"] if insp else None,
+                         bool(insp and insp.get("closed_at") is not None)))
+    return out
 
 
 def resolve_inspection(client, project_id: str, asset_id: str, index: LocalIndex) -> str:
-    """Resuelve la inspección y, si es nueva, crea la fila antes de subir: la política de
-    Storage exige que exista. Falla con InspectionLocked si ya está aprobada.
-
-    La clave única del servidor (proyecto, activo, tipo) manda; el índice local solo ayuda."""
-    indexed = index.inspection_id(asset_id)
-    indexed_row = None
-    if indexed:
-        found = (client.table("inspections").select("id,status").eq("id", indexed)
-                 .eq("project_id", project_id).eq("asset_id", asset_id).eq("kind", KIND)
-                 .limit(1).execute().data)
-        indexed_row = found[0] if found else None
-    existing = indexed_row or _find(client, project_id, asset_id)
-    if existing is not None and existing["status"] == "approved":
-        raise InspectionLocked("La inspección de esta turbina ya está aprobada; no se pueden subir más fotos.")
-    # Un id del índice que no corresponde a este proyecto no se reutiliza.
-    insp, create = choose_inspection(None, indexed if indexed_row else None, indexed_row is not None,
-                                     existing["id"] if existing else None)
-    if create:
-        try:
-            client.table("inspections").insert({"id": insp, "project_id": project_id, "asset_id": asset_id,
-                                                "kind": KIND, "status": "captured"}).execute()
-        except Exception:
-            try:
-                existing = _find(client, project_id, asset_id)
-            except Exception:
-                existing = None
-            if existing is None:
-                raise InspectionError(
-                    "No se pudo crear la inspección en NEXUS; revise la conexión y sus permisos "
-                    "sobre el proyecto e inténtelo de nuevo.") from None
-            if existing["status"] == "approved":
-                raise InspectionLocked(
-                    "La inspección de esta turbina ya está aprobada; no se pueden subir más fotos.") from None
-            insp = existing["id"]
+    """Abre (o crea) la inspección de la máquina en el servidor, que decide cuál; el índice local
+    solo propone su id. Falla con InspectionClosed, InspectionLocked, UploadNotAllowed o InspectionError."""
+    data = _rpc(client, "desktop_open_inspection", {
+        "p_project": project_id, "p_asset": asset_id, "p_inspection": index.inspection_id(asset_id)})
+    insp = data["id"]
     if index.inspection_id(asset_id) != insp:
         index.set_inspection(asset_id, insp)
         index.save()
     return insp
+
+
+def save_position(client, inspection_id: str, lat: float, lon: float, source: str) -> None:
+    _rpc(client, "desktop_save_position", {"p_inspection": inspection_id, "p_lat": lat,
+                                           "p_lon": lon, "p_source": source})
+
+
+def close_inspection(client, inspection_id: str) -> None:
+    _rpc(client, "desktop_close_inspection", {"p_inspection": inspection_id})

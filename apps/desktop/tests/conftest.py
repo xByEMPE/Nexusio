@@ -118,13 +118,34 @@ class FakeClient:
             raise self.table_error
         return FakeQuery(self, name)
 
+    def _desktop_read(self, name, params):
+        if self.table_error is not None:
+            raise self.table_error
+        if name == "desktop_projects":
+            return [{**r, "client_name": r.get("client_name", "")} for r in self.tables.get("projects", [])]
+        if name == "desktop_project_turbines":
+            pid = params["p_project"]
+            sites = [r["site_id"] for r in self.tables.get("project_sites", []) if r["project_id"] == pid]
+            insp = {r["asset_id"]: r for r in self.tables.get("inspections", [])
+                    if r.get("project_id") == pid and r.get("kind") == "wind_blade"}
+            return [{"id": a["id"], "name": a["name"], "site_name": "", "lat": None, "lon": None,
+                     "required_blades": ["A", "B", "C"],
+                     "inspection": ({"id": insp[a["id"]].get("id"), "status": insp[a["id"]]["status"],
+                                     "closed_at": None} if a["id"] in insp else None)}
+                    for a in sorted(self.tables.get("assets", []), key=lambda a: a["name"])
+                    if a.get("site_id") in sites and a.get("kind") == "wind_turbine"]
+        return None
+
     def rpc(self, name, params):
         client = self
 
         class _Rpc:
             def execute(self):
                 client.rpc_calls.append((name, params))
-                data = client.rpc_handler(name, params) if client.rpc_handler else None
+                if client.rpc_handler:
+                    data = client.rpc_handler(name, params)
+                else:  # sin manejador: las lecturas desktop_* salen de las tablas falsas
+                    data = client._desktop_read(name, params)
                 return type("R", (), {"data": data})()
 
         return _Rpc()

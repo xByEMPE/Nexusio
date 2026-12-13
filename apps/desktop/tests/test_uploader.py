@@ -90,6 +90,36 @@ class FakeIngest:
         return out
 
 
+class FakeDesktop:
+    """RPC desktop_* en miniatura: registra las llamadas; el cierre puede fallar."""
+
+    def __init__(self):
+        self.calls, self.close_error = [], None
+
+    def __call__(self, name, params):
+        self.calls.append((name, params))
+        if name == "desktop_open_inspection":
+            return {"id": params["p_inspection"] or INSP, "status": "captured", "created": False}
+        if name == "desktop_close_inspection" and self.close_error is not None:
+            raise self.close_error
+        return {"closed_at": "2026-12-13T10:00:00Z"} if name == "desktop_close_inspection" else None
+
+    def named(self, name):
+        return [p for n, p in self.calls if n == name]
+
+
+def route(client, ingest):
+    """Las RPC desktop_* van al falso de escritorio; el resto (ingest_manifest) a `ingest`."""
+    desktop = getattr(client, "desktop", None) or FakeDesktop()
+    client.desktop = desktop
+    client.rpc_handler = lambda name, params: (desktop(name, params) if name.startswith("desktop_")
+                                               else ingest(name, params))
+
+
+def ingest_calls(client):
+    return [(n, p) for n, p in client.rpc_calls if n == "ingest_manifest"]
+
+
 def setup(tmp_path, extra=None, strips=None, photo_info=None, photos=None):
     root = make_wtg(tmp_path, extra, photos)
     if strips is None:
@@ -97,7 +127,7 @@ def setup(tmp_path, extra=None, strips=None, photo_info=None, photos=None):
     client = FakeClient({"inspections": [{"id": INSP, "project_id": PROJECT, "asset_id": ASSET,
                                           "kind": "wind_blade", "status": "captured"}]})
     tus = FakeTus()
-    client.rpc_handler = FakeIngest(tus)
+    route(client, FakeIngest(tus))
     return root, make_plan(root, strips, photo_info), client, tus
 
 
@@ -109,7 +139,7 @@ def run(plan, client, tus, *, session=None, cancel=None, msgs=None, index=None, 
 
 
 def manifests(client):
-    return [params["p_manifest"] for _, params in client.rpc_calls]
+    return [params["p_manifest"] for _, params in ingest_calls(client)]
 
 
 def test_uploads_each_object_once_and_calls_ingest_per_blade(tmp_path):
@@ -144,8 +174,8 @@ def test_uploads_each_object_once_and_calls_ingest_per_blade(tmp_path):
     assert report.inserted == {"captures": 5, "mosaics": 1}
     assert report.updated == {"captures": 0, "mosaics": 0}
     assert report.skipped == {"findings": []} and report.errors == [] and report.cancelled is False
-    assert client.updated == [("inspections", {"asset_lat": 40.5, "asset_lon": -3.5,
-                                               "asset_position_source": "gps"})]
+    assert client.desktop.named("desktop_save_position") == [
+        {"p_inspection": INSP, "p_lat": 40.5, "p_lon": -3.5, "p_source": "gps"}]
     assert msgs[-1][1] == 1.0
     assert all(0.0 <= f <= 1.0 for _, f in msgs)
     assert [f for _, f in msgs] == sorted(f for _, f in msgs)
@@ -183,7 +213,7 @@ def test_cancel_stops_after_current_file(tmp_path):
     tus.hook = lambda t: cancel.set()  # se cancela durante la primera foto
     report = run(plan, client, tus, cancel=cancel)
     assert len(tus.calls) == 3  # la foto en curso termina (original, preview, miniatura)
-    assert client.rpc_calls == [] and client.updated == []
+    assert ingest_calls(client) == [] and client.desktop.named("desktop_save_position") == []
     assert report.cancelled is True and report.inserted == {} and report.errors == []
     again = LocalIndex(root)
     assert all(again.is_uploaded(c["object"]) for c in tus.calls)
@@ -194,12 +224,12 @@ def test_cancel_before_start_uploads_nothing(tmp_path):
     cancel = threading.Event()
     cancel.set()
     report = run(plan, client, tus, cancel=cancel)
-    assert tus.calls == [] and client.rpc_calls == [] and report.cancelled is True
+    assert tus.calls == [] and ingest_calls(client) == [] and report.cancelled is True
 
 
 def test_manifest_invalid_returns_path_and_code(tmp_path):
     root, plan, client, tus = setup(tmp_path)
-    ingest = client.rpc_handler
+    ingest = FakeIngest(tus)
 
     def handler(name, params):
         if params["p_manifest"]["mosaics"]:  # la pala A
@@ -208,7 +238,7 @@ def test_manifest_invalid_returns_path_and_code(tmp_path):
                  {"path": "/inspection/id", "code": "inspection_locked"}])})
         return ingest(name, params)
 
-    client.rpc_handler = handler
+    route(client, handler)
     msgs = []
     report = run(plan, client, tus, msgs=msgs)
     assert report.errors == [{"path": "/captures/0/paths/original", "code": "missing_object", "blade": "A",
@@ -230,7 +260,7 @@ def test_unknown_ingest_error_becomes_unknown_code(tmp_path, exc):
     def handler(name, params):
         raise exc
 
-    client.rpc_handler = handler
+    route(client, handler)
     report = run(plan, client, tus)
     assert report.errors == [{"path": "", "code": "unknown", "blade": "A"},
                              {"path": "", "code": "unknown", "blade": "B"}]
@@ -243,7 +273,7 @@ def test_manifest_invalid_details_already_parsed(tmp_path):
     def handler(name, params):
         raise APIError({"code": "22023", "message": "manifest_invalid", "details": err})
 
-    client.rpc_handler = handler
+    route(client, handler)
     # pala A: la captura 1 existe (lleva "file"); pala B: solo tiene una captura (sin "file")
     assert run(plan, client, tus).errors == [err[0] | {"blade": "A", "file": "a1.jpg"}, err[0] | {"blade": "B"}]
 
@@ -253,7 +283,7 @@ def test_refreshes_token_before_each_upload(tmp_path):
     session = FakeAppSession(client)
     run(plan, client, tus, session=session)
     assert len(tus.calls) == N_OBJECTS
-    assert session.calls == N_OBJECTS + 2 + 1  # cada subida, cada manifiesto y la posición
+    assert session.calls == N_OBJECTS + 2 + 1 + 1  # cada subida, cada manifiesto, la posición y el cierre
     tokens = [int(c["token"][3:]) for c in tus.calls]
     assert tokens == sorted(set(tokens))  # un token pedido justo antes de cada subida
 
@@ -262,7 +292,7 @@ def test_session_lost_propagates_after_saving_index(tmp_path):
     root, plan, client, tus = setup(tmp_path)
     with pytest.raises(SessionLost):
         run(plan, client, tus, session=FakeAppSession(client, lose_after=4))
-    assert len(tus.calls) == 4 and client.rpc_calls == []
+    assert len(tus.calls) == 4 and ingest_calls(client) == []
     again = LocalIndex(root)
     assert all(again.is_uploaded(c["object"]) for c in tus.calls)
     sha = sha256_file(Path(tus.calls[0]["path"]))
@@ -307,7 +337,7 @@ def test_strip_of_blade_without_photos_is_not_uploaded(tmp_path):
     plan.strips.append(StripInput("C", "LE", make_strip(tmp_path, "25_C_LeadingEdge.jpg"), None))
     msgs = []
     report = run(plan, client, tus, msgs=msgs)
-    assert len(tus.calls) == N_OBJECTS and len(client.rpc_calls) == 2
+    assert len(tus.calls) == N_OBJECTS and len(ingest_calls(client)) == 2
     assert any("C" in m and "sin fotos" in m for m, _ in msgs)
     assert report.errors == []
 
@@ -322,7 +352,7 @@ def test_missing_exiftool_propagates_and_saves_index(tmp_path, monkeypatch):
     msgs = []
     with pytest.raises(FileNotFoundError):
         run(plan, client, tus, msgs=msgs, exiftool=tmp_path / "no-existe" / "exiftool.exe")
-    assert tus.calls == [] and client.rpc_calls == []
+    assert tus.calls == [] and ingest_calls(client) == []
     data = json.loads((root / INDEX_NAME).read_text(encoding="utf-8"))
     assert data["inspections"] == {ASSET: INSP} and len(data["captures"]) == 1  # id creado y guardado
     assert not any("omitida" in m for m, _ in msgs)
@@ -362,7 +392,7 @@ def test_all_photos_corrupt_reports_no_valid_photos(tmp_path):
     report = run(plan, client, tus, msgs=msgs)
     assert report.errors == [{"path": "", "code": "no_valid_photos"}]
     assert sorted(report.skipped["local_files"]) == sorted(Path(r).name for r in PHOTOS)  # la _ID una sola vez
-    assert tus.calls == [] and client.rpc_calls == [] and client.updated == []
+    assert tus.calls == [] and ingest_calls(client) == [] and client.desktop.named("desktop_save_position") == []
     assert not any("láser" in m for m, _ in msgs)
     assert msgs[-1][0] == "Subida terminada con errores."
 
@@ -375,8 +405,8 @@ def test_id_only_turbine_sends_id_manifest_and_position(tmp_path):
     assert len(m["captures"]) == 1 and "blade" not in m["captures"][0] and m["mosaics"] == []
     assert m["inspection"]["id_capture_id"] == m["captures"][0]["id"]
     assert report.inserted == {"captures": 1, "mosaics": 0} and report.errors == []
-    assert client.updated == [("inspections", {"asset_lat": 40.5, "asset_lon": -3.5,
-                                               "asset_position_source": "gps"})]
+    assert client.desktop.named("desktop_save_position") == [
+        {"p_inspection": INSP, "p_lat": 40.5, "p_lon": -3.5, "p_source": "gps"}]
 
 
 def test_nothing_to_upload(tmp_path):
@@ -384,7 +414,7 @@ def test_nothing_to_upload(tmp_path):
     msgs = []
     report = run(plan, client, tus, msgs=msgs)
     assert report.errors == [{"path": "", "code": "nothing_to_upload"}]
-    assert tus.calls == [] and client.rpc_calls == [] and client.updated == []
+    assert tus.calls == [] and ingest_calls(client) == [] and client.desktop.named("desktop_save_position") == []
     assert any("No hay fotos" in m for m, _ in msgs) and not any("láser" in m for m, _ in msgs)
 
 
@@ -393,7 +423,7 @@ def test_session_lost_before_ingest_propagates(tmp_path):
     blade_a_objects = 4 * 3 + 1  # _ID + 3 fotos de A, y la tira de A
     with pytest.raises(SessionLost):
         run(plan, client, tus, session=FakeAppSession(client, lose_after=blade_a_objects))
-    assert len(tus.calls) == blade_a_objects and client.rpc_calls == []
+    assert len(tus.calls) == blade_a_objects and ingest_calls(client) == []
     again = LocalIndex(root)
     assert all(again.is_uploaded(c["object"]) for c in tus.calls)
 
@@ -402,7 +432,7 @@ def test_accented_folder_path(tmp_path):
     base = tmp_path / "Año 2026"
     root, plan, client, tus = setup(base)
     report = run(plan, client, tus)
-    assert len(tus.calls) == N_OBJECTS and len(client.rpc_calls) == 2 and report.errors == []
+    assert len(tus.calls) == N_OBJECTS and len(ingest_calls(client)) == 2 and report.errors == []
     assert root == base / "WTG 25" and (root / INDEX_NAME).exists()
     again = LocalIndex(root)
     assert again.load_warning is None and all(again.is_uploaded(c["object"]) for c in tus.calls)
@@ -461,7 +491,7 @@ def test_error_file_names_resolved_from_manifest(tmp_path):
                  {"path": "/captures/99/id", "code": "duplicate_id"}])})
         return FakeIngest(tus)(name, params)
 
-    client.rpc_handler = handler
+    route(client, handler)
     report = run(plan, client, tus)
     ma = manifests(client)[0]
     errs = report.errors
@@ -471,46 +501,26 @@ def test_error_file_names_resolved_from_manifest(tmp_path):
     assert "file" not in errs[2] and "file" not in errs[3]  # sin archivo o fuera de rango
 
 
-@pytest.mark.parametrize("case", ["update_fails", "zero_rows", "no_position", "no_id"])
+@pytest.mark.parametrize("case", ["save_fails", "no_position", "no_id"])
 def test_position_not_saved_is_reported_as_warning(tmp_path, monkeypatch, case):
     photos = {k: v for k, v in PHOTOS.items() if case != "no_id" or "_ID" not in k}
     root, plan, client, tus = setup(tmp_path, photos=photos)
     if case == "no_position":
         monkeypatch.setattr(uploader, "read_exif", lambda path, exiftool: {})
-    if case == "update_fails":
-        original_table = client.table
+    if case == "save_fails":
+        ingest, desktop = FakeIngest(tus), client.desktop
 
-        def failing_update(row):
-            raise RuntimeError("red")
-
-        def table(name):
-            q = original_table(name)
-            if name == "inspections":
-                q.update = failing_update
-            return q
-
-        client.table = table
-    if case == "zero_rows":  # RLS: el update no falla pero no toca ninguna fila
-        original_table = client.table
-
-        def table(name):
-            q = original_table(name)
-            if name == "inspections":
-                real_update = q.update
-
-                def update(row):
-                    real_update(row)
-                    q.filters.append(lambda r: False)
-                    return q
-                q.update = update
-            return q
-
-        client.table = table
+        def handler(name, params):
+            if name == "desktop_save_position":
+                raise RuntimeError("red")
+            return desktop(name, params)
+        client.rpc_handler = lambda name, params: (handler(name, params) if name.startswith("desktop_")
+                                                   else ingest(name, params))
     report = run(plan, client, tus)
     assert report.errors == []
     assert len(report.warnings) == 1 and "posición" in report.warnings[0]
     # solo el fallo al guardar se arregla reintentando; la falta de _ID o de posición, no
-    retryable = case in ("update_fails", "zero_rows")
+    retryable = case == "save_fails"
     assert report.retryable_warnings == (report.warnings if retryable else [])
 
 
@@ -709,7 +719,7 @@ def test_storage_forbidden_stops_the_run_without_retry(tmp_path):
     tus.hook = boom
     with pytest.raises(StorageForbidden):
         run(plan, client, tus)
-    assert len(tus.calls) == 1 and client.rpc_calls == []
+    assert len(tus.calls) == 1 and ingest_calls(client) == []
 
 
 # --- tiras versionadas y caché de 6 meses ------------------------------------------------------
@@ -780,10 +790,68 @@ def test_cache_control_is_six_months_for_photos_and_strips(tmp_path, monkeypatch
 
     monkeypatch.setattr(upload.client, "TusClient", RecClient)
     root, plan, client, _ = setup(tmp_path)
-    client.rpc_handler = lambda name, params: {"inserted": {}, "updated": {}, "skipped": {"findings": []}}
+    route(client, lambda name, params: {"inserted": {}, "updated": {}, "skipped": {"findings": []}})
     run(plan, client, upload.tus_upload)
     names = [m["objectName"] for m in seen]
     assert any("/original" in n or n.endswith(".jpg") for n in names) and any("strip-" in n for n in names)
     assert any(n.endswith("preview.webp") or "preview" in n for n in names)
     assert any("thumb" in n for n in names)
     assert seen and all(m["cacheControl"] == "15552000" for m in seen)
+
+
+def closes(client):
+    return client.desktop.named("desktop_close_inspection")
+
+
+def test_upload_closes_inspection_when_complete(tmp_path):
+    root, plan, client, tus = setup(tmp_path)
+    report = run(plan, client, tus)
+    assert report.errors == [] and closes(client) == [{"p_inspection": INSP}]
+    names = [n for n, _ in client.rpc_calls]
+    assert names.index("desktop_close_inspection") > max(i for i, n in enumerate(names) if n == "ingest_manifest")
+    assert names[-1] == "desktop_close_inspection"
+
+
+def test_upload_does_not_close_with_errors(tmp_path):
+    root, plan, client, tus = setup(tmp_path)
+
+    def handler(name, params):
+        raise APIError({"code": "22023", "message": "manifest_invalid",
+                        "details": json.dumps([{"path": "/inspection/id", "code": "inspection_locked"}])})
+    route(client, handler)
+    assert run(plan, client, tus).errors and closes(client) == []
+
+
+def test_upload_does_not_close_when_cancelled_or_retryable(tmp_path):
+    root, plan, client, tus = setup(tmp_path)
+    cancel = threading.Event()
+    cancel.set()
+    assert run(plan, client, tus, cancel=cancel).cancelled and closes(client) == []
+    root, plan, client, tus = setup(tmp_path / "r")
+    ingest, desktop = FakeIngest(tus), client.desktop
+
+    def handler(name, params):
+        if name == "desktop_save_position":
+            raise RuntimeError("red")
+        return desktop(name, params)
+    client.rpc_handler = lambda name, params: handler(name, params) if name.startswith("desktop_") else ingest(name, params)
+    report = run(plan, client, tus)
+    assert report.retryable_warnings and closes(client) == []
+
+
+def test_upload_reports_incomplete_on_close(tmp_path):
+    root, plan, client, tus = setup(tmp_path)
+    client.desktop.close_error = APIError({"code": "P0001", "message": "inspection_incomplete",
+                                           "details": json.dumps(["B-PS", "B-SS"])})
+    report = run(plan, client, tus)
+    assert report.errors == [{"path": "/inspection", "code": "inspection_incomplete", "missing": ["B-PS", "B-SS"]}]
+
+
+@pytest.mark.parametrize("code,message,exc", [("P0001", "inspection_closed", "InspectionClosed"),
+                                              ("42501", "not_allowed", "UploadNotAllowed")])
+def test_close_closed_or_not_allowed_propagates(tmp_path, code, message, exc):
+    from nexus_desktop.nexus import projects
+    root, plan, client, tus = setup(tmp_path)
+    client.desktop.close_error = APIError({"code": code, "message": message, "details": None})
+    with pytest.raises(getattr(projects, exc)):
+        run(plan, client, tus)

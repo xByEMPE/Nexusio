@@ -1,108 +1,103 @@
-import pytest
+import json
 
-from nexus_desktop.nexus.projects import (Asset, InspectionError, InspectionLocked, Project, choose_inspection, list_assets,
-                                          list_projects, resolve_inspection)
+import pytest
+from postgrest.exceptions import APIError
+
+from nexus_desktop.nexus import projects
+from nexus_desktop.nexus.projects import (CLOSED_TEXT, NOT_ALLOWED_TEXT, Asset, InspectionClosed, InspectionError,
+                                          InspectionIncomplete, InspectionLocked, Project, UploadNotAllowed,
+                                          close_inspection, list_assets, list_projects, resolve_inspection,
+                                          rpc_error, save_position)
 from nexus_desktop.storage.local_index import LocalIndex
 from tests.conftest import FakeClient
 
-
-def test_list_projects_empty_for_unassigned_user():
-    assert list_projects(FakeClient()) == []
-
-
-def test_list_projects_maps_rows():
-    c = FakeClient({"projects": [{"id": "p1", "name": "Parque", "organization_id": "o1"}]})
-    assert list_projects(c) == [Project("p1", "Parque", "o1")]
+OLD = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+NEW = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 
 
-def test_list_assets_turbines_of_project_with_status_hint():
-    c = FakeClient({
-        "project_sites": [{"project_id": "p1", "site_id": "s1"}, {"project_id": "p2", "site_id": "s2"}],
-        "assets": [{"id": "a1", "site_id": "s1", "kind": "wind_turbine", "name": "WTG-01"},
-                   {"id": "a2", "site_id": "s1", "kind": "solar_block", "name": "B1"},
-                   {"id": "a3", "site_id": "s2", "kind": "wind_turbine", "name": "WTG-09"}],
-        "inspections": [{"id": "i1", "project_id": "p1", "asset_id": "a1", "kind": "wind_blade", "status": "captured"}],
-    })
-    assert list_assets(c, "p1") == [Asset("a1", "WTG-01", "captured")]
-    assert list_assets(FakeClient(), "p1") == []
+def test_list_projects_uses_rpc():
+    c = FakeClient()
+    c.rpc_handler = lambda name, params: [{"id": "p1", "name": "Parque", "organization_id": "o1",
+                                           "client_name": "Cliente SA"}]
+    assert list_projects(c) == [Project("p1", "Parque", "o1", "Cliente SA")]
+    assert c.rpc_calls == [("desktop_projects", {})]
+    c.rpc_handler = lambda name, params: []
+    assert list_projects(c) == []
 
 
-def test_choose_inspection_order():
-    new = lambda: "nuevo"
-    assert choose_inspection("ABC", "idx", True, "pend", new) == ("abc", False)
-    assert choose_inspection(None, "idx", True, "pend", new) == ("idx", False)
-    assert choose_inspection(None, "idx", False, "pend", new) == ("pend", False)
-    assert choose_inspection(None, None, False, "pend", new) == ("pend", False)
-    assert choose_inspection(None, "idx", False, None, new) == ("idx", True)
-    assert choose_inspection(None, None, False, None, new) == ("nuevo", True)
+def test_list_assets_maps_required_blades_and_closed():
+    c = FakeClient()
+    c.rpc_handler = lambda name, params: [
+        {"id": "a1", "name": "WTG-01", "site_name": "Norte", "lat": 1, "lon": 2, "required_blades": ["A", "C"],
+         "inspection": {"id": "i1", "status": "captured", "closed_at": "2026-12-13T10:00:00Z"}},
+        {"id": "a2", "name": "WTG-02", "site_name": "Sur", "lat": None, "lon": None,
+         "required_blades": ["A", "B", "C"], "inspection": {"id": "i2", "status": "pending", "closed_at": None}},
+        {"id": "a3", "name": "WTG-03", "site_name": "Sur", "lat": None, "lon": None,
+         "required_blades": ["B"], "inspection": None}]
+    assert list_assets(c, "p1") == [
+        Asset("a1", "WTG-01", "captured", "Norte", ("A", "C"), "i1", True),
+        Asset("a2", "WTG-02", "pending", "Sur", ("A", "B", "C"), "i2", False),
+        Asset("a3", "WTG-03", None, "Sur", ("B",), None, False)]
+    assert c.rpc_calls[0] == ("desktop_project_turbines", {"p_project": "p1"})
 
 
-def test_resolve_inspection_creates_row_before_upload(tmp_path):
+def test_resolve_inspection_sends_indexed_id_and_saves_returned(tmp_path):
     c, index = FakeClient(), LocalIndex(tmp_path)
-    insp = resolve_inspection(c, "p", "a", index)
-    assert c.inserted == [("inspections", {"id": insp, "project_id": "p", "asset_id": "a",
-                                           "kind": "wind_blade", "status": "captured"})]
-    assert LocalIndex(tmp_path).inspection_id("a") == insp
+    index.set_inspection("a", OLD)
+    c.rpc_handler = lambda name, params: {"id": NEW, "status": "captured", "created": False}
+    assert resolve_inspection(c, "p", "a", index) == NEW
+    assert c.rpc_calls == [("desktop_open_inspection",
+                            {"p_project": "p", "p_asset": "a", "p_inspection": OLD})]
+    assert LocalIndex(tmp_path).inspection_id("a") == NEW
+    # sin id en el índice se manda null
+    c2 = FakeClient()
+    c2.rpc_handler = lambda name, params: {"id": NEW, "status": "captured", "created": True}
+    resolve_inspection(c2, "p", "a", LocalIndex(tmp_path / "x") if (tmp_path / "x").mkdir() is None else None)
+    assert c2.rpc_calls[0][1]["p_inspection"] is None
 
 
-def test_resolve_inspection_reuses_pending_row(tmp_path):
-    c = FakeClient({"inspections": [{"id": "pend", "project_id": "p", "asset_id": "a",
-                                     "kind": "wind_blade", "status": "pending"}]})
-    assert resolve_inspection(c, "p", "a", LocalIndex(tmp_path)) == "pend"
-    assert c.inserted == []
+def api(code, message, details=None):
+    return APIError({"code": code, "message": message, "details": details})
 
 
-def test_resolve_inspection_refuses_approved(tmp_path):
-    c = FakeClient({"inspections": [{"id": "ap", "project_id": "p", "asset_id": "a",
-                                     "kind": "wind_blade", "status": "approved"}]})
-    index = LocalIndex(tmp_path)
-    index.set_inspection("a", "ap")
-    with pytest.raises(InspectionLocked) as exc:
-        resolve_inspection(c, "p", "a", index)
-    assert "aprobada" in str(exc.value)
-    # Aunque el índice local esté vacío, la fila aprobada del servidor bloquea.
-    with pytest.raises(InspectionLocked):
-        resolve_inspection(c, "p", "a", LocalIndex(tmp_path / "otra") if (tmp_path / "otra").mkdir() is None else None)
-    assert c.inserted == []
+def test_rpc_error_maps_codes():
+    assert isinstance(rpc_error(api("42501", "not_allowed")), UploadNotAllowed)
+    assert str(rpc_error(api("42501", "not_allowed"))) == NOT_ALLOWED_TEXT
+    e = rpc_error(api("P0001", "inspection_closed"))
+    assert isinstance(e, InspectionClosed) and str(e) == CLOSED_TEXT
+    e = rpc_error(api("P0001", "inspection_locked"))
+    assert isinstance(e, InspectionLocked) and "aprobada" in str(e)
+    e = rpc_error(api("P0001", "inspection_deleting"))
+    assert isinstance(e, InspectionError) and str(e) == "La inspección de esta turbina se está eliminando en NEXUS."
+    e = rpc_error(api("P0001", "inspection_incomplete", json.dumps(["B-PS", "B-SS"])))
+    assert isinstance(e, InspectionIncomplete) and e.missing == ["B-PS", "B-SS"]
+    assert rpc_error(api("P0001", "inspection_incomplete", ["C-LE"])).missing == ["C-LE"]
+    e = rpc_error(api("22023", "invalid_blades"))
+    assert type(e) is InspectionError and "No se pudo crear la inspección" in str(e)
+    assert type(rpc_error(RuntimeError("Bearer eyJsecreto"))) is InspectionError
+    assert "eyJ" not in str(rpc_error(RuntimeError("Bearer eyJsecreto")))
 
 
-def test_resolve_inspection_ignores_index_hit_from_other_project(tmp_path):
-    c = FakeClient({"inspections": [{"id": "deA", "project_id": "A", "asset_id": "a",
-                                     "kind": "wind_blade", "status": "captured"}]})
-    index = LocalIndex(tmp_path)
-    index.set_inspection("a", "deA")
-    insp = resolve_inspection(c, "B", "a", index)
-    assert insp != "deA" and c.inserted[0][1]["project_id"] == "B"
-    assert LocalIndex(tmp_path).inspection_id("a") == insp
-
-
-def test_resolve_inspection_other_project_approved_does_not_lock(tmp_path):
-    c = FakeClient({"inspections": [{"id": "deA", "project_id": "A", "asset_id": "a",
-                                     "kind": "wind_blade", "status": "approved"},
-                                    {"id": "deB", "project_id": "B", "asset_id": "a",
-                                     "kind": "wind_blade", "status": "pending"}]})
-    index = LocalIndex(tmp_path)
-    index.set_inspection("a", "deA")
-    assert resolve_inspection(c, "B", "a", index) == "deB"
-
-
-def test_resolve_inspection_insert_race_reuses_row(tmp_path):
+def test_save_position_uses_rpc():
     c = FakeClient()
-
-    def race(client, row):
-        client.tables["inspections"] = [{"id": "ganador", "project_id": "p", "asset_id": "a",
-                                         "kind": "wind_blade", "status": "captured"}]
-        raise RuntimeError("duplicate key value violates unique constraint")
-    c.insert_hook = race
-    assert resolve_inspection(c, "p", "a", LocalIndex(tmp_path)) == "ganador"
+    save_position(c, "i1", 40.5, -3.5, "gps")
+    assert c.rpc_calls == [("desktop_save_position",
+                            {"p_inspection": "i1", "p_lat": 40.5, "p_lon": -3.5, "p_source": "gps"})]
+    assert c.updated == []
 
 
-def test_resolve_inspection_insert_failure_raises_readable_error(tmp_path):
+def test_close_inspection_uses_rpc_and_translates():
     c = FakeClient()
+    close_inspection(c, "i1")
+    assert c.rpc_calls == [("desktop_close_inspection", {"p_inspection": "i1"})]
 
-    def boom(client, row):
-        raise RuntimeError("Bearer eyJsecreto")
-    c.insert_hook = boom
-    with pytest.raises(InspectionError) as exc:
-        resolve_inspection(c, "p", "a", LocalIndex(tmp_path))
-    assert "No se pudo crear la inspección" in str(exc.value) and "eyJ" not in str(exc.value)
+    def boom(name, params):
+        raise api("P0001", "inspection_incomplete", '["A-LE"]')
+    c.rpc_handler = boom
+    with pytest.raises(InspectionIncomplete) as exc:
+        close_inspection(c, "i1")
+    assert exc.value.missing == ["A-LE"]
+
+
+def test_old_helpers_removed():
+    assert not hasattr(projects, "choose_inspection") and not hasattr(projects, "_find")
