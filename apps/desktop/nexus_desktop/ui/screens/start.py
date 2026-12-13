@@ -9,7 +9,9 @@ La «Jornada» muestra las máquinas del último usuario («Lista para subir») 
 (y las entradas anteriores, sin usuario); la jornada de otra cuenta no aparece. «Subir» reconstruye
 la elegida desde el archivo de su carpeta, con la máquina de la lista guardada, y abre la subida;
 «Subir todas» sube una tras otra las que tienen máquina (ui/screens/workday_upload.py). «Quitar de
-la lista» solo borra la entrada: nunca toca las fotos, las tiras ni el JSON del técnico.
+la lista» solo borra la entrada: nunca toca las fotos, las tiras ni el JSON del técnico. Una máquina
+con fotos que no se pudieron leer («Algunas fotos no se subieron») nunca se cierra sola: «Cerrar sin
+esas fotos» pide a NEXUS que la cierre igual (NEXUS sigue exigiendo las caras de las palas requeridas).
 """
 from __future__ import annotations
 
@@ -18,9 +20,14 @@ import logging
 from pathlib import Path
 from tkinter import ttk
 
+from nexus_desktop.domain.completeness import missing_text
+from nexus_desktop.nexus import batch
 from nexus_desktop.nexus.batch import workday_entries
-from nexus_desktop.nexus.projects import NO_PROJECTS_TEXT, Project, UploadNotAllowed, list_assets, list_projects
+from nexus_desktop.nexus.projects import (NO_PROJECTS_TEXT, InspectionClosed, InspectionDeleting, InspectionIncomplete,
+                                          InspectionLocked, Project, ServerRejected, UploadNotAllowed,
+                                          close_inspection, list_assets, list_projects, resolve_inspection)
 from nexus_desktop.storage import pending, project_cache, ready
+from nexus_desktop.storage.local_index import LocalIndex
 from nexus_desktop.ui.screens.base import Screen
 from nexus_desktop.ui.screens.import_ import NO_LIST
 from nexus_desktop.ui.screens.upload import short_path
@@ -44,6 +51,10 @@ CHOOSE_PROJECT = "Elige el proyecto y pulsa «Usar este proyecto»."
 DOWNLOAD_ERROR = "No se pudo descargar la lista. Revisa la conexión e inténtalo de nuevo."
 CACHE_SAVE_ERROR = "No se pudo guardar la lista en el disco. Revisa el espacio y los permisos."
 SAVE_FAILED = "No se pudo guardar el trabajo actual."
+CLOSE_PARTIAL = "Cerrar sin esas fotos"
+CLOSING = "Cerrando la máquina en NEXUS…"
+CLOSED_PARTIAL = "{machine}: carga cerrada en NEXUS sin las fotos que no se pudieron leer."
+CLOSE_FAILED = "No se pudo cerrar la máquina en NEXUS. Revisa la conexión e inténtalo de nuevo."
 log = logging.getLogger(__name__)
 PATH_LIMIT = 44  # caracteres de la ruta que caben en la columna «Carpeta»
 
@@ -79,6 +90,8 @@ class StartScreen(Screen):
         self.reimport_button = ttk.Button(head, text="Abrir carpeta para reimportar", command=self._reimport)
         # Inspección procesada en esta sesión que aún no se subió (p. ej. se volvió desde la subida).
         self.resume_button = ttk.Button(head, text="Continuar la subida", command=self._resume_upload)
+        # Máquina con fotos ilegibles («partial») de la jornada del usuario: se cierra sin ellas.
+        self.close_partial_button = ttk.Button(head, text=CLOSE_PARTIAL, command=self._close_partial)
         if self._can_resume():
             self.resume_button.configure(text=f"Continuar la subida de {self._resume_name()}")
             self.resume_button.pack(side="right", padx=(8, 0))
@@ -96,6 +109,8 @@ class StartScreen(Screen):
         self._on_discard = None
         self._no_data: set[str] = set()
         self._blocked: set[str] = set()
+        self._partial: set[str] = set()
+        self._closing = False
         self._can_upload_all = False
         self.confirm_row = ttk.Frame(box, style="Panel.TFrame")
         self.discard_button = ttk.Button(self.confirm_row, text="Descartar y continuar",
@@ -256,6 +271,7 @@ class StartScreen(Screen):
         self._pending_rows = {}
         self._no_data = set()
         self._blocked = set()  # en eliminación o aprobada: ni subir ni reimportar, solo quitar
+        self._partial = set()  # fotos ilegibles, del usuario y con máquina: «Cerrar sin esas fotos»
         self._entries: dict[str, pending.PendingUpload] = {}
         owner = self.app.workday_user().casefold()
         # La jornada es de quien la armó: solo las del último usuario (y las anteriores, sin usuario).
@@ -276,6 +292,8 @@ class StartScreen(Screen):
             self._entries[item] = entry
             if blocked:
                 self._blocked.add(item)
+            if entry.status == "partial" and entry.project_id and entry.asset_id and entry.user == owner:
+                self._partial.add(item)
             elif not has_data or not entry.asset_id:
                 self._no_data.add(item)
         self._can_upload_all = bool(workday_entries(owner))  # alguna con máquina elegida y sus datos
@@ -283,6 +301,7 @@ class StartScreen(Screen):
                    self.upload_all_button)
         for button in buttons:
             button.pack_forget()
+        self.close_partial_button.pack_forget()  # solo con una fila «partial» elegida (_update_buttons)
         if items:
             self.no_pending_label.pack_forget()
             tree.pack(fill="x", pady=(6, 0))
@@ -312,6 +331,12 @@ class StartScreen(Screen):
         self.import_button.state(["disabled"] if busy or not self._has_list else ["!disabled"])
         can_all = not busy and self._can_upload_all
         self.upload_all_button.state(["!disabled"] if can_all else ["disabled"])
+        if selected and item in self._partial:
+            if self.close_partial_button.winfo_manager() == "":
+                self.close_partial_button.pack(side="right", padx=(8, 0))
+            self.close_partial_button.state(["disabled"] if self._closing else ["!disabled"])
+        else:
+            self.close_partial_button.pack_forget()
 
     def _set_status(self, text: str, error: bool = False) -> None:
         self.status_label.configure(text=text,
@@ -401,6 +426,45 @@ class StartScreen(Screen):
             self._set_status(str(exc) if isinstance(exc, ready.ReadyError) else LOAD_ERROR, error=True)
 
         self.run_async(lambda: ready.load_ready(Path(folder)), done, failed)
+
+    def _close_partial(self) -> None:
+        """«Cerrar sin esas fotos»: abre la inspección como la subida (idempotente; el servidor dice
+        cuál es) y pide el cierre, en segundo plano. NEXUS sigue validando que estén las caras de las
+        palas requeridas. Cerrada: sale de la jornada como una subida completa."""
+        item = self._selected_item()
+        if item is None or item not in self._partial or self._closing:
+            return
+        entry = self._entries[item]
+        if not self.app.logged_in:
+            self.app.show_login(next_screen=StartScreen, email=entry.user)
+            return
+        if self.app.session.email.casefold() != entry.user:
+            self._set_status(OTHER_USER, error=True)
+            return
+        session = self.app.session
+        self._closing = True
+        self._update_buttons()
+        self._set_status(CLOSING)
+
+        def work() -> None:
+            session.access_token()  # renueva o lanza SessionLost (lleva al login)
+            insp = resolve_inspection(session.client, entry.project_id, entry.asset_id,
+                                      LocalIndex(Path(entry.folder)))
+            close_inspection(session.client, insp)
+            batch.finish(entry)  # como una subida completa: sale de la jornada y queda cerrada
+
+        def done(_result) -> None:
+            self._closing = False
+            self._fill_pending()
+            self._set_status(CLOSED_PARTIAL.format(machine=entry.asset or Path(entry.folder).name))
+
+        def failed(exc: Exception) -> None:
+            self._closing = False
+            log.warning("No se pudo cerrar la máquina sin las fotos ilegibles (%s)", type(exc).__name__)
+            self._update_buttons()
+            self._set_status(_close_error_text(exc), error=True)
+
+        self.run_async(work, done, failed)
 
     def _upload_all(self) -> None:
         """«Subir todas»: lo procesado en memoria se guarda antes (queda en la jornada) y se abre la
@@ -492,6 +556,15 @@ class StartScreen(Screen):
             self.app.show(ImportScreen)
 
         self._guard_current(proceed)
+
+
+def _close_error_text(exc: Exception) -> str:
+    """Por qué no se cerró, en español (nunca el texto crudo de la excepción)."""
+    if isinstance(exc, InspectionIncomplete):
+        return missing_text(exc.missing) if exc.missing else pending.status_text("incomplete")
+    if isinstance(exc, (InspectionClosed, UploadNotAllowed, InspectionLocked, InspectionDeleting, ServerRejected)):
+        return str(exc)
+    return CLOSE_FAILED
 
 
 def _norm(name: str) -> str:

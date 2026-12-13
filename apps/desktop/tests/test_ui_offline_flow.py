@@ -852,3 +852,119 @@ def test_tab_stays_inside_the_panel(app, tmp_path):
     finally:
         app.withdraw()
     assert all(w in inside for w in seen), seen
+
+
+# --- «Cerrar sin esas fotos» (máquina con fotos ilegibles) ----------------------------------------
+
+def partial_entry(app, tmp_path, status="partial"):
+    folder, _ = save_for_later(app, tmp_path)
+    pending.save_status(folder, "Parque Norte", "WTG-01", status, project_id="p1", asset_id="a1", user=USER)
+    return folder
+
+
+class FakeClose:
+    """RPC desktop_open_inspection y desktop_close_inspection; cada una puede fallar."""
+
+    def __init__(self, open_error=None, close_error=None):
+        self.open_error, self.close_error, self.calls = open_error, close_error, []
+
+    def __call__(self, name, params):
+        self.calls.append((name, params))
+        if name == "desktop_open_inspection":
+            if self.open_error is not None:
+                raise self.open_error
+            return {"id": "i1", "status": "captured", "created": False}
+        if name == "desktop_close_inspection":
+            if self.close_error is not None:
+                raise self.close_error
+            return {"closed_at": "2026-12-13T10:00:00Z"}
+        return None
+
+
+def close_partial(app, fake: FakeClose, login=True):
+    if login:
+        app.session.login(USER, "x")
+    app.session.client.rpc_handler = fake
+    app.show_initial()
+    select_pending(app, app.current)
+    start = app.current
+    start.close_partial_button.invoke()
+    app.tasks.pump()
+    return start
+
+
+def test_close_without_photos_only_for_partial_rows(app, tmp_path):
+    folder, _ = save_for_later(app, tmp_path / "lista")
+    partial_entry(app, tmp_path / "parcial")
+    app.show_initial()
+    start = app.current
+    assert start.close_partial_button.winfo_manager() == ""  # nada elegido
+    select_pending(app, start, 0)  # «Lista para subir»: no se ofrece
+    assert start.close_partial_button.winfo_manager() == ""
+    select_pending(app, start, 1)  # «Algunas fotos no se subieron»
+    assert start.close_partial_button.winfo_manager() != ""
+    assert start.close_partial_button.cget("text") == "Cerrar sin esas fotos"
+
+
+def test_close_without_photos_closes_and_leaves_the_workday(app, tmp_path):
+    from nexus_desktop.storage import project_cache
+    from nexus_desktop.ui.screens.start import CLOSED_PARTIAL
+    folder = partial_entry(app, tmp_path)
+    fake = FakeClose()
+    start = close_partial(app, fake)
+    assert [n for n, _ in fake.calls] == ["desktop_open_inspection", "desktop_close_inspection"]
+    assert fake.calls[0][1]["p_project"] == "p1" and fake.calls[0][1]["p_asset"] == "a1"
+    assert fake.calls[1][1] == {"p_inspection": "i1"}  # el id que dio el servidor
+    assert pending.load() == [] and start.pending_tree.get_children() == ()
+    assert ready.load_ready(folder).status == "uploaded"  # los datos se conservan
+    assert {a.id: a.closed for a in project_cache.load(USER, "p1").assets}["a1"]
+    assert start.status_label.cget("text") == CLOSED_PARTIAL.format(machine="WTG-01")
+
+
+def test_close_without_photos_incomplete_lists_missing_faces(app, tmp_path):
+    from postgrest.exceptions import APIError
+
+    from nexus_desktop.domain.completeness import missing_text
+    partial_entry(app, tmp_path)
+    error = APIError({"code": "P0001", "message": "inspection_incomplete", "details": '["B-PS", "B-SS"]'})
+    start = close_partial(app, FakeClose(close_error=error))
+    assert start.status_label.cget("text") == missing_text(["B-PS", "B-SS"])
+    assert [e.status for e in pending.load()] == ["partial"]  # sigue en la jornada
+
+
+@pytest.mark.parametrize("fake, expected", [
+    ("closed", "NEXUS ya cerró esta máquina"),
+    ("not_allowed", "Tu cuenta ya no puede cargar en este proyecto"),
+    ("network", "No se pudo cerrar la máquina en NEXUS"),
+])
+def test_close_without_photos_errors_are_readable(app, tmp_path, fake, expected):
+    from postgrest.exceptions import APIError
+    partial_entry(app, tmp_path)
+    fake = {"closed": FakeClose(close_error=APIError({"code": "P0001", "message": "inspection_closed"})),
+            "not_allowed": FakeClose(open_error=APIError({"code": "42501", "message": "not_allowed"})),
+            "network": FakeClose(close_error=ConnectionError("sin red"))}[fake]
+    start = close_partial(app, fake)
+    assert expected in start.status_label.cget("text")
+    assert [e.status for e in pending.load()] == ["partial"]
+    assert start.close_partial_button.instate(["!disabled"])  # se puede volver a intentar
+
+
+def test_close_without_photos_needs_login(app, tmp_path):
+    partial_entry(app, tmp_path)
+    fake = FakeClose()
+    close_partial(app, fake, login=False)
+    assert isinstance(app.current, LoginScreen) and fake.calls == []
+
+
+def test_close_without_photos_session_lost_goes_to_login(app, tmp_path, monkeypatch):
+    partial_entry(app, tmp_path)
+    app.session.login(USER, "x")
+
+    def lost():
+        raise SessionLost("Sesión perdida")
+
+    monkeypatch.setattr(app.session, "access_token", lost)
+    fake = FakeClose()
+    close_partial(app, fake, login=False)
+    assert isinstance(app.current, LoginScreen) and fake.calls == []
+    assert [e.status for e in pending.load()] == ["partial"]
