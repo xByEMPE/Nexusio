@@ -2,7 +2,7 @@
 -- una inspección cerrada (admin incluido).
 
 -- ---- Storage ---------------------------------------------------------------------------------------------------
--- El piloto escribe solo en inspecciones abiertas de proyectos donde puede cargar (no aprobadas, no en eliminación).
+-- El piloto escribe solo en inspecciones de palas abiertas de proyectos donde puede cargar (no aprobadas, no en eliminación).
 create or replace function private.storage_pilot_can_write(name text) returns boolean
 language sql stable security definer set search_path = '' as $$
   select exists (
@@ -10,6 +10,7 @@ language sql stable security definer set search_path = '' as $$
     join public.inspections i on i.id = s.inspection_id and i.project_id = s.project_id
     where private.org_of_project(s.project_id) = s.org_id
       and private.can_pilot_upload(s.project_id)
+      and i.kind = 'wind_blade'
       and i.status <> 'approved'
       and i.deleting_at is null
       and i.upload_closed_at is null);
@@ -27,6 +28,7 @@ language sql stable security definer set search_path = '' as $$
 $$;
 
 -- El upsert de TUS (x-upsert: true) necesita también SELECT: el piloto que reintenta una foto debe poder verla.
+-- No basta can_read_project (20261215000100 ya no incluye al piloto: solo is_assigned / is_client_reader).
 create or replace function private.storage_can_read(name text) returns boolean
 language sql stable security definer set search_path = '' as $$
   select exists (
@@ -87,7 +89,8 @@ begin
     raise exception using errcode = '22023', message = 'manifest_invalid',
       detail = jsonb_build_array(jsonb_build_object('path', '/project_id', 'code', 'forbidden_project'))::text;
   end if;
-  if private.inspection_upload_closed(v_insp_id) then
+  if exists (select 1 from public.inspections i
+             where i.id = v_insp_id and i.project_id = v_project and i.upload_closed_at is not null) then
     raise exception using errcode = 'P0001', message = 'inspection_closed';
   end if;
 
@@ -439,12 +442,22 @@ begin
     raise exception using errcode = '22023', message = 'manifest_invalid',
       detail = jsonb_build_array(jsonb_build_object('path', '/findings', 'code', 'not_allowed'))::text;
   end if;
+  -- Solo inspecciones de palas; el estado se mira dentro del proyecto del manifiesto (una inspección de otro
+  -- proyecto cae en forbidden_project del core sin revelar su estado)
+  if p_manifest #>> '{inspection,kind}' is distinct from 'wind_blade' or exists (
+       select 1 from public.inspections i
+       where v_insp ~* v_uuid and i.id = v_insp::uuid and i.project_id = v_project::uuid and i.kind <> 'wind_blade') then
+    raise exception using errcode = '22023', message = 'manifest_invalid',
+      detail = jsonb_build_array(jsonb_build_object('path', '/inspection/kind', 'code', 'not_allowed'))::text;
+  end if;
   if v_insp ~* v_uuid then
-    if private.inspection_is_locked(v_insp::uuid) then
+    if exists (select 1 from public.inspections i where i.id = v_insp::uuid and i.project_id = v_project::uuid
+               and i.status = 'approved') then
       raise exception using errcode = '22023', message = 'manifest_invalid',
         detail = jsonb_build_array(jsonb_build_object('path', '/inspection/id', 'code', 'inspection_locked'))::text;
     end if;
-    if private.inspection_is_deleting(v_insp::uuid) then
+    if exists (select 1 from public.inspections i where i.id = v_insp::uuid and i.project_id = v_project::uuid
+               and i.deleting_at is not null) then
       raise exception using errcode = '22023', message = 'manifest_invalid',
         detail = jsonb_build_array(jsonb_build_object('path', '/inspection/id', 'code', 'inspection_deleting'))::text;
     end if;
@@ -464,7 +477,9 @@ begin
     v_insp := p_manifest #>> '{inspection,id}';
     if v_project ~* v_uuid and v_insp ~* v_uuid then
       -- Cerrada: nadie carga, admin incluido (solo se informa a quien podría cargar en el proyecto)
-      if private.can_upload_project(v_project::uuid) and private.inspection_upload_closed(v_insp::uuid) then
+      if private.can_upload_project(v_project::uuid) and exists (
+           select 1 from public.inspections i
+           where i.id = v_insp::uuid and i.project_id = v_project::uuid and i.upload_closed_at is not null) then
         raise exception using errcode = 'P0001', message = 'inspection_closed';
       end if;
       if private.can_write_project(v_project::uuid) then

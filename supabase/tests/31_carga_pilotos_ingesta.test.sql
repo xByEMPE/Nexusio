@@ -1,6 +1,6 @@
 begin;
 \ir helpers.psql
-select plan(26);
+select plan(32);
 
 select w ->> 'org_a' as org_a, w ->> 'org_b' as org_b, w ->> 'site_a' as site_a, w ->> 'project_a' as project_a,
   w ->> 'project_b' as project_b, w ->> 'asset_a' as asset_a, w ->> 'inspection_a' as insp_a,
@@ -61,7 +61,19 @@ select set_config('nexus.upload_closure', 'off', true);
 select tests.login_as(:'pilot_a');
 select public.desktop_open_inspection(:'project_a', :'asset_2') ->> 'id' as insp_p \gset
 select tests.logout();
+-- Inspección no de palas abierta (solar) y una inspección de palas en eliminación, ambas en project_a
+insert into public.assets (organization_id, site_id, kind, name) values (:'org_a', :'site_a', 'wind_turbine', 'WTG-03');
+select id as asset_3 from public.assets where name = 'WTG-03' and site_id = :'site_a' \gset
+insert into public.inspections (project_id, asset_id, kind, status) values (:'project_a', :'asset_a', 'solar', 'captured')
+returning id as insp_solar \gset
+insert into public.inspections (project_id, asset_id, kind, status) values (:'project_a', :'asset_3', 'wind_blade', 'captured')
+returning id as insp_del \gset
+select set_config('nexus.deleting', 'on', true);
+update public.inspections set deleting_at = now() where id = :'insp_del';
+select set_config('nexus.deleting', 'off', true);
 select :'org_a' || '/' || :'project_a' || '/' || :'insp_p' as base_p \gset
+select :'org_a' || '/' || :'project_a' || '/' || :'insp_del' as base_del \gset
+select :'org_a' || '/' || :'project_a' || '/' || :'insp_solar' as base_solar \gset
 select :'org_a' || '/' || :'project_a' || '/' || :'insp_a' as base_a \gset
 select gen_random_uuid() as c1, gen_random_uuid() as c2, gen_random_uuid() as f1 \gset
 
@@ -95,11 +107,26 @@ select throws_ok(format('insert into storage.objects (bucket_id, name, owner) va
   :'base_p' || '/w.jpg', :'pilot_a'), '42501', null, 'piloto con licencia suspendida: storage 42501');
 select tests.logout();
 update public.licenses set status = 'active' where project_id = :'project_a';
+select tests.login_as(:'pilot_a');
+select throws_ok(format('insert into storage.objects (bucket_id, name, owner) values (''inspection-media'', %L, %L)',
+  :'base_del' || '/x.jpg', :'pilot_a'), '42501', null, 'piloto a inspección en eliminación: storage 42501');
+select throws_ok(format('insert into storage.objects (bucket_id, name, owner) values (''inspection-media'', %L, %L)',
+  :'base_solar' || '/x.jpg', :'pilot_a'), '42501', null, 'piloto a inspección que no es de palas: storage 42501');
+select tests.logout();
 
 -- ---- Ingesta ---------------------------------------------------------------------------------------------------
 select tests.put_object(:'base_p' || '/captures/' || :'c1' || '/original.jpg');
 select tests.put_object(:'base_p' || '/captures/' || :'c2' || '/original.jpg');
 select tests.put_object(:'base_a' || '/captures/' || :'c2' || '/original.jpg');
+select tests.put_object(:'base_p' || '/captures/' || :'cap_b' || '/original.jpg');
+select tests.put_object(:'base_del' || '/captures/' || :'c2' || '/original.jpg');
+select tests.put_object(:'base_solar' || '/captures/' || :'c2' || '/original.jpg');
+-- La inspección de project_b queda cerrada: su estado no debe revelarse a un piloto de project_a
+select set_config('nexus.upload_closure', 'on', true);
+update public.inspections set upload_closed_at = now() where id = :'insp_b';
+select set_config('nexus.upload_closure', 'off', true);
+select is((select count(*) from public.license_usages where project_id = :'project_a' and asset_id = :'asset_2'),
+  0::bigint, 'antes de la ingesta del piloto no hay uso de la turbina');
 
 select tests.login_as(:'pilot_a');
 -- findings: no
@@ -112,6 +139,17 @@ select is(tests.ingest_error(tests.manifest(:'project_a', :'insp_p', :'asset_2',
 select ok(tests.ingest_error(tests.manifest(:'project_a', :'insp_p', :'asset_2',
     jsonb_build_array(tests.cap(:'cap_b'::uuid, repeat('9', 64), :'base_p')), '[]'::jsonb))
   @> '[{"path":"/captures/0/id","code":"foreign_id"}]'::jsonb, 'id de capture_b (otro proyecto): foreign_id');
+-- en eliminación y que no es de palas
+select is(tests.ingest_error(tests.manifest(:'project_a', :'insp_del', :'asset_3',
+    jsonb_build_array(tests.cap(:'c2'::uuid, repeat('3', 64), :'base_del')), '[]'::jsonb)),
+  '[{"path":"/inspection/id","code":"inspection_deleting"}]'::jsonb, 'piloto, inspección en eliminación: inspection_deleting');
+select is(tests.ingest_error(jsonb_set(tests.manifest(:'project_a', :'insp_solar', :'asset_a',
+    jsonb_build_array(tests.cap(:'c2'::uuid, repeat('4', 64), :'base_solar')), '[]'::jsonb), '{inspection,kind}', '"solar"')),
+  '[{"path":"/inspection/kind","code":"not_allowed"}]'::jsonb, 'piloto, inspección que no es de palas: rechazada');
+-- inspección de otro proyecto (cerrada): forbidden_project, sin revelar su estado
+select ok(tests.ingest_error(tests.manifest(:'project_a', :'insp_b', :'asset_a',
+    jsonb_build_array(tests.cap(:'c2'::uuid, repeat('5', 64), :'base_p')), '[]'::jsonb))
+  @> '[{"path":"/inspection/id","code":"forbidden_project"}]'::jsonb, 'inspección de project_b en manifiesto de project_a: forbidden_project');
 -- cerrada
 select is(tests.ingest_error(tests.manifest(:'project_a', :'insp_a', :'asset_a',
     jsonb_build_array(tests.cap(:'c2'::uuid, repeat('2', 64), :'base_a')), '[]'::jsonb)),
