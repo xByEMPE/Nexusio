@@ -276,13 +276,25 @@ describe("tope de máquinas", () => {
     expect(m.rpc).toHaveBeenCalledWith("project_machine_cap", { p: PROJECT });
   });
 
-  it("cambiar el estado por encima del tope: mismo mensaje", async () => {
+  it("error sin detalle y tope 1: pide el tope una sola vez y usa el singular", async () => {
+    useTable("projects", query({ data: { organization_id: ORG, licenses: null }, error: null }));
+    useTable("licenses", query({ error: overCap() }));
+    m.rpc.mockResolvedValue({ data: 1, error: null });
+    const { saveLicense } = await load();
+    expect(await saveLicense(form({ ...base, lease_size: "10" }))).toEqual({
+      ok: false,
+      message: "El proyecto tiene 1 máquina en sus parques; no se pueden contratar más.",
+    });
+    expect(m.rpc.mock.calls.filter(([fn]) => fn === "project_machine_cap")).toHaveLength(1);
+  });
+
+  it("cambiar el estado: el error de tope no se traduce como tope ni pide el tope", async () => {
     const look = query({ data: { project_id: PROJECT, projects: { organization_id: ORG } }, error: null });
     useTable("licenses", look, query({ data: null, error: overCap("60") }));
     const { setLicenseStatus } = await load();
-    expect(await setLicenseStatus(form({ license_id: LICENSE, status: "active" }))).toEqual({
-      ok: false,
-      message: "El proyecto tiene 60 máquinas en sus parques; no se pueden contratar más.",
-    });
+    const res = await setLicenseStatus(form({ license_id: LICENSE, status: "active" }));
+    const { licenseErrorMessage } = await import("@/lib/admin/license-messages");
+    expect(res).toEqual({ ok: false, message: licenseErrorMessage(overCap("60"), "No se pudo cambiar el estado de la licencia.") });
+    expect(m.rpc).not.toHaveBeenCalled();
   });
 });

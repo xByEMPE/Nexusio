@@ -9,13 +9,23 @@ export type CapRemoval = "park" | "turbine";
 
 const REMOVAL_TEXT: Record<CapRemoval, string> = { park: "este parque", turbine: "esta turbina" };
 
+/** «1 máquina» / «N máquinas». */
+export function machinesText(n: number): string {
+  return n === 1 ? "1 máquina" : `${n} máquinas`;
+}
+
+/** Máximo del campo «Máquinas» del contrato: el tope, pero nunca por debajo de lo ya contratado (para poder guardar una licencia anterior). */
+export function contractMachinesMax(cap: number | null, current: number | null): number | undefined {
+  return cap === null ? undefined : Math.max(cap, current ?? 0);
+}
+
 /** Texto del error de tope `code` con `n` máquinas; null si `code` no es un error de tope. */
 export function machineCapMessage(code: string, n: number, removal: CapRemoval = "park"): string | null {
   if (code === "machines_over_project") {
-    return n === 0 ? "Liga primero un parque al proyecto." : `El proyecto tiene ${n} máquinas en sus parques; no se pueden contratar más.`;
+    return n === 0 ? "Liga primero un parque al proyecto." : `El proyecto tiene ${machinesText(n)} en sus parques; no se pueden contratar más.`;
   }
   if (code === "machines_under_license") {
-    return `La licencia de este proyecto cuenta ${n} máquinas; bájala antes de quitar ${REMOVAL_TEXT[removal]}.`;
+    return `La licencia de este proyecto cuenta ${machinesText(n)}; bájala antes de quitar ${REMOVAL_TEXT[removal]}.`;
   }
   return null;
 }

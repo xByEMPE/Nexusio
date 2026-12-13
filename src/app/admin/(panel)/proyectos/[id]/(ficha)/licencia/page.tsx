@@ -12,7 +12,7 @@ import { getProject } from "@/lib/admin/project-data";
 import { adminRoutes } from "@/lib/admin/routes";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
-import { machineCapMessage } from "@/lib/inspections/license-rules";
+import { contractMachinesMax, machineCapMessage, machinesText } from "@/lib/inspections/license-rules";
 import { createSessionClient } from "@/services/supabase/server";
 import {
   releaseForfeited,
@@ -389,10 +389,10 @@ function Counter({ label, value, hint }: { label: string; value: number; hint?: 
 
 /**
  * Contrato: paquete, máquinas (hasta el tope `cap`), controles y turbinas por lote. Sin licencia, «Crear licencia».
- * Con tope 0 (proyecto sin parques) no hay formulario: primero se liga un parque.
+ * Con tope 0 y sin licencia no hay formulario: primero se liga un parque; con licencia solo se pueden bajar las máquinas.
  */
 function ContractForm({ projectId, license, cap }: { projectId: string; license: LicenseOverview["license"]; cap: number | null }) {
-  if (cap === 0) return <p className="mt-4 text-sm text-foreground-muted">{machineCapMessage("machines_over_project", 0)}</p>;
+  if (cap === 0 && !license) return <p className="mt-4 text-sm text-foreground-muted">{machineCapMessage("machines_over_project", 0)}</p>;
   return (
     <ActionForm
       action={saveLicense}
@@ -418,11 +418,20 @@ function ContractForm({ projectId, license, cap }: { projectId: string; license:
           type="number"
           required
           min={1}
-          max={cap ?? undefined}
+          max={contractMachinesMax(cap, license?.machines_total ?? null)}
           step={1}
           defaultValue={license?.machines_total}
         />
-        {cap !== null && <span className="text-xs text-foreground-subtle">máximo {cap}</span>}
+        {cap !== null && (
+          <span className="text-xs text-foreground-subtle">
+            {license && license.machines_total > cap
+              ? `máximo ${cap}; esta licencia ya cuenta ${machinesText(license.machines_total)}`
+              : `máximo ${cap}`}
+          </span>
+        )}
+        {cap === 0 && (
+          <span className="text-xs text-foreground-subtle">El proyecto no tiene parques ligados: solo se pueden bajar las máquinas.</span>
+        )}
       </label>
       <label className="flex flex-col gap-2 sm:w-32">
         <span className="label-caps">Controles</span>

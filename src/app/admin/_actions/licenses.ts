@@ -6,8 +6,8 @@ import { LicenseInputSchema } from "@/contracts/inspections-admin";
 import { licenseErrorMessage } from "@/lib/admin/license-messages";
 import { adminRoutes } from "@/lib/admin/routes";
 import { fail, requireAdminAction, type ActionResult } from "@/lib/inspections/admin-action";
-import { machineCapCode, machineCapDetail, machineCapErrorMessage } from "@/lib/inspections/license-rules";
 import { createSessionClient } from "@/services/supabase/server";
+import { capFailureMessage } from "./machine-cap";
 
 const text = (fd: FormData, k: string) => String(fd.get(k) ?? "");
 /** Campo numérico: vacío → undefined (deja actuar el default del esquema); otro texto → Number (NaN falla en Zod). */
@@ -38,21 +38,11 @@ async function scopeViaLicense(sb: Session, table: "license_controllers" | "lice
   return toScope(data?.licenses);
 }
 
-type DbError = { code?: string; message?: string; details?: string } | null;
-
-/**
- * Error de tope de máquinas (`machines_over_project`) → texto con el tope del proyecto. N sale del detalle
- * del error; si no viene, se pide el tope actual. Null si el error es otro.
- */
-async function machineCapFailure(sb: Session, projectId: string, error: DbError): Promise<string | null> {
-  if (!machineCapCode(error)) return null;
-  let cap: number | null = null;
-  if (machineCapDetail(error) === null) {
-    const { data } = await sb.rpc("project_machine_cap", { p: projectId });
-    cap = typeof data === "number" ? data : null;
-  }
-  return machineCapErrorMessage(error, "park", cap);
-}
+/** Tope actual de máquinas del proyecto, para los errores de tope sin detalle. */
+const projectCap = (sb: Session, projectId: string) => async (): Promise<number | null> => {
+  const { data } = await sb.rpc("project_machine_cap", { p: projectId });
+  return typeof data === "number" ? data : null;
+};
 
 /** Crea la licencia del proyecto o actualiza su contrato. Si estaba terminada y suben las máquinas, la reabre. */
 export async function saveLicense(fd: FormData): Promise<ActionResult> {
@@ -83,7 +73,7 @@ export async function saveLicense(fd: FormData): Promise<ActionResult> {
   if (!current) {
     const { error } = await sb.from("licenses").insert({ project_id, ...contract });
     if (error) {
-      const capMessage = await machineCapFailure(sb, project_id, error);
+      const capMessage = await capFailureMessage(error, "park", projectCap(sb, project_id));
       if (capMessage) return fail(capMessage);
       return fail(error.code === "23505" ? "Este proyecto ya tiene licencia." : licenseErrorMessage(error, "No se pudo crear la licencia."));
     }
@@ -97,7 +87,7 @@ export async function saveLicense(fd: FormData): Promise<ActionResult> {
       .update(reopen ? { ...fields, status: "active" as const } : fields)
       .eq("id", current.id)
       .select("id");
-    if (error) return fail((await machineCapFailure(sb, project_id, error)) ?? licenseErrorMessage(error, "No se pudo guardar la licencia."));
+    if (error) return fail((await capFailureMessage(error, "park", projectCap(sb, project_id))) ?? licenseErrorMessage(error, "No se pudo guardar la licencia."));
     if (!data?.length) return fail("No se encontró la licencia.");
   }
   revalidateLicense(scope);
@@ -132,11 +122,8 @@ export async function setLicenseStatus(fd: FormData): Promise<ActionResult | { o
     .eq("id", id.data)
     .neq("status", "finished")
     .select("id, status");
-  if (error) {
-    return fail(
-      (await machineCapFailure(sb, scope.projectId, error)) ?? licenseErrorMessage(error, "No se pudo cambiar el estado de la licencia."),
-    );
-  }
+  // Pasar entre activa y suspendida no dispara el tope de máquinas: no hay error de tope que traducir.
+  if (error) return fail(licenseErrorMessage(error, "No se pudo cambiar el estado de la licencia."));
   const saved = data?.[0];
   if (!saved) return fail("La licencia ya está terminada: sube las máquinas contratadas para reabrirla.");
   revalidateLicense(scope);
