@@ -29,8 +29,10 @@ from ..domain.wtg_folder import FACES, WtgFolder
 from ..storage.local_index import LocalIndex
 from .builder import build_blade_manifest, build_calibration, build_capture, scale_row
 from .manifest import build_manifest, object_prefix, validate
-from .projects import (KIND, Asset, InspectionClosed, InspectionError, InspectionIncomplete, InspectionLocked,
-                       Project, UploadNotAllowed, close_inspection, resolve_inspection, save_position)
+from .projects import (KIND, Asset, InspectionClosed, InspectionDeleting, InspectionError,
+                       InspectionIncomplete, InspectionLocked, InvalidPosition, Project, UploadNotAllowed,
+                       close_inspection, resolve_inspection, save_position)
+from .session import SessionLost
 from .upload import tus_upload
 
 Progress = Callable[[str, float], None]
@@ -426,13 +428,17 @@ class _Run:
             try:
                 save_position(self.session.client, self.insp_id, lat, lon, source)
                 saved = True
-            except (InspectionClosed, UploadNotAllowed, InspectionLocked):
+            except (InspectionClosed, UploadNotAllowed, InspectionLocked, InspectionDeleting, SessionLost):
                 raise
+            except InvalidPosition:  # rechazo permanente: reintentar no lo arregla, el cierre sigue
+                saved = None
             except Exception:
                 saved = False
             if saved:
                 self.say(f"Posición de la turbina: {lat}, {lon} ({source}).")
-            else:  # no se guardó
+            elif saved is None:
+                self.warn("NEXUS rechazó la posición de la turbina: no se guardó.")
+            else:  # fallo transitorio: no se guardó
                 self.warn(POSITION_NOT_SAVED, retryable=True)
         elif self.id_read:
             self.warn("La foto _ID no tiene láser ni GPS válidos: sin posición de la turbina.")
@@ -509,7 +515,9 @@ class _Run:
         except InspectionIncomplete as exc:
             r.errors.append({"path": "/inspection", "code": "inspection_incomplete", "missing": exc.missing})
             self.say("Faltan caras por cargar para cerrar la máquina: " + ", ".join(exc.missing))
-        except InspectionError:
+        except (InspectionClosed, UploadNotAllowed, InspectionLocked, InspectionDeleting, SessionLost):
+            raise
+        except Exception:  # fallo transitorio o de red: todo se subió, solo falta cerrar
             self.warn("No se pudo cerrar la carga de la máquina en NEXUS; reintenta la subida.", retryable=True)
             return
         else:

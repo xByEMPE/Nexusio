@@ -101,3 +101,34 @@ def test_close_inspection_uses_rpc_and_translates():
 
 def test_old_helpers_removed():
     assert not hasattr(projects, "choose_inspection") and not hasattr(projects, "_find")
+
+
+def test_resolve_inspection_network_failure_raises_readable_error(tmp_path):
+    c = FakeClient()
+
+    def boom(name, params):
+        raise RuntimeError("Bearer eyJsecreto")
+    c.rpc_handler = boom
+    with pytest.raises(InspectionError) as exc:
+        resolve_inspection(c, "p", "a", LocalIndex(tmp_path))
+    assert "No se pudo crear la inspección" in str(exc.value) and "eyJ" not in str(exc.value)
+
+
+def test_resolve_inspection_session_lost_and_api_errors_propagate(tmp_path):
+    from nexus_desktop.nexus.session import SessionLost
+    c = FakeClient()
+    c.rpc_handler = lambda name, params: (_ for _ in ()).throw(SessionLost("x"))
+    with pytest.raises(SessionLost):
+        resolve_inspection(c, "p", "a", LocalIndex(tmp_path))
+    c.rpc_handler = lambda name, params: (_ for _ in ()).throw(api("P0001", "inspection_closed"))
+    with pytest.raises(InspectionClosed):
+        resolve_inspection(c, "p", "a", LocalIndex(tmp_path))
+
+
+def test_list_assets_required_blades_none_defaults_but_empty_kept():
+    c = FakeClient()
+    row = {"name": "W", "site_name": "", "inspection": None}
+    c.rpc_handler = lambda name, params: [{**row, "id": "a1", "required_blades": None},
+                                          {**row, "id": "a2"},
+                                          {**row, "id": "a3", "required_blades": []}]
+    assert [a.required_blades for a in list_assets(c, "p")] == [("A", "B", "C"), ("A", "B", "C"), ()]

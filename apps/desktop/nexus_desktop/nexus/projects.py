@@ -9,6 +9,8 @@ from postgrest.exceptions import APIError
 
 from nexus_desktop.storage.local_index import LocalIndex
 
+from .session import SessionLost
+
 KIND = "wind_blade"
 
 CLOSED_TEXT = "NEXUS ya cerró esta máquina; pide que la reabran si hay que volver a cargarla."
@@ -28,6 +30,14 @@ class InspectionLocked(Exception):
 
 class InspectionError(Exception):
     """No se pudo crear o resolver la inspección (mensaje legible, sin datos sensibles)."""
+
+
+class InspectionDeleting(InspectionError):
+    """La inspección se está eliminando en NEXUS (terminal: reintentar no sirve)."""
+
+
+class InvalidPosition(InspectionError):
+    """NEXUS rechazó la posición de la turbina (permanente)."""
 
 
 class InspectionClosed(Exception):
@@ -82,7 +92,7 @@ def rpc_error(exc: Exception) -> Exception:
         if message == "inspection_locked":
             return InspectionLocked(LOCKED_TEXT)
         if message == "inspection_deleting":
-            return InspectionError(DELETING_TEXT)
+            return InspectionDeleting(DELETING_TEXT)
         if message == "inspection_incomplete":
             details = getattr(exc, "details", None)
             try:
@@ -92,6 +102,8 @@ def rpc_error(exc: Exception) -> Exception:
             except ValueError:
                 missing = []
             return InspectionIncomplete([str(m) for m in missing])
+    if code == "22023" and message == "invalid_position":
+        return InvalidPosition(GENERIC_TEXT)
     return InspectionError(GENERIC_TEXT)
 
 
@@ -115,7 +127,7 @@ def list_assets(client, project_id: str) -> list[Asset]:
     for r in rows or []:
         insp = r.get("inspection")
         out.append(Asset(r["id"], r["name"], insp["status"] if insp else None, r.get("site_name") or "",
-                         tuple(r.get("required_blades") or ("A", "B", "C")),
+                         tuple(("A", "B", "C") if r.get("required_blades") is None else r["required_blades"]),
                          insp["id"] if insp else None,
                          bool(insp and insp.get("closed_at") is not None)))
     return out
@@ -124,8 +136,15 @@ def list_assets(client, project_id: str) -> list[Asset]:
 def resolve_inspection(client, project_id: str, asset_id: str, index: LocalIndex) -> str:
     """Abre (o crea) la inspección de la máquina en el servidor, que decide cuál; el índice local
     solo propone su id. Falla con InspectionClosed, InspectionLocked, UploadNotAllowed o InspectionError."""
-    data = _rpc(client, "desktop_open_inspection", {
-        "p_project": project_id, "p_asset": asset_id, "p_inspection": index.inspection_id(asset_id)})
+    try:
+        data = _rpc(client, "desktop_open_inspection", {
+            "p_project": project_id, "p_asset": asset_id, "p_inspection": index.inspection_id(asset_id)})
+    except SessionLost:
+        raise
+    except (InspectionClosed, InspectionLocked, InspectionError, UploadNotAllowed):
+        raise
+    except Exception:  # red caída u otro fallo: mensaje legible, sin texto crudo (podría llevar tokens)
+        raise InspectionError(GENERIC_TEXT) from None
     insp = data["id"]
     if index.inspection_id(asset_id) != insp:
         index.set_inspection(asset_id, insp)

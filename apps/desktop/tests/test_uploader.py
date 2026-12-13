@@ -855,3 +855,54 @@ def test_close_closed_or_not_allowed_propagates(tmp_path, code, message, exc):
     client.desktop.close_error = APIError({"code": code, "message": message, "details": None})
     with pytest.raises(getattr(projects, exc)):
         run(plan, client, tus)
+
+
+def with_desktop_error(client, tus, name, error):
+    ingest, desktop = FakeIngest(tus), client.desktop
+
+    def handler(n, params):
+        if n == name:
+            raise error
+        return desktop(n, params)
+    client.rpc_handler = lambda n, params: handler(n, params) if n.startswith("desktop_") else ingest(n, params)
+
+
+def test_close_network_failure_becomes_retryable_warning(tmp_path):
+    root, plan, client, tus = setup(tmp_path)
+    with_desktop_error(client, tus, "desktop_close_inspection", RuntimeError("sin red"))
+    report = run(plan, client, tus)
+    assert report.errors == [] and len(report.retryable_warnings) == 1
+    assert "cerrar" in report.retryable_warnings[0]
+
+
+def test_close_session_lost_propagates(tmp_path):
+    root, plan, client, tus = setup(tmp_path)
+    with_desktop_error(client, tus, "desktop_close_inspection", SessionLost("x"))
+    with pytest.raises(SessionLost):
+        run(plan, client, tus)
+
+
+def test_save_position_deleting_is_terminal(tmp_path):
+    from nexus_desktop.nexus.projects import InspectionDeleting
+    root, plan, client, tus = setup(tmp_path)
+    with_desktop_error(client, tus, "desktop_save_position",
+                       APIError({"code": "P0001", "message": "inspection_deleting", "details": None}))
+    with pytest.raises(InspectionDeleting):
+        run(plan, client, tus)
+
+
+def test_save_position_invalid_position_is_permanent_warning_and_still_closes(tmp_path):
+    root, plan, client, tus = setup(tmp_path)
+    with_desktop_error(client, tus, "desktop_save_position",
+                       APIError({"code": "22023", "message": "invalid_position", "details": None}))
+    report = run(plan, client, tus)
+    assert report.errors == [] and report.retryable_warnings == []
+    assert any("posición" in w for w in report.warnings)
+    assert closes(client) == [{"p_inspection": INSP}]
+
+
+def test_upload_does_not_close_with_local_files_skipped(tmp_path):
+    root, plan, client, tus = setup(tmp_path)
+    (root / "Blade A/LE/a1.jpg").write_bytes(b"no es una imagen")
+    report = run(plan, client, tus)
+    assert report.skipped.get("local_files") and closes(client) == []
