@@ -64,7 +64,7 @@ export default async function SiteDetailPage({ params }: { params: Promise<{ id:
 
   return (
     <div>
-      <Link href={`${adminRoutes.parks}?org=${site.organization_id}`} className="text-xs text-foreground-muted hover:text-foreground">
+      <Link href={adminRoutes.parks} className="text-xs text-foreground-muted hover:text-foreground">
         ← Parques
       </Link>
       <h1 className="mt-3 text-2xl font-medium">{site.name}</h1>
@@ -84,7 +84,7 @@ export default async function SiteDetailPage({ params }: { params: Promise<{ id:
           <summary className="label-caps cursor-pointer">Editar parque</summary>
           <ActionForm action={upsertSite} submitLabel="Guardar" successMessage="Parque actualizado." className="mt-4 flex flex-col gap-4">
             <input type="hidden" name="id" value={site.id} />
-            <SiteFields organizationId={site.organization_id} defaults={{ kind: site.kind, name: site.name, lat: site.lat, lon: site.lon }} />
+            <SiteFields editing defaults={{ kind: site.kind, name: site.name, state: site.state, city: site.city, lat: site.lat, lon: site.lon }} />
           </ActionForm>
         </details>
       )}

@@ -138,19 +138,18 @@ describe("FieldProjectSchema", () => {
   const valid = () => ({
     org: { mode: "new" as const, name: "Cliente Z", slug: "cliente-z" },
     site: { mode: "new" as const, name: "Parque Z", kind: "wind_farm" as const },
-    turbines: [{ name: "WTG-01" }, { name: "WTG-02", code: "B2", lat: 10, lon: 20 }],
+    turbines: [{ name: "WTG-01" }, { name: "WTG-02", manufacturer: "Vestas", model: "V136", hub_height_m: 82, rotor_diameter_m: 136, blade_length_m: 66.7 }],
     project: { name: "Campaña 2026", status: "in_field" as const },
     technician: { email: "tec@ejemplo.com" },
   });
   test("acepta organización y sitio nuevos", () => {
     expect(FieldProjectSchema.safeParse(valid()).success).toBe(true);
   });
-  test("acepta organización y sitio existentes con medidas comunes", () => {
+  test("acepta organización y sitio existentes", () => {
     const r = FieldProjectSchema.safeParse({
       ...valid(),
       org: { mode: "existing", id: ORG },
       site: { mode: "existing", id: SITE },
-      specs: { manufacturer: "Vestas", blade_length_m: 62 },
     });
     expect(r.success).toBe(true);
   });
@@ -163,11 +162,11 @@ describe("FieldProjectSchema", () => {
     ["sin turbinas", { turbines: [] }],
     ["más de 300 turbinas", { turbines: Array.from({ length: 301 }, (_, i) => ({ name: `T${i}` })) }],
     ["nombre de turbina largo", { turbines: [{ name: "x".repeat(61) }] }],
-    ["lat fuera de rango", { turbines: [{ name: "A", lat: 91, lon: 0 }] }],
+    ["buje fuera de rango", { turbines: [{ name: "A", hub_height_m: 201 }] }],
     ["slug inválido", { org: { mode: "new", name: "Cliente Z", slug: "Cliente Z" } }],
     ["proyecto sin nombre", { project: { name: "", status: "in_field" } }],
     ["fecha final anterior", { project: { name: "Campaña", status: "in_field", start_date: "2026-05-02", end_date: "2026-05-01" } }],
-    ["pala fuera de rango", { specs: { blade_length_m: 500 } }],
+    ["pala fuera de rango", { turbines: [{ name: "A", blade_length_m: 500 }] }],
     ["sitio de otro tipo", { site: { mode: "new", name: "Planta", kind: "solar_plant" } }],
   ])("rechaza %s", (_n, patch) => {
     expect(FieldProjectSchema.safeParse({ ...valid(), ...patch }).success).toBe(false);

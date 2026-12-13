@@ -55,10 +55,12 @@ export const INSPECTION_KINDS = ["wind_blade", "solar", "transmission"] as const
 const lat = z.number().min(-90).max(90);
 const lon = z.number().min(-180).max(180);
 
+/** Parque. La organización no viene del formulario: uno nuevo siempre se crea en el catálogo NEXUS. */
 export const SiteInputSchema = z.object({
-  organization_id: z.uuid(),
   kind: z.enum(SITE_KINDS),
   name: z.string().trim().min(2).max(120),
+  state: z.string().trim().min(1).max(120).optional(),
+  city: z.string().trim().min(1).max(120).optional(),
   lat: lat.optional(),
   lon: lon.optional(),
 });
@@ -139,19 +141,14 @@ export const FieldStaffSchema = z.object({
 });
 export type FieldStaff = z.infer<typeof FieldStaffSchema>;
 
-/** Medidas comunes del alta de campo, con mensajes en español. */
-const FieldSpecsSchema = z.object({
+/** Máquina de un «Nuevo parque» (la lee `parseTurbineList`/`readMachines`; aquí se revalida). */
+export const TurbineLineSchema = z.object({
+  name: z.string().trim().min(1, "Falta el nombre de la máquina").max(60, "El nombre de la máquina no puede pasar de 60 caracteres"),
   manufacturer: z.string().trim().min(1).max(80, "El fabricante no puede pasar de 80 caracteres").optional(),
   model: z.string().trim().min(1).max(80, "El modelo no puede pasar de 80 caracteres").optional(),
-  blade_length_m: z.number("La longitud de pala debe ser un número").min(1, "La pala mide entre 1 y 150 m").max(150, "La pala mide entre 1 y 150 m").optional(),
-  rotor_diameter_m: z.number("El diámetro de rotor debe ser un número").min(1, "El rotor mide entre 1 y 300 m").max(300, "El rotor mide entre 1 y 300 m").optional(),
-});
-
-export const TurbineLineSchema = z.object({
-  name: z.string().trim().min(1, "Falta el nombre de la turbina").max(60, "El nombre de la turbina no puede pasar de 60 caracteres"),
-  code: z.string().trim().min(1).max(60, "El código de la turbina no puede pasar de 60 caracteres").optional(),
-  lat: lat.optional(),
-  lon: lon.optional(),
+  hub_height_m: z.number().min(1, "La altura de buje va de 1 a 200 m").max(200, "La altura de buje va de 1 a 200 m").optional(),
+  rotor_diameter_m: z.number().min(1, "El rotor mide entre 1 y 300 m").max(300, "El rotor mide entre 1 y 300 m").optional(),
+  blade_length_m: z.number().min(1, "La pala mide entre 1 y 150 m").max(150, "La pala mide entre 1 y 150 m").optional(),
 });
 export type TurbineLine = z.infer<typeof TurbineLineSchema>;
 
@@ -189,7 +186,6 @@ export const FieldProjectSchema = z
       .array(TurbineLineSchema)
       .max(MAX_FIELD_TURBINES, `Máximo ${MAX_FIELD_TURBINES} turbinas por proyecto`)
       .default([]),
-    specs: FieldSpecsSchema.optional(),
     project: z.object({
       name: z.string().trim().min(2, "El nombre del proyecto debe tener entre 2 y 160 caracteres").max(160),
       code: z.string().trim().min(1).max(60, "El código del proyecto no puede pasar de 60 caracteres").optional(),

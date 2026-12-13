@@ -162,7 +162,7 @@ function form(over: Record<string, string> = {}) {
     organization_id: CLIENT,
     site_mode: "catalog",
     catalog_site_id: VG,
-    turbines: "WTG 01 | WTG01\nWTG 02 | WTG02\nWTG 04 | WTG04",
+    machines: "WTG 01 | WTG01\nWTG 02 | WTG02\nWTG 04 | WTG04",
     project_name: "Inspección Vicente Guerrero",
     technician_email: "tecnico@example.com",
     ...over,
@@ -234,7 +234,7 @@ describe("createFieldProject con parque del catálogo (sin copia)", () => {
 
   it("nunca agrega máquinas a un parque del catálogo: la lista de turbinas se ignora y el proyecto incluye todas", async () => {
     // «WTG-01» (errata de «WTG 01») y «WTG 99» no existen en el parque: no se crean
-    const r = await createFieldProject(form({ turbines: "WTG-01\nWTG 99", manufacturer: "Genérico" }));
+    const r = await createFieldProject(form({ machines: "WTG-01\nWTG 99", manufacturer: "Genérico" }));
     expect(r.ok).toBe(true);
     expect(db.inserted("assets")).toHaveLength(0);
     expect(db.inserted("wind_turbine_specs")).toHaveLength(0);
@@ -243,13 +243,13 @@ describe("createFieldProject con parque del catálogo (sin copia)", () => {
   });
 
   it("con un parque del catálogo no exige lista de turbinas", async () => {
-    const r = await createFieldProject(form({ turbines: "" }));
+    const r = await createFieldProject(form({ machines: "" }));
     expect(r.ok).toBe(true);
     expect(db.tables.project_sites![0]!.site_id).toBe(VG);
   });
 
   it("cliente = catálogo con su parque (modo existente): tampoco crea máquinas", async () => {
-    const r = await createFieldProject(form({ organization_id: CAT_ORG, site_mode: "existing", catalog_site_id: "", site_id: VG, turbines: "WTG 99" }));
+    const r = await createFieldProject(form({ organization_id: CAT_ORG, site_mode: "existing", catalog_site_id: "", site_id: VG, machines: "WTG 99" }));
     expect(r.ok).toBe(true);
     expect(db.inserted("assets")).toHaveLength(0);
     expect(db.tables.project_sites![0]!.site_id).toBe(VG);
@@ -273,7 +273,7 @@ describe("createFieldProject con parque del catálogo (sin copia)", () => {
   });
 
   it("misma organización del catálogo: reutiliza el parque y sus máquinas", async () => {
-    const r = await createFieldProject(form({ organization_id: CAT_ORG, turbines: "WTG 01\nWTG 02" }));
+    const r = await createFieldProject(form({ organization_id: CAT_ORG, machines: "WTG 01\nWTG 02" }));
     expect(r.ok).toBe(true);
     expect(db.inserted("sites")).toHaveLength(0);
     expect(db.inserted("assets")).toHaveLength(0);
@@ -302,7 +302,7 @@ describe("createFieldProject con parque del catálogo (sin copia)", () => {
     process.env.CATALOG_ORG_SLUG = "otra";
     // «Vicente Guerrero» ya no es del catálogo; sí lo es el parque de la organización «otra»
     expect((await createFieldProject(form())).ok).toBe(false);
-    const r = await createFieldProject(form({ catalog_site_id: FOREIGN_SITE, turbines: "WTG-X" }));
+    const r = await createFieldProject(form({ catalog_site_id: FOREIGN_SITE, machines: "WTG-X" }));
     expect(r.ok).toBe(true);
     expect(db.tables.project_sites![0]!.site_id).toBe(FOREIGN_SITE);
     expect(db.inserted("assets")).toHaveLength(0);
@@ -310,7 +310,7 @@ describe("createFieldProject con parque del catálogo (sin copia)", () => {
 
   it("sin organización de catálogo: lo informa", async () => {
     process.env.CATALOG_ORG_SLUG = "no-existe";
-    for (const over of [{}, { site_mode: "new", catalog_site_id: "", site_name: "Nuevo" }] as Record<string, string>[]) {
+    for (const over of [{}, { site_mode: "new", catalog_site_id: "", site_name: "Nuevo", machines: "N-1 | Vestas | V136" }] as Record<string, string>[]) {
       const r = await createFieldProject(form(over));
       expect(r.ok).toBe(false);
       expect(!r.ok && r.message).toContain("catálogo de parques no está disponible");
@@ -329,30 +329,38 @@ describe("createFieldProject con «Nuevo parque»", () => {
     invitedN = 0;
     inviteCreatesAccount();
   });
+  const ROWS = "V-1 | Acciona | AW116 | 90 | 116 | 56,7\nV-2 | Acciona | AW116";
   const nuevo = (over: Record<string, string> = {}) =>
-    form({ site_mode: "new", catalog_site_id: "", site_name: "La Ventosa", site_state: "Oaxaca", site_city: "Juchitán", site_lat: "16.5", turbines: "V-1 | A1\nV-2", manufacturer: "Acciona", ...over });
+    form({ site_mode: "new", catalog_site_id: "", site_name: "La Ventosa", site_state: "Oaxaca", site_city: "Juchitán", site_lat: "16.5", machines: ROWS, ...over });
 
   it("crea el parque en la organización catálogo con sus máquinas y lo liga al proyecto del cliente", async () => {
     const r = await createFieldProject(nuevo());
     expect(r.ok).toBe(true);
     const site = db.inserted("sites")[0]!;
     expect(site).toMatchObject({ organization_id: CAT_ORG, kind: "wind_farm", name: "La Ventosa", state: "Oaxaca", city: "Juchitán", lat: 16.5 });
-    expect(catalogAssets(site.id as string).map((a) => [a.name, a.organization_id])).toEqual([
+    const assets = catalogAssets(site.id as string);
+    expect(assets.map((a) => [a.name, a.organization_id])).toEqual([
       ["V-1", CAT_ORG],
       ["V-2", CAT_ORG],
     ]);
-    expect(catalogAssets(site.id as string).every((a) => specsOf(a.id)?.manufacturer === "Acciona")).toBe(true);
+    expect(specsOf(assets[0]!.id)).toMatchObject({ manufacturer: "Acciona", model: "AW116", hub_height_m: 90, rotor_diameter_m: 116, blade_length_m: 56.7 });
+    expect(specsOf(assets[1]!.id)).toMatchObject({ manufacturer: "Acciona", model: "AW116", hub_height_m: null, rotor_diameter_m: null, blade_length_m: null });
     expect(db.tables.project_sites).toEqual([expect.objectContaining({ site_id: site.id })]);
     expect(db.tables.sites!.some((s) => s.organization_id === CLIENT)).toBe(false);
   });
 
-  it("sin estado ni municipio los deja vacíos; sin turbinas se rechaza sin tocar la base", async () => {
+  it("sin estado ni municipio los deja vacíos; sin máquinas se rechaza sin tocar la base", async () => {
     expect((await createFieldProject(nuevo({ site_state: "", site_city: "" }))).ok).toBe(true);
     expect(db.inserted("sites")[0]).toMatchObject({ state: null, city: null });
     use(makeDb());
-    const r = await createFieldProject(nuevo({ turbines: "" }));
-    expect(r.ok).toBe(false);
-    expect(!r.ok && r.message).toContain("Agrega al menos una turbina");
+    const r = await createFieldProject(nuevo({ machines: "" }));
+    expect(r).toMatchObject({ ok: false, message: "Agrega al menos una máquina." });
+    expect(db.log).toHaveLength(0);
+  });
+
+  it("un renglón inválido: «Línea N: …» sin tocar la base", async () => {
+    const r = await createFieldProject(nuevo({ machines: "V-1 | Acciona | AW116\nV-2 | Acciona" }));
+    expect(r).toMatchObject({ ok: false, message: expect.stringContaining("Línea 2: Falta el modelo.") });
     expect(db.log).toHaveLength(0);
   });
 
@@ -363,6 +371,58 @@ describe("createFieldProject con «Nuevo parque»", () => {
     expect(db.inserted("sites")).toHaveLength(1);
     expect(db.inserted("assets")).toHaveLength(2);
     expect(db.tables.project_sites).toHaveLength(1);
+    expect(r.steps.find((s) => s.key === "turbines")).toMatchObject({ status: "reused" });
+    expect(db.inserted("wind_turbine_specs")).toHaveLength(2);
+  });
+
+  it("reenviar tras fallar las especificaciones: completa solo las que faltan", async () => {
+    use(
+      makeDb({
+        sites: [{ id: u(20), organization_id: CAT_ORG, kind: "wind_farm", name: "La Ventosa", state: null, city: null, lat: null, lon: null }],
+        assets: ["V-1", "V-2"].map((name, i) => ({ id: u(30 + i), organization_id: CAT_ORG, site_id: u(20), kind: "wind_turbine", name, code: null, lat: null, lon: null })),
+        wind_turbine_specs: [{ asset_id: u(30), manufacturer: "Otro", model: "X", hub_height_m: null, blade_length_m: null, rotor_diameter_m: null }],
+      }),
+    );
+    expect((await createFieldProject(nuevo())).ok).toBe(true);
+    expect(db.inserted("assets")).toHaveLength(0);
+    expect(db.inserted("wind_turbine_specs")).toEqual([expect.objectContaining({ asset_id: u(31), manufacturer: "Acciona", model: "AW116" })]);
+    expect(specsOf(u(30))).toMatchObject({ manufacturer: "Otro" });
+  });
+
+  it("nombre de un parque del catálogo sin máquinas (intento fallido): lo reutiliza y crea las máquinas", async () => {
+    use(makeDb({ sites: [{ id: u(20), organization_id: CAT_ORG, kind: "wind_farm", name: "La Ventosa", state: null, city: null, lat: null, lon: null }] }));
+    const r = await createFieldProject(nuevo());
+    expect(r.ok).toBe(true);
+    expect(db.inserted("sites")).toHaveLength(0);
+    expect(catalogAssets(u(20)).map((a) => a.name)).toEqual(["V-1", "V-2"]);
+    expect(db.inserted("wind_turbine_specs")).toHaveLength(2);
+    expect(db.tables.project_sites).toEqual([expect.objectContaining({ site_id: u(20) })]);
+  });
+
+  it("nombre de un parque del catálogo con otras máquinas: falla sin escribir nada (ni el cliente nuevo)", async () => {
+    const r = await createFieldProject(
+      nuevo({ site_name: "Vicente Guerrero", org_mode: "new", organization_id: "", org_name: "Cliente Sur", org_slug: "cliente-sur" }),
+    );
+    expect(r.ok).toBe(false);
+    expect(r.steps.at(-1)).toMatchObject({ key: "site", status: "failed", detail: "Ya existe un parque con ese nombre en el catálogo; escógelo de la lista." });
+    expect(db.log).toHaveLength(0);
+  });
+
+  it("numeración por defecto: crea WTG 01…N con las medidas comunes", async () => {
+    const r = await createFieldProject(
+      nuevo({ machines: "", machines_default: "on", machine_count: "3", machine_manufacturer: "Vestas", machine_model: "V136", machine_hub_height_m: "82" }),
+    );
+    expect(r.ok).toBe(true);
+    const site = db.inserted("sites")[0]!;
+    const assets = catalogAssets(site.id as string);
+    expect(assets.map((a) => a.name)).toEqual(["WTG 01", "WTG 02", "WTG 03"]);
+    expect(assets.every((a) => specsOf(a.id)?.manufacturer === "Vestas" && specsOf(a.id)?.hub_height_m === 82)).toBe(true);
+  });
+
+  it("numeración por defecto con un número no válido: se rechaza sin tocar la base", async () => {
+    const r = await createFieldProject(nuevo({ machines_default: "on", machine_count: "0" }));
+    expect(r).toMatchObject({ ok: false, message: "El número de máquinas debe ser un entero entre 1 y 300." });
+    expect(db.log).toHaveLength(0);
   });
 });
 

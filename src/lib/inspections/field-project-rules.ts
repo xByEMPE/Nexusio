@@ -117,23 +117,6 @@ export function existingAccountNote(kind: TechnicianPlan["kind"]): string | null
     : null;
 }
 
-/** Aviso cuando hay turbinas que ya existían en el sitio (no se modifican sus datos). */
-export function reusedTurbinesWarning(
-  requested: { name: string; code?: string; lat?: number; lon?: number }[],
-  existing: Map<string, { code: string | null; lat: number | null; lon: number | null }>,
-): string | undefined {
-  const reused = requested.filter((t) => existing.has(t.name));
-  if (reused.length === 0) return undefined;
-  const differ = reused.filter((t) => {
-    const e = existing.get(t.name)!;
-    return (t.code !== undefined && t.code !== e.code) || (t.lat !== undefined && t.lat !== e.lat) || (t.lon !== undefined && t.lon !== e.lon);
-  });
-  const base = `${reused.length} ${reused.length === 1 ? "turbina ya existía y se reutilizó" : "turbinas ya existían y se reutilizaron"}; no se modificaron sus datos.`;
-  return differ.length > 0
-    ? `${base} ${differ.length} traían código o coordenadas distintos (${differ.slice(0, 3).map((t) => t.name).join(", ")}${differ.length > 3 ? "…" : ""}): edítalas en el parque si hace falta.`
-    : base;
-}
-
 /** Violación de unicidad de Postgres: otro envío simultáneo creó lo mismo. */
 export const isUniqueViolation = (error: { code?: string } | null | undefined) => error?.code === "23505";
 

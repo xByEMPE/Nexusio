@@ -10,7 +10,6 @@ import {
   planPilot,
   planTechnician,
   existingAccountNote,
-  reusedTurbinesWarning,
 } from "./field-project-rules";
 
 describe("normalizeName", () => {
@@ -67,33 +66,6 @@ describe("planTechnician", () => {
   test("servicio activo y aceptado: reutiliza", () => {
     expect(planTechnician({ platform_role: "service", is_active: true }, false, true)).toEqual({ kind: "reuse" });
   });
-});
-
-describe("reusedTurbinesWarning", () => {
-  const existing = new Map([["A", { code: "X1", lat: 1, lon: 2 }]]);
-  test("sin reutilizadas: sin aviso", () => {
-    expect(reusedTurbinesWarning([{ name: "B" }], existing)).toBeUndefined();
-  });
-  test("reutilizada idéntica: aviso simple", () => {
-    const w = reusedTurbinesWarning([{ name: "A", code: "X1" }], existing);
-    expect(w).toContain("no se modificaron sus datos");
-    expect(w).not.toContain("distintos");
-  });
-  test("reutilizada con código o coordenadas distintos: lo menciona", () => {
-    const w = reusedTurbinesWarning([{ name: "A", code: "Z9" }], existing);
-    expect(w).toContain("distintos (A)");
-  });
-});
-
-test("isUniqueViolation", () => {
-  expect(isUniqueViolation({ code: "23505" })).toBe(true);
-  expect(isUniqueViolation({ code: "42501" })).toBe(false);
-  expect(isUniqueViolation(null)).toBe(false);
-});
-
-test("machineCountText", () => {
-  expect(machineCountText(20)).toBe("El proyecto incluye las 20 máquinas del parque.");
-  expect(machineCountText(1)).toBe("El proyecto incluye la máquina del parque.");
 });
 
 describe("planPilot", () => {

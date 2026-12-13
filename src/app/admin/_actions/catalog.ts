@@ -6,8 +6,10 @@ import { AssetInputSchema, SiteInputSchema } from "@/contracts/inspections-admin
 import { adminRoutes } from "@/lib/admin/routes";
 import { dbErrorMessage, fail, requireAdminAction, type ActionResult } from "@/lib/inspections/admin-action";
 import { ASSET_HAS_INSPECTIONS } from "@/lib/inspections/asset-messages";
-import { optNum, optStr } from "@/lib/inspections/form";
+import { catalogOrgSlug } from "@/lib/inspections/catalog";
+import { optNum, optStr, readMachines } from "@/lib/inspections/form";
 import { machineCapErrorMessage } from "@/lib/inspections/license-rules";
+import { insertMachines } from "@/lib/inspections/machines";
 import { latestInspectionPositions } from "@/lib/inspections/map";
 import { createSessionClient } from "@/services/supabase/server";
 
@@ -16,35 +18,60 @@ function revalidateCatalog(siteId?: string) {
   if (siteId) revalidatePath(adminRoutes.park(siteId));
 }
 
-const DUP_SITE = "Ya existe un sitio con ese nombre en la organización.";
+const DUP_SITE = "Ya existe un parque con ese nombre.";
 const DUP_ASSET = "Ya existe un activo con ese nombre en el sitio.";
 
+/**
+ * Crea o edita un parque (solo admin). Uno nuevo siempre se crea en la organización del catálogo NEXUS (se ignora
+ * cualquier `organization_id` enviado), es parque eólico y llega con sus máquinas: renglones o numeración por defecto,
+ * leídos con el mismo lector que el asistente; un error no escribe nada. Editar no cambia la organización del parque.
+ */
 export async function upsertSite(fd: FormData): Promise<ActionResult> {
   const gate = await requireAdminAction();
   if ("error" in gate) return gate.error;
+  const id = optStr(fd, "id");
+  if (id && !z.uuid().safeParse(id).success) return fail("Sitio no válido.");
   const parsed = SiteInputSchema.safeParse({
-    organization_id: optStr(fd, "organization_id"),
-    kind: optStr(fd, "kind"),
+    kind: id ? optStr(fd, "kind") : "wind_farm",
     name: optStr(fd, "name"),
+    state: optStr(fd, "state"),
+    city: optStr(fd, "city"),
     lat: optNum(fd, "lat"),
     lon: optNum(fd, "lon"),
   });
-  if (!parsed.success) return fail("Revisa la organización, el tipo, el nombre (2–120 caracteres) y las coordenadas.");
-  const id = optStr(fd, "id");
-  if (id && !z.uuid().safeParse(id).success) return fail("Sitio no válido.");
+  if (!parsed.success) return fail("Revisa el tipo, el nombre (2–120 caracteres), el estado, el municipio y las coordenadas.");
+  const row = {
+    ...parsed.data,
+    state: parsed.data.state ?? null,
+    city: parsed.data.city ?? null,
+    lat: parsed.data.lat ?? null,
+    lon: parsed.data.lon ?? null,
+  };
+  const machines = id ? null : readMachines(fd);
+  if (machines && !machines.ok) return fail(machines.message);
 
   const sb = await createSessionClient();
   if (!sb) return fail("El servicio no está configurado.");
-  const row = { ...parsed.data, lat: parsed.data.lat ?? null, lon: parsed.data.lon ?? null };
   if (id) {
     const { data, error } = await sb.from("sites").update(row).eq("id", id).select("id");
     if (error) return fail(error.code === "23505" ? DUP_SITE : dbErrorMessage(error, "No se pudo guardar el sitio."));
     if (!data?.length) return fail("No se encontró el sitio.");
-  } else {
-    const { error } = await sb.from("sites").insert(row);
-    if (error) return fail(error.code === "23505" ? DUP_SITE : dbErrorMessage(error, "No se pudo crear el sitio."));
+    revalidateCatalog(id);
+    return { ok: true };
   }
-  revalidateCatalog(id);
+
+  const { data: catOrg } = await sb.from("organizations").select("id").eq("slug", catalogOrgSlug()).maybeSingle();
+  if (!catOrg) return fail("El catálogo de parques no está disponible.");
+  const { data: site, error } = await sb.from("sites").insert({ ...row, organization_id: catOrg.id }).select("id").single();
+  if (error || !site) return fail(error?.code === "23505" ? DUP_SITE : dbErrorMessage(error, "No se pudo crear el sitio."));
+  const made = await insertMachines(sb, catOrg.id, site.id, machines?.ok ? machines.machines : []);
+  if (!made.ok) {
+    // Sin máquinas el parque queda a medias: se deshace (las especificaciones caen en cascada con sus máquinas).
+    if (made.created.length > 0) await sb.from("assets").delete().in("id", made.created.map((a) => a.id));
+    await sb.from("sites").delete().eq("id", site.id);
+    return fail(made.message);
+  }
+  revalidateCatalog();
   return { ok: true };
 }
 

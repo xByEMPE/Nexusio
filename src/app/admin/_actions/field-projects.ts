@@ -15,18 +15,19 @@ import {
   machineCountText,
   planPilot,
   planTechnician,
-  reusedTurbinesWarning,
   type PilotPlan,
   type TechnicianPlan,
 } from "@/lib/inspections/field-project-rules";
 import { requireAdminAction } from "@/lib/inspections/admin-action";
 import { catalogOrgSlug, compareMachines, MAX_CATALOG_MACHINES, type CatalogMachine } from "@/lib/inspections/catalog";
 import type { FieldProjectResult, FieldStep, FieldStepKey } from "@/lib/inspections/field-project";
-import { readFieldProjectForm } from "@/lib/inspections/form";
+import { machineSpecsRow, readFieldProjectForm } from "@/lib/inspections/form";
+import { insertMachines } from "@/lib/inspections/machines";
 import { inviteWithAccess } from "@/lib/inspections/invite";
 import { createServiceClient, createSessionClient } from "@/services/supabase/server";
 
 const NO_SERVICE = "El servicio no está configurado.";
+const NEW_SITE_NAME_TAKEN = "Ya existe un parque con ese nombre en el catálogo; escógelo de la lista.";
 
 export type SiteMachinesResult =
   | { ok: true; machines: CatalogMachine[]; truncated: boolean }
@@ -75,12 +76,8 @@ export async function createFieldProject(fd: FormData): Promise<FieldProjectResu
   const gate = await requireAdminAction();
   if ("error" in gate) return { ok: false, message: "No tienes permiso para esta acción.", steps: [] };
 
-  const { input, lineErrors } = readFieldProjectForm(fd);
-  if (lineErrors.length > 0) {
-    const shown = lineErrors.slice(0, 5).map((e) => `Línea ${e.line}: ${e.message}`);
-    const more = lineErrors.length > 5 ? ` (y ${lineErrors.length - 5} más)` : "";
-    return { ok: false, message: `Revisa la lista de turbinas. ${shown.join(" ")}${more}`, steps: [] };
-  }
+  const { input, machineError } = readFieldProjectForm(fd);
+  if (machineError) return { ok: false, message: machineError, steps: [] };
   const parsed = FieldProjectSchema.safeParse(input);
   if (!parsed.success) {
     const first = parsed.error.issues[0];
@@ -113,6 +110,34 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
     };
   };
 
+  // Organización del catálogo de parques. Si el cliente es ella misma (proyecto del propio NEXUS), el piloto sigue
+  // siendo técnico de NEXUS; en cualquier otro cliente, es del equipo del cliente.
+  const { data: catOrg } = await sb.from("organizations").select("id").eq("slug", catalogOrgSlug()).maybeSingle();
+  const catalogOrgId = catOrg?.id ?? null;
+
+  // «Nuevo parque» con un nombre que ya está en el catálogo (p. ej. al reenviar): se revisa antes de escribir nada.
+  // Se reutiliza si no tiene máquinas (resto de un intento fallido) o si tiene justo las pedidas; si tiene otras, es
+  // otro parque y hay que escogerlo de la lista.
+  let reusedNewSite: { id: string; name: string; assets: { id: string; name: string }[] } | null = null;
+  if (v.site.mode === "new" && catalogOrgId) {
+    const { data: found, error: foundErr } = await sb
+      .from("sites")
+      .select("id, name, kind")
+      .eq("organization_id", catalogOrgId)
+      .eq("name", v.site.name)
+      .maybeSingle();
+    if (foundErr) return stop("site", "Parque", "No se pudo consultar el catálogo de parques.");
+    if (found) {
+      if (found.kind !== "wind_farm") return stop("site", "Parque", `Ya existe «${found.name}» en el catálogo, pero no es un parque eólico.`);
+      const { data: assets, error } = await sb.from("assets").select("id, name").eq("site_id", found.id);
+      if (error) return stop("site", "Parque", "No se pudieron leer las máquinas del parque.");
+      const have = new Set((assets ?? []).map((a) => a.name));
+      const same = have.size === v.turbines.length && v.turbines.every((t) => have.has(t.name));
+      if (have.size > 0 && !same) return stop("site", "Parque", NEW_SITE_NAME_TAKEN);
+      reusedNewSite = { id: found.id, name: found.name, assets: assets ?? [] };
+    }
+  }
+
   // 1. Organización
   let orgId: string;
   if (v.org.mode === "existing") {
@@ -135,10 +160,6 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
     }
   }
 
-  // Organización del catálogo de parques. Si el cliente es ella misma (proyecto del propio NEXUS), el piloto sigue
-  // siendo técnico de NEXUS; en cualquier otro cliente, es del equipo del cliente.
-  const { data: catOrg } = await sb.from("organizations").select("id").eq("slug", catalogOrgSlug()).maybeSingle();
-  const catalogOrgId = catOrg?.id ?? null;
   const isCatalogOrg = catalogOrgId === orgId;
   const crewLabel = isCatalogOrg ? "Técnico" : "Piloto";
   const crewNoun = isCatalogOrg ? "técnico" : "piloto";
@@ -181,18 +202,11 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
     siteId = src.id;
     add("site", "Parque", "reused", `«${src.name}» (catálogo NEXUS).`);
   } else {
-    // «Nuevo parque»: siempre en el catálogo. Si ya existe uno con ese nombre (p. ej. al reenviar), se reutiliza.
+    // «Nuevo parque»: siempre en el catálogo. Si ya existía con ese nombre se reutiliza (revisado arriba).
     if (!catalogOrgId) return noCatalog();
-    const { data: found } = await sb
-      .from("sites")
-      .select("id, name, kind")
-      .eq("organization_id", catalogOrgId)
-      .eq("name", v.site.name)
-      .maybeSingle();
-    if (found) {
-      if (found.kind !== "wind_farm") return stop("site", "Parque", `Ya existe «${found.name}» en el catálogo, pero no es un parque eólico.`);
-      siteId = found.id;
-      add("site", "Parque", "reused", `«${found.name}» ya existía en el catálogo NEXUS.`);
+    if (reusedNewSite) {
+      siteId = reusedNewSite.id;
+      add("site", "Parque", "reused", `«${reusedNewSite.name}» ya existía en el catálogo NEXUS.`);
     } else {
       const { data, error } = await sb
         .from("sites")
@@ -214,72 +228,37 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
   }
 
   // 4. Máquinas. Un parque del catálogo (o uno existente) no se toca: el proyecto incluye todas sus máquinas, sin crear
-  // ninguna. Solo «Nuevo parque» crea máquinas (en el catálogo); las que ya existen en él se reutilizan por nombre.
+  // ninguna. Solo «Nuevo parque» crea máquinas (en el catálogo), con el mismo camino que la pantalla Parques.
   if (v.site.mode !== "new") {
     const { data: machines, error } = await sb.from("assets").select("id").eq("site_id", siteId).eq("kind", "wind_turbine");
     if (error) return stop("turbines", "Turbinas", "No se pudieron leer las máquinas del parque.");
     const n = machines?.length ?? 0;
     add("turbines", "Turbinas", "reused", machineCountText(n));
   } else {
-    const { data: existing, error: existingErr } = await sb.from("assets").select("id, name, kind, code, lat, lon").eq("site_id", siteId);
-    if (existingErr) return stop("turbines", "Turbinas", "No se pudieron leer las turbinas del parque.");
-    const byName = new Map((existing ?? []).map((a) => [a.name, a]));
-    const wrongKind = v.turbines.filter((t) => byName.get(t.name) && byName.get(t.name)!.kind !== "wind_turbine");
-    if (wrongKind.length > 0) {
-      return stop("turbines", "Turbinas", `«${wrongKind[0]!.name}» ya existe en el parque como otro tipo de activo.`);
-    }
-    const fresh = v.turbines.filter((t) => !byName.has(t.name));
-    const reused = v.turbines.filter((t) => byName.has(t.name)).map((t) => ({ id: byName.get(t.name)!.id, name: t.name }));
-    const created: { id: string; name: string }[] = [];
-    if (fresh.length > 0) {
-      const { data, error } = await sb
-        .from("assets")
-        .insert(
-          fresh.map((t) => ({
-            organization_id: catalogOrgId!,
-            site_id: siteId,
-            kind: "wind_turbine" as const,
-            name: t.name,
-            code: t.code ?? null,
-            lat: t.lat ?? null,
-            lon: t.lon ?? null,
-          })),
-        )
-        .select("id, name");
-      if (error || !data) return stop("turbines", "Turbinas", dupOr(error, "No se pudieron crear las turbinas."));
-      created.push(...data);
-    }
-    // Medidas comunes: solo para las turbinas que aún no tienen especificaciones (no se pisan las existentes).
-    if (v.specs) {
-      const targets = [...created, ...reused];
-      const { data: have, error: haveErr } = await sb
-        .from("wind_turbine_specs")
-        .select("asset_id")
-        .in("asset_id", targets.map((t) => t.id));
-      if (haveErr) return stop("turbines", "Turbinas", "Las turbinas se guardaron, pero no se pudieron leer sus especificaciones.");
+    // Parque recién creado, o reutilizado sin máquinas: se crean todas. Reutilizado con las mismas: no se crea ninguna.
+    const existing = reusedNewSite?.assets ?? [];
+    const made = existing.length > 0 ? { ok: true as const, created: [] } : await insertMachines(sb, catalogOrgId!, siteId, v.turbines);
+    if (!made.ok) return stop("turbines", "Turbinas", dupOr(made.error, made.message));
+    // Especificaciones que faltaran en las ya existentes (un intento anterior que falló a medias); no se pisan las que hay.
+    if (existing.length > 0) {
+      const { data: have, error: haveErr } = await sb.from("wind_turbine_specs").select("asset_id").in("asset_id", existing.map((a) => a.id));
+      if (haveErr) return stop("turbines", "Turbinas", "No se pudieron leer las especificaciones de las máquinas.");
       const withSpecs = new Set((have ?? []).map((r) => r.asset_id));
-      const rows = targets
-        .filter((t) => !withSpecs.has(t.id))
-        .map((t) => ({
-          asset_id: t.id,
-          manufacturer: v.specs?.manufacturer ?? null,
-          model: v.specs?.model ?? null,
-          blade_length_m: v.specs?.blade_length_m ?? null,
-          rotor_diameter_m: v.specs?.rotor_diameter_m ?? null,
-        }))
-        .filter((r) => r.manufacturer !== null || r.model !== null || r.blade_length_m !== null || r.rotor_diameter_m !== null);
+      const byName = new Map(v.turbines.map((t) => [t.name, t]));
+      const rows = existing
+        .filter((a) => !withSpecs.has(a.id))
+        .map((a) => machineSpecsRow(a.id, byName.get(a.name)!))
+        .filter((r) => r !== null);
       if (rows.length > 0) {
         const { error } = await sb.from("wind_turbine_specs").insert(rows);
-        if (error) return stop("turbines", "Turbinas", "Las turbinas se guardaron, pero no sus especificaciones.");
+        if (error) return stop("turbines", "Turbinas", "No se pudieron guardar las especificaciones de las máquinas.");
       }
     }
-    const reusedWarning = reusedTurbinesWarning(v.turbines, byName);
-    if (reusedWarning) warnings.push(reusedWarning);
     add(
       "turbines",
       "Turbinas",
-      fresh.length > 0 ? "created" : "reused",
-      `${fresh.length} creadas${reused.length > 0 ? `, ${reused.length} ya existían en el parque` : ""}.`,
+      existing.length > 0 ? "reused" : "created",
+      existing.length > 0 ? `Las ${existing.length} máquinas ya existían en el parque.` : `${made.created.length} creadas.`,
     );
   }
 

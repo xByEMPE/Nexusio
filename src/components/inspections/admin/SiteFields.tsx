@@ -2,43 +2,44 @@ import { TextInput } from "@/components/assessment/fields";
 import { SelectField } from "@/components/inspections/admin/ActionForm";
 import { ASSET_KIND_LABEL, SITE_KIND_LABEL } from "@/lib/inspections/labels";
 
-type SiteDefaults = { kind?: string; name?: string; lat?: number | null; lon?: number | null };
+type SiteDefaults = {
+  kind?: string;
+  name?: string;
+  state?: string | null;
+  city?: string | null;
+  lat?: number | null;
+  lon?: number | null;
+};
 
-export function SiteFields({
-  orgs,
-  organizationId,
-  defaults = {},
-}: {
-  orgs?: { id: string; name: string }[];
-  organizationId?: string;
-  defaults?: SiteDefaults;
-}) {
+/**
+ * Datos de un parque. Sin selector de cliente: uno nuevo siempre se crea en el catálogo NEXUS como parque eólico
+ * (con sus máquinas, en `MachinesFields`); al editar se puede cambiar el tipo.
+ */
+export function SiteFields({ editing = false, defaults = {} }: { editing?: boolean; defaults?: SiteDefaults }) {
   return (
     <>
-      {orgs ? (
-        <SelectField label="Cliente" name="organization_id" required defaultValue={organizationId}>
-          <option value="">Elige…</option>
-          {orgs.map((o) => (
-            <option key={o.id} value={o.id}>
-              {o.name}
+      {editing && (
+        <SelectField label="Tipo" name="kind" required defaultValue={defaults.kind ?? "wind_farm"}>
+          {Object.entries(SITE_KIND_LABEL).map(([v, l]) => (
+            <option key={v} value={v}>
+              {l}
             </option>
           ))}
         </SelectField>
-      ) : (
-        <input type="hidden" name="organization_id" value={organizationId} />
       )}
-      <SelectField label="Tipo" name="kind" required defaultValue={defaults.kind ?? "wind_farm"}>
-        {Object.entries(SITE_KIND_LABEL).map(([v, l]) => (
-          <option key={v} value={v}>
-            {l}
-          </option>
-        ))}
-      </SelectField>
       <label className="flex flex-col gap-2">
         <span className="label-caps">Nombre</span>
         <TextInput name="name" required minLength={2} maxLength={120} defaultValue={defaults.name} />
       </label>
       <div className="grid grid-cols-2 gap-3">
+        <label className="flex flex-col gap-2">
+          <span className="label-caps">Estado</span>
+          <TextInput name="state" maxLength={120} defaultValue={defaults.state ?? undefined} />
+        </label>
+        <label className="flex flex-col gap-2">
+          <span className="label-caps">Municipio</span>
+          <TextInput name="city" maxLength={120} defaultValue={defaults.city ?? undefined} />
+        </label>
         <label className="flex flex-col gap-2">
           <span className="label-caps">Latitud</span>
           <TextInput name="lat" type="number" step="any" min={-90} max={90} defaultValue={defaults.lat ?? undefined} />

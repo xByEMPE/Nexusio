@@ -99,16 +99,6 @@ export type CatalogMachine = {
 export const compareMachines = (a: { name: string }, b: { name: string }) =>
   a.name.localeCompare(b.name, "es", { numeric: true, sensitivity: "base" });
 
-/** Línea de la lista de turbinas: «WTG 01 | WTG01» (el código es opcional). */
-export function machineLine(m: { name: string; code?: string | null }): string {
-  return m.code ? `${m.name} | ${m.code}` : m.name;
-}
-
-/** Texto para precargar la lista de turbinas con las máquinas dadas (una por línea, en orden natural). */
-export function turbineListText(machines: { name: string; code?: string | null }[]): string {
-  return [...machines].sort(compareMachines).map(machineLine).join("\n");
-}
-
 /** Modelos distintos del parque («fabricante modelo»), con cuántas máquinas tiene cada uno, de más a menos. */
 export function summarizeModels(machines: Pick<CatalogMachine, "manufacturer" | "model">[]): { label: string; count: number }[] {
   const counts = new Map<string, number>();

@@ -9,9 +9,8 @@ import {
   hubHeights,
   siteLabel,
   summarizeModels,
-  turbineListText,
 } from "./catalog";
-import { parseTurbineList, readFieldProjectForm } from "./form";
+import { readFieldProjectForm } from "./form";
 import { FieldProjectSchema } from "@/contracts/inspections-admin";
 
 const sites = [
@@ -52,25 +51,6 @@ describe("filterSites", () => {
     expect(filterSites(sites, "guerrero puebla").map((s) => s.id)).toEqual(["1"]);
     expect(filterSites(sites, "guerrero").map((s) => s.id)).toEqual(["3", "1"]);
     expect(filterSites(sites, "vicente guerrero").map((s) => s.id)).toEqual(["1"]);
-  });
-});
-
-describe("lista de turbinas precargada", () => {
-  const machines = [
-    { name: "WTG 10", code: "WTG10" },
-    { name: "WTG 2", code: "WTG2" },
-    { name: "WTG 01", code: null },
-  ];
-  it("genera líneas «nombre | código» en orden natural", () => {
-    expect(turbineListText(machines)).toBe("WTG 01\nWTG 2 | WTG2\nWTG 10 | WTG10");
-  });
-  it("el texto se interpreta de vuelta con el parser actual", () => {
-    const { turbines, errors } = parseTurbineList(turbineListText([{ name: "WTG 01", code: "WTG01" }, { name: "WTG 02", code: "WTG02" }]));
-    expect(errors).toEqual([]);
-    expect(turbines).toEqual([
-      { name: "WTG 01", code: "WTG01" },
-      { name: "WTG 02", code: "WTG02" },
-    ]);
   });
 });
 

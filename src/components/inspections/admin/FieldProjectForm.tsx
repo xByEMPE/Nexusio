@@ -2,8 +2,9 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState, useTransition, type FormEvent, type ReactNode } from "react";
-import { TextArea, TextInput } from "@/components/assessment/fields";
+import { TextInput } from "@/components/assessment/fields";
 import { DroneModelField } from "@/components/inspections/admin/DroneModelField";
+import { MachinesFields } from "@/components/inspections/admin/MachinesFields";
 import { NEW_SITE, SiteCombobox } from "@/components/inspections/admin/SiteCombobox";
 import { Button } from "@/components/ui/Button";
 import { MAX_FIELD_STAFF } from "@/contracts/inspections-admin";
@@ -11,7 +12,6 @@ import { adminRoutes } from "@/lib/admin/routes";
 import { FIELD_STEP_STATUS_LABEL, type FieldProjectResult, type FieldStepStatus } from "@/lib/inspections/field-project";
 import { decideSiteSelection, describeSpecs, type CatalogMachine, type PickerSite } from "@/lib/inspections/catalog";
 import { machineCountText } from "@/lib/inspections/field-project-rules";
-import { parseTurbineList } from "@/lib/inspections/form";
 import { PROJECT_STATUS_LABEL } from "@/lib/inspections/labels";
 
 type Org = { id: string; name: string };
@@ -78,7 +78,7 @@ export function FieldProjectForm({
 }) {
   const [orgChoice, setOrgChoice] = useState(() => (initialOrgId && orgs.some((o) => o.id === initialOrgId) ? initialOrgId : ""));
   const [siteChoice, setSiteChoice] = useState(NEW);
-  const [turbines, setTurbines] = useState("");
+  const [machinesReady, setMachinesReady] = useState(false);
   const [machinesState, setMachinesState] = useState<MachinesState>({ status: "idle" });
   const [pending, start] = useTransition();
   const [result, setResult] = useState<FieldProjectResult | null>(null);
@@ -96,8 +96,6 @@ export function FieldProjectForm({
   const siteMode = decideSiteSelection({ orgChoice, orgIsNew, siteChoice, sites, catalogOrgId });
   const siteIsNew = siteMode === "new";
   const siteIsCatalog = siteMode === "catalog";
-  // Solo «Nuevo parque» lleva lista de turbinas; un parque del catálogo se liga con todas sus máquinas.
-  const preview = useMemo(() => parseTurbineList(siteIsNew ? turbines : ""), [turbines, siteIsNew]);
 
   // Al elegir un parque del catálogo se cargan sus máquinas (bajo demanda) para mostrar sus especificaciones.
   const pickedId = siteIsNew ? null : siteChoice;
@@ -216,49 +214,8 @@ export function FieldProjectForm({
         </Section>
 
         {siteIsNew ? (
-          <Section title="2 · Turbinas" hint="Una por línea: nombre | código | latitud | longitud. Código y coordenadas son opcionales; las líneas vacías y las que empiezan con # se ignoran.">
-            <TextArea
-              name="turbines"
-              aria-label="Lista de turbinas"
-              rows={8}
-              required={preview.turbines.length === 0}
-              value={turbines}
-              onChange={(e) => setTurbines(e.target.value)}
-              className="font-mono text-xs"
-              placeholder={"WTG-01 | A1 | 52.5012 | 13.4001\nWTG-02\nWTG-03 | C3"}
-              invalid={preview.errors.length > 0}
-            />
-            <div aria-live="polite" className="text-xs">
-              <p className={preview.errors.length ? "text-signal-critical" : "text-foreground-muted"}>
-                {preview.turbines.length} {preview.turbines.length === 1 ? "turbina detectada" : "turbinas detectadas"}
-                {preview.errors.length > 0 &&
-                  ` · ${preview.errors.length} ${preview.errors.length === 1 ? "línea con error" : "líneas con error"}`}
-              </p>
-              {preview.errors.length > 0 && (
-                <ul className="mt-1 list-disc pl-5 text-signal-critical">
-                  {preview.errors.slice(0, 10).map((e) => (
-                    <li key={`${e.line}-${e.message}`}>
-                      Línea {e.line}: {e.message}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <Labeled label="Fabricante">
-                <TextInput name="manufacturer" maxLength={80} />
-              </Labeled>
-              <Labeled label="Modelo">
-                <TextInput name="model" maxLength={80} />
-              </Labeled>
-              <Labeled label="Pala (m)">
-                <TextInput name="blade_length_m" inputMode="decimal" />
-              </Labeled>
-              <Labeled label="Rotor (m)">
-                <TextInput name="rotor_diameter_m" inputMode="decimal" />
-              </Labeled>
-            </div>
-            <p className="-mt-2 text-xs text-foreground-subtle">Medidas comunes opcionales: se aplican a las turbinas del parque nuevo que no tengan especificaciones.</p>
+          <Section title="2 · Máquinas" hint="Las del parque nuevo, que se crea en el catálogo NEXUS.">
+            <MachinesFields onReadyChange={setMachinesReady} />
           </Section>
         ) : (
           orgChoice !== "" && (
@@ -391,7 +348,7 @@ export function FieldProjectForm({
         </Section>
 
         <div className="flex flex-wrap items-center gap-3">
-          <Button type="submit" disabled={pending || (siteIsNew && (preview.errors.length > 0 || preview.turbines.length === 0))}>
+          <Button type="submit" disabled={pending || (siteIsNew && !machinesReady)}>
             {pending ? "Creando…" : "Crear proyecto de campo"}
           </Button>
           <Link href={adminRoutes.projects} className="text-xs text-foreground-muted hover:text-foreground">
