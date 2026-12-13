@@ -517,6 +517,26 @@ isOneToOne: false
                   Relationships: [
                     
                   ]
+                },"pilot_app_presence": {
+                  Row: {
+                    "device_model": string | null,"last_seen_at": string,"user_id": string,"version_code": number,"version_name": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "device_model"?: string | null,"last_seen_at": string,"user_id": string,"version_code": number,"version_name": string
+                  }
+                  Update: {
+                    "device_model"?: string | null,"last_seen_at"?: string,"user_id"?: string,"version_code"?: number,"version_name"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "pilot_app_presence_user_id_fkey"
+      columns: ["user_id"]
+isOneToOne: true
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
+                  ]
                 },"pilot_flight_logs": {
                   Row: {
                     "aircraft_serial": string | null,"asset_id": string | null,"id": string,"project_id": string | null,"received_at": string,"seconds": number,"source": string,"started_at": string,"user_id": string
@@ -783,6 +803,9 @@ isOneToOne: true
                            },
 "app_project_wtgm":
 { Args: { "p_project": string }; Returns: Json
+                           },
+"app_report_presence":
+{ Args: { "p_device_model": string,"p_version_code": number,"p_version_name": string }; Returns: undefined
                            },
 "app_turbine_wtgm":
 { Args: { "p_asset": string }; Returns: Json

@@ -74,7 +74,8 @@ select is((select (p ->> 'is_manager')::boolean from jsonb_array_elements(public
 select is((select (p ->> 'is_manager')::boolean from jsonb_array_elements(public.portal_client_pilots(:'org_a')) p
   where p ->> 'user_id' = :'pilot_a'), false, 'portal_client_pilots: piloto sin is_manager');
 select is(array(select jsonb_object_keys(public.portal_client_pilots(:'org_a') -> 0) order by 1),
-  array['email','flight_seconds','full_name','is_active','is_manager','license_number','projects','user_id'],
+  array['app_device','app_last_seen_at','app_version','email','flight_seconds','full_name','is_active','is_manager',
+    'license_number','projects','user_id'],
   'portal_client_pilots: claves');
 select tests.logout();
 

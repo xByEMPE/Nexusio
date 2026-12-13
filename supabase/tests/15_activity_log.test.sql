@@ -48,8 +48,8 @@ select tests.login_as(:'tech_a');
 select is((select count(*) from public.change_log where project_id is null), 0::bigint, 'técnico no ve eventos globales');
 select is((select count(*) from public.change_log where table_name = 'project_assignments'), 0::bigint,
   'técnico no ve asignaciones (gestión de usuarios)');
-select is((select count(*) from public.change_log where table_name = 'projects' and action = 'insert' and row_id = :'project_a'::uuid), 1::bigint,
-  'técnico asignado ve los eventos de su proyecto');
+select is((select count(*) from public.change_log where project_id = :'project_a'), 0::bigint,
+  'técnico asignado no ve los eventos de su proyecto (solo admin)');
 select tests.login_as(:'tech_b');
 select is((select count(*) from public.change_log where project_id = :'project_a'), 0::bigint, 'técnico de otro proyecto no ve el historial de A');
 select tests.login_as(:'mgr_a');

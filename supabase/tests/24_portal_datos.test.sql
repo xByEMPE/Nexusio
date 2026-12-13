@@ -105,7 +105,8 @@ select is(array(select jsonb_object_keys(p -> 'license') from jsonb_array_elemen
 select is(array(select jsonb_object_keys(public.portal_client_pilots(:'org_a') -> 0 -> 'projects' -> 0) order by 1),
   array['id','name'], 'pilot project item keys');
 select is(array(select jsonb_object_keys(public.portal_client_pilots(:'org_a') -> 0) order by 1),
-  array['email','flight_seconds','full_name','is_active','is_manager','license_number','projects','user_id'], 'pilot keys');
+  array['app_device','app_last_seen_at','app_version','email','flight_seconds','full_name','is_active','is_manager',
+    'license_number','projects','user_id'], 'pilot keys');
 select is(array(select jsonb_object_keys(public.portal_client_equipment(:'org_a') -> 'controllers' -> 0) order by 1),
   array['activated_at','label','last_seen_at','open_permits','project_name','rc_serial','status'], 'controller keys');
 select is(array(select jsonb_object_keys(public.portal_client_equipment(:'org_a') -> 'drones' -> 0) order by 1),
