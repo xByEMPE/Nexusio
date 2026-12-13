@@ -45,7 +45,7 @@ async function load() {
   return await import("./pilots");
 }
 
-const member = () => query({ data: { user_id: USER }, error: null });
+const member = (role = "client_pilot", flies = false) => query({ data: { role, flies }, error: null });
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -69,7 +69,7 @@ describe("setPilotLicenseNumber", () => {
     expect(await setPilotLicenseNumber(form({ organization_id: ORG, user_id: USER, license_number: "  AFAC 12345  " }))).toEqual({ ok: true });
     expect(look.eq).toHaveBeenCalledWith("organization_id", ORG);
     expect(look.eq).toHaveBeenCalledWith("user_id", USER);
-    expect(look.eq).toHaveBeenCalledWith("role", "client_pilot");
+    expect(look.select).toHaveBeenCalledWith("role, flies");
     expect(up.upsert).toHaveBeenCalledWith({ user_id: USER, license_number: "AFAC 12345", updated_by: ADMIN }, { onConflict: "user_id" });
     expect(m.revalidatePath).toHaveBeenCalledWith(`/admin/clientes/${ORG}/personal`);
   });
@@ -107,6 +107,28 @@ describe("setPilotLicenseNumber", () => {
     });
     expect(m.from).not.toHaveBeenCalledWith("pilot_profiles");
     expect(m.revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("Gerente que vuela: también guarda su número de licencia", async () => {
+    useTable("organization_members", member("client_manager", true));
+    const up = query({ error: null });
+    useTable("pilot_profiles", up);
+    const { setPilotLicenseNumber } = await load();
+    expect(await setPilotLicenseNumber(form({ organization_id: ORG, user_id: USER, license_number: "AFAC 9" }))).toEqual({ ok: true });
+    expect(up.upsert).toHaveBeenCalledWith({ user_id: USER, license_number: "AFAC 9", updated_by: ADMIN }, { onConflict: "user_id" });
+  });
+
+  it.each([
+    ["Gerente que no vuela", "client_manager", false],
+    ["Lector", "client_viewer", false],
+  ] as const)("%s: no es piloto y no escribe", async (_n, role, flies) => {
+    useTable("organization_members", member(role, flies));
+    const { setPilotLicenseNumber } = await load();
+    expect(await setPilotLicenseNumber(form({ organization_id: ORG, user_id: USER, license_number: "AFAC 1" }))).toEqual({
+      ok: false,
+      message: NOT_PILOT,
+    });
+    expect(m.from).not.toHaveBeenCalledWith("pilot_profiles");
   });
 
   it("error al buscar la membresía: devuelve mensaje y no escribe", async () => {

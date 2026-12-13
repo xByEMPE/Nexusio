@@ -9,13 +9,17 @@ import { getClient, getClientPilots } from "@/lib/admin/client-data";
 import { formatFlightTime } from "@/lib/admin/labels";
 import { adminRoutes } from "@/lib/admin/routes";
 import { requireStaff } from "@/lib/auth/viewer";
+import { appPresenceLabel } from "@/lib/inspections/app-presence";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
 import { setPilotLicenseNumber } from "@/app/admin/_actions/pilots";
 import { inviteUser, removeMembership } from "@/app/admin/_actions/users";
 
 export const metadata = { title: "Personal del cliente" };
 
-/** Pestaña Personal (solo admin): pilotos del cliente con su número de licencia, horas de vuelo y proyectos. */
+/**
+ * Pestaña Personal (solo admin): pilotos del cliente (y su Gerente si también vuela) con su número de licencia,
+ * horas de vuelo, proyectos y último uso de la app.
+ */
 export default async function ClientStaffPage({ params }: { params: Promise<{ id: string }> }) {
   assertInspectionsEnabled();
   const { id } = await params;
@@ -27,6 +31,7 @@ export default async function ClientStaffPage({ params }: { params: Promise<{ id
   if (client.status === "error") return <p className="text-sm text-signal-critical">No fue posible cargar el cliente.</p>;
   const org = client.data;
   const pilots = await getClientPilots(id);
+  const now = new Date();
 
   return (
     <div className="flex flex-col gap-8">
@@ -42,10 +47,14 @@ export default async function ClientStaffPage({ params }: { params: Promise<{ id
                 <li key={p.user_id} className="flex flex-col gap-3 px-5 py-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="truncate font-medium">{name}</div>
+                      <div className="truncate font-medium">
+                        {name}
+                        {p.is_manager && <span className="label-caps ml-2 text-foreground-subtle">Gerente</span>}
+                      </div>
                       <div className="text-xs text-foreground-subtle">
                         {p.email} · {p.is_active ? "activo" : "inactivo"} · <span className="tabular">{formatFlightTime(p.flight_seconds)}</span> de vuelo
                       </div>
+                      <div className="mt-1 text-xs text-foreground-subtle">App: {appPresenceLabel(p, now)}</div>
                       <div className="mt-1 text-xs text-foreground-subtle">
                         {p.projects.length === 0 ? (
                           "Sin proyectos asignados"
@@ -66,14 +75,21 @@ export default async function ClientStaffPage({ params }: { params: Promise<{ id
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <UserRowActions userId={p.user_id} active={p.is_active} />
-                      <ConfirmAction
-                        action={removeMembership}
-                        fields={{ organization_id: id, user_id: p.user_id }}
-                        label="Quitar del cliente"
-                        title="Quitar del cliente"
-                        message={`${name} deja de ser piloto de ${org.name}. La cuenta no se elimina: si no tiene otro acceso, quedará en «Cuentas sin acceso» del Equipo NEXUS.`}
-                        confirmLabel="Quitar del cliente"
-                      />
+                      {/* El Gerente que vuela se gestiona en Accesos: quitarlo del cliente aquí le quitaría también el portal. */}
+                      {p.is_manager ? (
+                        <Link href={adminRoutes.client(id, "accesos")} className="text-xs text-foreground-muted hover:text-foreground">
+                          «También vuela» se cambia en Accesos
+                        </Link>
+                      ) : (
+                        <ConfirmAction
+                          action={removeMembership}
+                          fields={{ organization_id: id, user_id: p.user_id }}
+                          label="Quitar del cliente"
+                          title="Quitar del cliente"
+                          message={`${name} deja de ser piloto de ${org.name}. La cuenta no se elimina: si no tiene otro acceso, quedará en «Cuentas sin acceso» del Equipo NEXUS.`}
+                          confirmLabel="Quitar del cliente"
+                        />
+                      )}
                     </div>
                   </div>
                   <ActionForm action={setPilotLicenseNumber} submitLabel="Guardar" successMessage="Número de licencia guardado." variant="secondary" inline>

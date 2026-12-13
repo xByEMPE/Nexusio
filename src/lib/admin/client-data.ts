@@ -62,9 +62,15 @@ const ClientPilotSchema = z.object({
   full_name: z.string().nullable(),
   email: z.string().nullable(),
   is_active: z.boolean(),
+  /** Gerente del cliente marcado «También vuela»: aparece en Personal con la etiqueta «Gerente». */
+  is_manager: z.boolean(),
   license_number: z.string().nullable(),
   flight_seconds: z.number(),
   projects: z.array(z.object({ id: z.string(), name: z.string() })),
+  /** Última entrada a la app (`null` si nunca entró), con la versión y el equipo que reportó. */
+  app_last_seen_at: z.string().nullable(),
+  app_version: z.string().nullable(),
+  app_device: z.string().nullable(),
 });
 export type ClientPilot = z.infer<typeof ClientPilotSchema>;
 
