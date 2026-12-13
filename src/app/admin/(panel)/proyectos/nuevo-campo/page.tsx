@@ -49,8 +49,8 @@ export default async function NewFieldProjectPage({
       </Link>
       <h1 className="mt-2 text-2xl font-medium">Nuevo proyecto de campo</h1>
       <p className="mt-1 text-sm text-foreground-muted">
-        Crea en un solo paso el cliente, el parque, sus turbinas, el proyecto y la asignación del técnico: al iniciar
-        sesión en la app verá su proyecto con la lista de máquinas.
+        Crea en un solo paso el cliente, el proyecto ligado a un parque del catálogo y la asignación del piloto: al
+        iniciar sesión en la app verá su proyecto con la lista de máquinas.
       </p>
       {!isAdmin && <div className="panel mt-6 p-6 text-sm text-foreground-muted">Solo un administrador puede crear proyectos de campo.</div>}
       {isAdmin && sitesCapped && (

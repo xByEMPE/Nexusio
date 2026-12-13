@@ -12,8 +12,10 @@ import {
   decideProjectDefaults,
   existingAccountNote,
   isUniqueViolation,
+  planPilot,
   planTechnician,
   reusedTurbinesWarning,
+  type PilotPlan,
   type TechnicianPlan,
 } from "@/lib/inspections/field-project-rules";
 import { requireAdminAction } from "@/lib/inspections/admin-action";
@@ -21,7 +23,6 @@ import { catalogOrgSlug, compareMachines, MAX_CATALOG_MACHINES, type CatalogMach
 import type { FieldProjectResult, FieldStep, FieldStepKey } from "@/lib/inspections/field-project";
 import { readFieldProjectForm } from "@/lib/inspections/form";
 import { inviteWithAccess } from "@/lib/inspections/invite";
-import type { Json } from "@/services/supabase/database.types";
 import { createServiceClient, createSessionClient } from "@/services/supabase/server";
 
 const NO_SERVICE = "El servicio no está configurado.";
@@ -61,12 +62,13 @@ export async function listSiteMachines(siteId: string): Promise<SiteMachinesResu
 }
 
 /**
- * «Nuevo proyecto de campo»: organización → sitio (propio, nuevo o del catálogo NEXUS, que se copia a la organización
- * del cliente) → turbinas → proyecto (con piloto/asistente/dron por defecto) →
- * sitio ligado → técnico → asignación → personal adicional con correo (misma lógica que el técnico).
- * Solo admin. Cada paso reutiliza lo que ya existe (nombre/slug/código) en vez de duplicar, de modo que un
- * fallo a medias se corrige reenviando el mismo formulario. Todo va por RLS con la sesión del admin; solo la
- * invitación por correo usa la llave de servicio.
+ * «Nuevo proyecto de campo»: organización → revisión de las cuentas → parque (del catálogo NEXUS, que se liga sin
+ * copia, o «Nuevo parque», que se crea en el catálogo) → turbinas → proyecto (con piloto/asistente/dron por defecto) →
+ * parque ligado → piloto → asignación → personal adicional con correo (misma lógica que el piloto). El piloto es del
+ * equipo del cliente (`client_pilot`, o su Gerente marcado como que vuela); en un proyecto del propio NEXUS (cliente =
+ * organización catálogo) es técnico de NEXUS. Solo admin. Cada paso reutiliza lo que ya existe (nombre/slug/código)
+ * en vez de duplicar, de modo que un fallo a medias se corrige reenviando el mismo formulario. Todo va por RLS con la
+ * sesión del admin; solo la invitación por correo usa la llave de servicio.
  */
 export async function createFieldProject(fd: FormData): Promise<FieldProjectResult> {
   const gate = await requireAdminAction();
@@ -110,30 +112,12 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
     };
   };
 
-  // 0. Revisión previa de las cuentas (técnico principal y personal adicional con correo): evita crear el
-  // catálogo para después descubrir que alguien no se puede asignar.
-  const email = v.technician.email;
-  const principal: Person = { email, fullName: v.technician.full_name ?? email.split("@")[0]! };
-  const extras: Person[] = v.extra_staff.filter((s) => s.email).map((s) => ({ email: s.email!, fullName: s.full_name }));
-  const prepared: Prepared[] = [];
-  for (const [idx, person] of [principal, ...extras].entries()) {
-    const main = idx === 0;
-    const r = await prepare(sb, service, person.email);
-    if ("error" in r) {
-      const msg = r.error === "lookup" ? (main ? "No se pudo consultar la cuenta del técnico." : `No se pudo consultar la cuenta de ${person.email}.`) : r.error;
-      return main ? stop("technician", "Técnico", msg) : stop("staff", `Personal: ${person.fullName}`, msg);
-    }
-    prepared.push({ ...r, person });
-  }
-
   // 1. Organización
   let orgId: string;
-  let orgName: string;
   if (v.org.mode === "existing") {
     const { data: org, error } = await sb.from("organizations").select("id, name").eq("id", v.org.id).maybeSingle();
     if (error || !org) return stop("organization", "Cliente", "No se encontró el cliente.");
     orgId = org.id;
-    orgName = org.name;
     add("organization", "Cliente", "reused", `«${org.name}» (existente).`);
   } else {
     const { data: found } = await sb.from("organizations").select("id, name").eq("slug", v.org.slug).maybeSingle();
@@ -141,99 +125,94 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
       const d = decideOrganization(found.name, v.org.name);
       if (d.action === "stop") return stop("organization", "Cliente", d.message);
       orgId = found.id;
-      orgName = found.name;
       add("organization", "Cliente", "reused", `«${found.name}» ya existía con el identificador ${v.org.slug}.`);
     } else {
       const { data, error } = await sb.from("organizations").insert({ name: v.org.name, slug: v.org.slug }).select("id").single();
       if (error || !data) return stop("organization", "Cliente", dupOr(error, "No se pudo crear el cliente."));
       orgId = data.id;
-      orgName = v.org.name;
       add("organization", "Cliente", "created", `«${v.org.name}» (${v.org.slug}).`);
     }
   }
 
-  // 2. Sitio (parque eólico): existente, nuevo o del catálogo NEXUS
-  let siteId: string;
-  let catalog: CatalogInfo | undefined;
-  /** Busca un parque por nombre en la organización (se reutiliza) o lo crea; si el alta se detiene, devuelve el resultado. */
-  const findOrCreateSite = async (
-    values: { name: string; state?: string | null; city?: string | null; lat?: number | null; lon?: number | null },
-    createdDetail: string,
-  ): Promise<{ id: string; created: boolean } | FieldProjectResult> => {
-    const { data: found } = await sb
-      .from("sites")
-      .select("id, name, kind")
-      .eq("organization_id", orgId)
-      .eq("name", values.name)
-      .maybeSingle();
-    if (found) {
-      if (found.kind !== "wind_farm") return stop("site", "Parque", `Ya existe «${found.name}» en el cliente, pero no es un parque eólico.`);
-      add("site", "Parque", "reused", `«${found.name}» ya existía en el cliente.`);
-      return { id: found.id, created: false };
+  // Organización del catálogo de parques. Si el cliente es ella misma (proyecto del propio NEXUS), el piloto sigue
+  // siendo técnico de NEXUS; en cualquier otro cliente, es del equipo del cliente.
+  const { data: catOrg } = await sb.from("organizations").select("id").eq("slug", catalogOrgSlug()).maybeSingle();
+  const catalogOrgId = catOrg?.id ?? null;
+  const isCatalogOrg = catalogOrgId === orgId;
+  const crewLabel = isCatalogOrg ? "Técnico" : "Piloto";
+  const crewNoun = isCatalogOrg ? "técnico" : "piloto";
+
+  // 2. Revisión previa de las cuentas (piloto principal y personal adicional con correo): evita tocar el parque y el
+  // proyecto para después descubrir que alguien no se puede asignar.
+  const email = v.technician.email;
+  const principal: Person = { email, fullName: v.technician.full_name ?? email.split("@")[0]! };
+  const extras: Person[] = v.extra_staff.filter((s) => s.email).map((s) => ({ email: s.email!, fullName: s.full_name }));
+  const prepared: Prepared[] = [];
+  for (const [idx, person] of [principal, ...extras].entries()) {
+    const main = idx === 0;
+    const r = await prepare(sb, service, person.email, orgId, isCatalogOrg);
+    if ("error" in r) {
+      const msg = r.error === "lookup" ? (main ? `No se pudo consultar la cuenta del ${crewNoun}.` : `No se pudo consultar la cuenta de ${person.email}.`) : r.error;
+      return main ? stop("technician", crewLabel, msg) : stop("staff", `Personal: ${person.fullName}`, msg);
     }
-    const { data, error } = await sb
-      .from("sites")
-      .insert({
-        organization_id: orgId,
-        kind: "wind_farm",
-        name: values.name,
-        ...(values.state != null ? { state: values.state } : {}),
-        ...(values.city != null ? { city: values.city } : {}),
-        lat: values.lat ?? null,
-        lon: values.lon ?? null,
-      })
-      .select("id")
-      .single();
-    if (error || !data) return stop("site", "Parque", dupOr(error, "No se pudo crear el parque."));
-    add("site", "Parque", "created", createdDetail);
-    return { id: data.id, created: true };
-  };
+    prepared.push({ ...r, person });
+  }
+
+  // 3. Parque: del catálogo (se liga sin copia), «Nuevo parque» (se crea en el catálogo) o, con datos viejos, uno
+  // propio de la organización del proyecto.
+  let siteId: string;
+  /** Organización dueña del parque: las máquinas nuevas se crean en ella. */
+  let siteOrgId: string;
+  /** Nombre del parque del catálogo elegido (para el aviso de máquinas que no tenía). */
+  let catalogName: string | undefined;
+  const noCatalog = () => stop("site", "Parque", "El catálogo de parques no está disponible.");
   if (v.site.mode === "existing") {
     const { data: site } = await sb.from("sites").select("id, name, kind, organization_id").eq("id", v.site.id).maybeSingle();
     if (!site) return stop("site", "Parque", "No se encontró el parque.");
     if (site.organization_id !== orgId) return stop("site", "Parque", "El parque pertenece a otro cliente.");
     if (site.kind !== "wind_farm") return stop("site", "Parque", "El parque elegido no es un parque eólico.");
     siteId = site.id;
+    siteOrgId = orgId;
     add("site", "Parque", "reused", `«${site.name}» (existente).`);
   } else if (v.site.mode === "catalog") {
-    // El parque debe pertenecer a la organización del catálogo (si no, se rechaza: no se copian parques ajenos).
-    const { data: catOrg } = await sb.from("organizations").select("id, name").eq("slug", catalogOrgSlug()).maybeSingle();
-    if (!catOrg) return stop("site", "Parque", "El catálogo de parques no está disponible.");
-    const { data: src } = await sb
-      .from("sites")
-      .select("id, name, kind, organization_id, state, city, lat, lon")
-      .eq("id", v.site.catalog_site_id)
-      .maybeSingle();
-    if (!src || src.organization_id !== catOrg.id || src.kind !== "wind_farm") {
+    // El parque debe pertenecer a la organización del catálogo; se liga tal cual al proyecto (un parque del catálogo
+    // puede estar en proyectos de varios clientes).
+    if (!catalogOrgId) return noCatalog();
+    const { data: src } = await sb.from("sites").select("id, name, kind, organization_id").eq("id", v.site.catalog_site_id).maybeSingle();
+    if (!src || src.organization_id !== catalogOrgId || src.kind !== "wind_farm") {
       return stop("site", "Parque", "El parque elegido no pertenece al catálogo NEXUS.");
     }
-    const { data: machines, error: machinesErr } = await sb
-      .from("assets")
-      .select("name, wind_turbine_specs(manufacturer, model, hub_height_m, blade_length_m, rotor_diameter_m, wtgm)")
-      .eq("site_id", src.id)
-      .eq("kind", "wind_turbine");
-    if (machinesErr) return stop("site", "Parque", "No se pudieron leer las máquinas del parque del catálogo.");
-    const specsByName = new Map((machines ?? []).map((m) => [m.name, m.wind_turbine_specs ?? null]));
-    if (orgId === catOrg.id) {
-      siteId = src.id;
-      add("site", "Parque", "reused", `«${src.name}» (catálogo, mismo cliente).`);
-      catalog = { name: src.name, clone: false, siteCreated: false, specsByName };
-    } else {
-      const r = await findOrCreateSite(
-        { name: src.name, state: src.state, city: src.city, lat: src.lat, lon: src.lon },
-        `«${src.name}» copiado del catálogo.`,
-      );
-      if (!("id" in r)) return r;
-      siteId = r.id;
-      catalog = { name: src.name, clone: true, siteCreated: r.created, specsByName };
-    }
+    siteId = src.id;
+    siteOrgId = catalogOrgId;
+    catalogName = src.name;
+    add("site", "Parque", "reused", `«${src.name}» (catálogo NEXUS).`);
   } else {
-    const r = await findOrCreateSite({ name: v.site.name, lat: v.site.lat, lon: v.site.lon }, `«${v.site.name}».`);
-    if (!("id" in r)) return r;
-    siteId = r.id;
+    // «Nuevo parque»: siempre en el catálogo. Si ya existe uno con ese nombre (p. ej. al reenviar), se reutiliza.
+    if (!catalogOrgId) return noCatalog();
+    const { data: found } = await sb
+      .from("sites")
+      .select("id, name, kind")
+      .eq("organization_id", catalogOrgId)
+      .eq("name", v.site.name)
+      .maybeSingle();
+    if (found) {
+      if (found.kind !== "wind_farm") return stop("site", "Parque", `Ya existe «${found.name}» en el catálogo, pero no es un parque eólico.`);
+      siteId = found.id;
+      add("site", "Parque", "reused", `«${found.name}» ya existía en el catálogo NEXUS.`);
+    } else {
+      const { data, error } = await sb
+        .from("sites")
+        .insert({ organization_id: catalogOrgId, kind: "wind_farm", name: v.site.name, lat: v.site.lat ?? null, lon: v.site.lon ?? null })
+        .select("id")
+        .single();
+      if (error || !data) return stop("site", "Parque", dupOr(error, "No se pudo crear el parque."));
+      siteId = data.id;
+      add("site", "Parque", "created", `«${v.site.name}», creado en el catálogo NEXUS.`);
+    }
+    siteOrgId = catalogOrgId;
   }
 
-  // 3. Turbinas en lote (las que ya existen en el sitio se reutilizan)
+  // 4. Turbinas en lote (las que ya existen en el parque se reutilizan; las que faltan se agregan al parque)
   const { data: existing, error: existingErr } = await sb.from("assets").select("id, name, kind, code, lat, lon").eq("site_id", siteId);
   if (existingErr) return stop("turbines", "Turbinas", "No se pudieron leer las turbinas del parque.");
   const byName = new Map((existing ?? []).map((a) => [a.name, a]));
@@ -243,14 +222,13 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
   }
   const fresh = v.turbines.filter((t) => !byName.has(t.name));
   const reused = v.turbines.filter((t) => byName.has(t.name)).map((t) => ({ id: byName.get(t.name)!.id, name: t.name }));
-  const reusedIds = reused.map((r) => r.id);
   const created: { id: string; name: string }[] = [];
   if (fresh.length > 0) {
     const { data, error } = await sb
       .from("assets")
       .insert(
         fresh.map((t) => ({
-          organization_id: orgId,
+          organization_id: siteOrgId,
           site_id: siteId,
           kind: "wind_turbine" as const,
           name: t.name,
@@ -263,12 +241,8 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
     if (error || !data) return stop("turbines", "Turbinas", dupOr(error, "No se pudieron crear las turbinas."));
     created.push(...data);
   }
-  // Especificaciones: solo para las turbinas que aún no tienen (no se pisan las existentes). Al copiar un parque del
-  // catálogo a otra organización se copian las de la máquina homónima (fabricante, modelo, buje, pala, rotor); las
-  // medidas comunes del formulario completan lo que quedó sin valor.
-  const catalogSpecs = catalog?.clone ? catalog.specsByName : undefined;
-  let specsCopied = 0;
-  if (v.specs || catalogSpecs) {
+  // Medidas comunes: solo para las turbinas que aún no tienen especificaciones (no se pisan las existentes).
+  if (v.specs) {
     const targets = [...created, ...reused];
     const { data: have, error: haveErr } = await sb
       .from("wind_turbine_specs")
@@ -278,35 +252,24 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
     const withSpecs = new Set((have ?? []).map((r) => r.asset_id));
     const rows = targets
       .filter((t) => !withSpecs.has(t.id))
-      .map((t) => {
-        const c = catalogSpecs?.get(t.name) ?? null;
-        return {
-          fromCatalog: c !== null,
-          row: {
-            asset_id: t.id,
-            manufacturer: c?.manufacturer ?? v.specs?.manufacturer ?? null,
-            model: c?.model ?? v.specs?.model ?? null,
-            hub_height_m: c?.hub_height_m ?? null,
-            blade_length_m: c?.blade_length_m ?? v.specs?.blade_length_m ?? null,
-            rotor_diameter_m: c?.rotor_diameter_m ?? v.specs?.rotor_diameter_m ?? null,
-            wtgm: c?.wtgm ?? null,
-          },
-        };
-      })
-      .filter((r) => r.row.manufacturer !== null || r.row.model !== null || r.row.hub_height_m !== null || r.row.blade_length_m !== null || r.row.rotor_diameter_m !== null || r.row.wtgm !== null);
+      .map((t) => ({
+        asset_id: t.id,
+        manufacturer: v.specs?.manufacturer ?? null,
+        model: v.specs?.model ?? null,
+        blade_length_m: v.specs?.blade_length_m ?? null,
+        rotor_diameter_m: v.specs?.rotor_diameter_m ?? null,
+      }))
+      .filter((r) => r.manufacturer !== null || r.model !== null || r.blade_length_m !== null || r.rotor_diameter_m !== null);
     if (rows.length > 0) {
-      const { error } = await sb.from("wind_turbine_specs").insert(rows.map((r) => r.row));
+      const { error } = await sb.from("wind_turbine_specs").insert(rows);
       if (error) return stop("turbines", "Turbinas", "Las turbinas se guardaron, pero no sus especificaciones.");
-      specsCopied = rows.filter((r) => r.fromCatalog).length;
     }
   }
-  if (catalog) {
-    const unknown = fresh.filter((t) => !catalog!.specsByName.has(t.name));
-    if (unknown.length > 0) {
-      warnings.push(
-        `${unknown.length} ${unknown.length === 1 ? "turbina no existe" : "turbinas no existen"} en el catálogo de «${catalog.name}» (${unknown.slice(0, 3).map((t) => t.name).join(", ")}${unknown.length > 3 ? "…" : ""}); se ${unknown.length === 1 ? "creó como turbina nueva" : "crearon como turbinas nuevas"} sin especificaciones del catálogo.`,
-      );
-    }
+  if (catalogName && fresh.length > 0) {
+    const one = fresh.length === 1;
+    warnings.push(
+      `${fresh.length} ${one ? "turbina no existía" : "turbinas no existían"} en el parque «${catalogName}» del catálogo (${fresh.slice(0, 3).map((t) => t.name).join(", ")}${fresh.length > 3 ? "…" : ""}); se ${one ? "agregó" : "agregaron"} al parque.`,
+    );
   }
   const reusedWarning = reusedTurbinesWarning(v.turbines, byName);
   if (reusedWarning) warnings.push(reusedWarning);
@@ -314,22 +277,10 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
     "turbines",
     "Turbinas",
     fresh.length > 0 ? "created" : "reused",
-    `${fresh.length} creadas${reusedIds.length > 0 ? `, ${reusedIds.length} ya existían en el parque` : ""}.`,
+    `${fresh.length} creadas${reused.length > 0 ? `, ${reused.length} ya existían en el parque` : ""}.`,
   );
-  if (catalog) {
-    const n = v.turbines.length;
-    const machines = `${n} ${n === 1 ? "máquina" : "máquinas"}`;
-    add(
-      "catalog",
-      "Catálogo",
-      catalog.clone && (catalog.siteCreated || fresh.length > 0) ? "created" : "reused",
-      catalog.clone
-        ? `Parque «${catalog.name}» ${catalog.siteCreated ? "copiado al" : "ya estaba en el"} cliente «${orgName}», ${machines}${specsCopied > 0 ? `; especificaciones copiadas a ${specsCopied}` : ""}.`
-        : `Parque «${catalog.name}» del catálogo usado directamente en «${orgName}», ${machines}.`,
-    );
-  }
 
-  // 4. Proyecto: por código si lo hay (dentro de la organización); si no, por nombre
+  // 5. Proyecto: por código si lo hay (dentro de la organización); si no, por nombre
   const p = v.project;
   const crew = crewDefaults({ name: principal.fullName, role: v.technician.role }, v.extra_staff);
   const wantDefaults = { pilot: crew.pilot, assistant: crew.assistant, drone: p.drone_model };
@@ -390,7 +341,7 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
     }
   }
 
-  // 5. Sitio ligado al proyecto
+  // 6. Parque ligado al proyecto (sin copia)
   const { data: linked, error: linkErr } = await sb
     .from("project_sites")
     .select("site_id")
@@ -406,16 +357,15 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
     add("link", "Parque del proyecto", "created", "Parque ligado al proyecto.");
   }
 
-  // 6. Cuenta de una persona: existente (se activa o promueve si no tiene rol) o invitación por correo.
+  // 7. Cuenta de una persona: piloto del cliente (invitación, reutilización o Gerente que vuela) o, en un proyecto
+  // del propio NEXUS, técnico (existente: se activa o promueve si no tiene rol; si no, invitación por correo).
   const inviteNote =
     "Debe abrir el correo de invitación, definir su contraseña e iniciar sesión en la app: su proyecto y sus turbinas aparecerán en la lista.";
   const loginNote = "Debe iniciar sesión en la app con su cuenta; su proyecto y sus turbinas aparecerán en la lista.";
   type Account =
     | { error: string }
     | { userId: string; invited: boolean; status: FieldStep["status"]; detail: string; note: string };
-  const provision = async (pr: Prepared, main: boolean): Promise<Account> => {
-    const { person, profile: prof, plan: pl } = pr;
-    const who = main ? "del técnico" : `de ${person.email}`;
+  const provisionTechnician = async (person: Person, prof: Profile | null, pl: TechnicianPlan, who: string): Promise<Account> => {
     let note = loginNote;
     if (prof) {
       if (pl.kind === "promote" || pl.kind === "activate") {
@@ -452,7 +402,47 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
     if (!res.ok) return { error: res.message };
     return { userId: res.userId, invited: true, status: "created", detail: `Invitación enviada a ${person.email}.`, note: inviteNote };
   };
-  // 7. Asignación al proyecto (idempotente)
+  const provision = async (pr: Prepared, main: boolean): Promise<Account> => {
+    const { person, profile: prof, plan } = pr;
+    const who = main ? `del ${crewNoun}` : `de ${person.email}`;
+    if (plan.kind === "technician") return provisionTechnician(person, prof, plan.technician, who);
+    if (plan.kind === "invite_client_pilot") {
+      // Mismo mecanismo que «Dar de alta piloto» del panel del cliente (también reutiliza una cuenta sin acceso).
+      const res = await inviteWithAccess(service, sb, {
+        email: person.email,
+        full_name: person.fullName,
+        kind: "client",
+        organization_id: orgId,
+        member_role: "client_pilot",
+      });
+      if (!res.ok) return { error: res.message };
+      if (res.reused) {
+        return { userId: res.userId, invited: false, status: "reused", detail: res.message ?? `La cuenta ${person.email} ya existía; quedó como piloto del cliente.`, note: loginNote };
+      }
+      return { userId: res.userId, invited: true, status: "created", detail: `Invitación enviada a ${person.email} como piloto del cliente.`, note: inviteNote };
+    }
+    const userId = prof!.id;
+    if (!prof!.is_active) {
+      const { data, error } = await sb.from("profiles").update({ is_active: true }).eq("id", userId).select("id");
+      if (error || !data?.length) return { error: `No se pudo activar la cuenta ${who}.` };
+    }
+    const activated = prof!.is_active ? "" : " Se activó la cuenta.";
+    const note = appendNote(loginNote, existingAccountNote("reuse"));
+    if (plan.kind === "manager_flies") {
+      // El Gerente sigue siendo Gerente (conserva su portal); la marca `flies` lo deja volar en los proyectos del cliente.
+      const { data, error } = await sb
+        .from("organization_members")
+        .update({ flies: true })
+        .eq("organization_id", orgId)
+        .eq("user_id", userId)
+        .eq("role", "client_manager")
+        .select("user_id");
+      if (error || !data?.length) return { error: `No se pudo marcar a ${person.email} como Gerente que vuela.` };
+      return { userId, invited: false, status: "reused", detail: `${person.email} es Gerente del cliente: también vuela.${activated}`, note };
+    }
+    return { userId, invited: false, status: "reused", detail: `${person.email} ya era piloto del cliente.${activated}`, note };
+  };
+  // 8. Asignación al proyecto (idempotente)
   const assign = async (userId: string): Promise<{ error: "lookup" | "insert" } | { created: boolean }> => {
     const { data: assigned, error: asErr } = await sb
       .from("project_assignments")
@@ -466,19 +456,24 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
     return error ? { error: "insert" } : { created: true };
   };
 
-  // Técnico principal
+  // Piloto (o técnico) principal
   const acct = await provision(prepared[0]!, true);
-  if ("error" in acct) return stop("technician", "Técnico", acct.error);
-  add("technician", "Técnico", acct.status, acct.detail);
+  if ("error" in acct) return stop("technician", crewLabel, acct.error);
+  add("technician", crewLabel, acct.status, acct.detail);
   const invited = acct.invited;
   const technicianNote = acct.note;
   const asg = await assign(acct.userId);
   if ("error" in asg) {
     return asg.error === "lookup"
       ? stop("assignment", "Asignación", "No se pudo consultar la asignación.")
-      : stop("assignment", "Asignación", "No se pudo asignar al técnico al proyecto.");
+      : stop("assignment", "Asignación", `No se pudo asignar al ${crewNoun} al proyecto.`);
   }
-  add("assignment", "Asignación", asg.created ? "created" : "reused", asg.created ? "Técnico asignado al proyecto." : "El técnico ya estaba asignado al proyecto.");
+  add(
+    "assignment",
+    "Asignación",
+    asg.created ? "created" : "reused",
+    asg.created ? `${crewLabel} asignado al proyecto.` : `El ${crewNoun} ya estaba asignado al proyecto.`,
+  );
 
   // Personal adicional con correo: mismo flujo, un paso por persona
   const staffNotes: string[] = [];
@@ -501,44 +496,50 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
   return { ok: true, projectId, steps, warnings, invited, technicianEmail: email, technicianNote, staffNotes };
 }
 
-type CatalogInfo = {
-  name: string;
-  /** true si el parque se copia a otra organización; false si la organización del proyecto es la del catálogo. */
-  clone: boolean;
-  siteCreated: boolean;
-  /** Especificaciones de cada máquina del parque del catálogo, por nombre (null = sin especificaciones). */
-  specsByName: Map<
-    string,
-    { manufacturer: string | null; model: string | null; hub_height_m: number | null; blade_length_m: number | null; rotor_diameter_m: number | null; wtgm: Json | null } | null
-  >;
-};
-
 type Profile = { id: string; email: string | null; platform_role: "admin" | "technician" | "service" | null; is_active: boolean };
 type Person = { email: string; fullName: string };
-type Prepared = { person: Person; profile: Profile | null; plan: TechnicianPlan };
+/** Plan de cada persona; en un proyecto del propio NEXUS lleva además el plan de técnico. */
+type PersonPlan = Exclude<PilotPlan, { kind: "fail" } | { kind: "technician" }> | { kind: "technician"; technician: TechnicianPlan };
+type Prepared = { person: Person; profile: Profile | null; plan: PersonPlan };
 
 const appendNote = (base: string, extra: string | null) => (extra ? `${base} ${extra}` : base);
 
-/** Revisión previa de una cuenta por correo: qué hacer con ella (o por qué se detiene el alta). */
-async function prepare(sb: Sb, service: Service, email: string): Promise<{ profile: Profile | null; plan: TechnicianPlan } | { error: string }> {
+/** Revisión previa de una cuenta por correo: qué hacer con ella en el cliente `orgId` (o por qué se detiene el alta). */
+async function prepare(
+  sb: Sb,
+  service: Service,
+  email: string,
+  orgId: string,
+  isCatalogOrg: boolean,
+): Promise<{ profile: Profile | null; plan: PersonPlan } | { error: string }> {
   const { data: profile, error: profileErr } = await sb
     .from("profiles")
     .select("id, email, platform_role, is_active")
     .eq("email", email)
     .maybeSingle();
   if (profileErr) return { error: "lookup" };
-  let isClientMember = false;
-  if (profile && !profile.platform_role) {
-    const { data: member } = await sb.from("organization_members").select("user_id").eq("user_id", profile.id).limit(1);
-    isClientMember = Boolean(member?.length);
+  let memberships: { organization_id: string; role: string }[] = [];
+  if (profile) {
+    const { data, error } = await sb.from("organization_members").select("organization_id, role").eq("user_id", profile.id);
+    if (error) return { error: "lookup" };
+    memberships = data ?? [];
   }
-  // ¿Ya aceptó la invitación? (null = se desconoce; en ese caso no se reenvía nada)
+  const m = memberships.find((x) => x.organization_id === orgId) ?? memberships[0];
+  const pilot = planPilot(
+    { platformRole: profile?.platform_role ?? null, membership: m ? { organizationId: m.organization_id, role: m.role } : null },
+    orgId,
+    isCatalogOrg,
+  );
+  if (pilot.kind === "fail") return { error: pilot.message };
+  if (pilot.kind !== "technician") return { profile, plan: pilot };
+
+  // Proyecto del propio NEXUS: reglas de técnico. ¿Ya aceptó la invitación? (null = se desconoce; no se reenvía nada)
   let confirmed: boolean | null = null;
   if (profile?.platform_role && profile.is_active) {
     const { data: u } = await service.auth.admin.getUserById(profile.id);
     if (u?.user) confirmed = Boolean(u.user.email_confirmed_at);
   }
-  const plan = planTechnician(profile, isClientMember, confirmed);
-  if (plan.kind === "stop") return { error: plan.message };
-  return { profile, plan };
+  const technician = planTechnician(profile, memberships.length > 0, confirmed);
+  if (technician.kind === "stop") return { error: technician.message };
+  return { profile, plan: { kind: "technician", technician } };
 }

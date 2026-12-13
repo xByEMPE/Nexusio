@@ -10,7 +10,6 @@ export const NEW_SITE = NEW_SITE_VALUE;
 
 type Option = { id: string; label: string; detail?: string; group: string };
 
-const GROUP_OWN = "Parques del cliente";
 const GROUP_CATALOG = "Catálogo NEXUS";
 const GROUP_NEW = "Otro";
 
@@ -18,16 +17,14 @@ const machinesText = (n?: number) => (n == null ? undefined : `${n} ${n === 1 ? 
 
 /**
  * Selector de parque con búsqueda por nombre, estado o municipio (patrón combobox/listbox de ARIA, con teclado).
- * Ofrece los parques propios de la organización, el catálogo NEXUS y «Nuevo parque eólico». No es un `<select>`
- * porque el catálogo tiene decenas de parques.
+ * Ofrece el catálogo NEXUS y «Nuevo parque eólico» (que se crea en el catálogo). No es un `<select>` porque el
+ * catálogo tiene decenas de parques.
  */
 export function SiteCombobox({
-  ownSites,
   catalogSites,
   value,
   onChange,
 }: {
-  ownSites: PickerSite[];
   catalogSites: PickerSite[];
   value: string;
   onChange: (id: string) => void;
@@ -40,25 +37,23 @@ export function SiteCombobox({
 
   const selectedLabel = useMemo(() => {
     if (value === NEW_SITE) return "+ Nuevo parque eólico";
-    const s = [...ownSites, ...catalogSites].find((x) => x.id === value);
+    const s = catalogSites.find((x) => x.id === value);
     return s ? siteLabel(s) : "";
-  }, [value, ownSites, catalogSites]);
+  }, [value, catalogSites]);
 
   const { options, clipped } = useMemo(() => {
     const toOption = (group: string) => (s: PickerSite): Option => ({ id: s.id, label: siteLabel(s), detail: machinesText(s.machines), group });
-    const own = searchSites(ownSites, query);
     const cat = searchSites(catalogSites, query);
     const q = normalizeName(query);
     const showNew = q === "" || "nuevo parque eolico".includes(q);
     const opts: Option[] = [
       ...(showNew ? [{ id: NEW_SITE, label: "+ Nuevo parque eólico", group: GROUP_NEW }] : []),
-      ...own.items.map(toOption(GROUP_OWN)),
       ...cat.items.map(toOption(GROUP_CATALOG)),
     ];
     // Sin búsqueda se listan todos los parques (la lista se desplaza); el aviso solo aparece al buscar.
-    const notes = [own, cat].filter((r) => r.total > r.items.length).map((r) => `Mostrando ${r.items.length} de ${r.total}: escribe para filtrar.`);
+    const notes = [cat].filter((r) => r.total > r.items.length).map((r) => `Mostrando ${r.items.length} de ${r.total}: escribe para filtrar.`);
     return { options: opts, clipped: notes };
-  }, [ownSites, catalogSites, query]);
+  }, [catalogSites, query]);
 
   // La opción activa (flechas) siempre queda a la vista dentro de la lista con scroll.
   useEffect(() => {
@@ -96,7 +91,7 @@ export function SiteCombobox({
     }
   };
 
-  const groups = [GROUP_NEW, GROUP_OWN, GROUP_CATALOG].filter((g) => options.some((o) => o.group === g));
+  const groups = [GROUP_NEW, GROUP_CATALOG].filter((g) => options.some((o) => o.group === g));
   const activeId = open && options[active] ? `${uid}-opt-${active}` : undefined;
 
   return (

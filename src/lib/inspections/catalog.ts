@@ -70,7 +70,7 @@ export const NEW_SITE_VALUE = "__new__";
 
 /**
  * Cómo se envía el parque elegido en el asistente: «catalog» si es del catálogo (también con organización nueva; el
- * servidor lo copia), «existing» si es un parque propio de una organización existente (o el catálogo visto desde su
+ * servidor lo liga al proyecto sin copiarlo), «existing» si es un parque propio de una organización existente (o el catálogo visto desde su
  * propia organización) y «new» en cualquier otro caso (hay que escribir el parque).
  */
 export function decideSiteSelection(args: {

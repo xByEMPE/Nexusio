@@ -172,7 +172,7 @@ export const FieldProjectSchema = z
     ]),
     site: z.discriminatedUnion("mode", [
       z.object({ mode: z.literal("existing"), id: z.uuid("Elige el sitio") }),
-      // Parque del catálogo NEXUS: se reutiliza si la organización es la del catálogo; si no, se copia a la del cliente.
+      // Parque del catálogo NEXUS: se liga tal cual al proyecto (sin copia), sea cual sea el cliente.
       z.object({ mode: z.literal("catalog"), catalog_site_id: z.uuid("Elige el parque del catálogo") }),
       z.object({
         mode: z.literal("new"),

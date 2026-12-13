@@ -89,13 +89,11 @@ export function FieldProjectForm({
     setStaff((rows) => rows.map((r) => (r.id === id ? { ...r, ...patch } : r)));
 
   const orgIsNew = orgChoice === NEW;
-  const ownSites = useMemo(() => (orgIsNew ? [] : sites.filter((s) => s.organization_id === orgChoice)), [sites, orgChoice, orgIsNew]);
-  // Catálogo NEXUS: los parques de la organización del catálogo que no son ya «propios» de la organización elegida.
-  const catalogSites = useMemo(
-    () => (catalogOrgId && catalogOrgId !== orgChoice ? sites.filter((s) => s.organization_id === catalogOrgId) : []),
-    [sites, catalogOrgId, orgChoice],
-  );
-  // Un parque del catálogo se envía como «catalog» aun con «+ Nueva organización» (el servidor lo copia a la nueva).
+  // Catálogo NEXUS: los parques se escogen solo de ahí (o «Nuevo parque», que se crea en el catálogo).
+  const catalogSites = useMemo(() => (catalogOrgId ? sites.filter((s) => s.organization_id === catalogOrgId) : []), [sites, catalogOrgId]);
+  /** Proyecto del propio NEXUS: el piloto es técnico de NEXUS; en cualquier otro cliente, es del equipo del cliente. */
+  const ownProject = catalogOrgId !== null && orgChoice === catalogOrgId;
+  // Un parque del catálogo se envía como «catalog» (el servidor lo liga al proyecto sin copiarlo).
   const siteMode = decideSiteSelection({ orgChoice, orgIsNew, siteChoice, sites, catalogOrgId });
   const siteIsNew = siteMode === "new";
   const siteIsCatalog = siteMode === "catalog";
@@ -223,11 +221,11 @@ export function FieldProjectForm({
               label="Parque eólico"
               hint={
                 catalogSites.length > 0
-                  ? `Busca entre los parques del cliente y el catálogo NEXUS (${catalogSites.length} parques). Un parque del catálogo se copia al cliente con sus máquinas y especificaciones.`
-                  : undefined
+                  ? `Busca en el catálogo NEXUS (${catalogSites.length} parques). El proyecto se liga al parque, sin copiarlo; «Nuevo parque eólico» lo crea en el catálogo.`
+                  : "«Nuevo parque eólico» lo crea en el catálogo NEXUS."
               }
             >
-              <SiteCombobox ownSites={ownSites} catalogSites={catalogSites} value={siteIsNew ? NEW : siteChoice} onChange={chooseSite} />
+              <SiteCombobox catalogSites={catalogSites} value={siteIsNew ? NEW : siteChoice} onChange={chooseSite} />
             </Labeled>
           )}
           {orgChoice !== "" && siteIsNew && (
@@ -261,7 +259,7 @@ export function FieldProjectForm({
                   <p className="text-foreground-muted" data-testid="catalog-specs">
                     {describeSpecs(readyMachines.machines) || "Sin especificaciones registradas."}
                     {" "}
-                    <span className="text-foreground-subtle">(altura de buje solo informativa; las especificaciones se copian solas)</span>
+                    <span className="text-foreground-subtle">(altura de buje solo informativa; el proyecto usa las máquinas del parque con sus especificaciones)</span>
                   </p>
                   <div className="flex flex-wrap items-center gap-3">
                     <Button type="button" variant="secondary" onClick={selectAll}>
@@ -357,11 +355,15 @@ export function FieldProjectForm({
         </Section>
 
         <Section
-          title="4 · Técnico en campo"
-          hint="Si el correo no tiene cuenta se le envía una invitación; si ya la tiene, se le asigna el proyecto."
+          title={ownProject ? "4 · Técnico en campo" : "4 · Piloto principal"}
+          hint={
+            ownProject
+              ? "Proyecto de NEXUS: se da de alta como técnico. Si el correo no tiene cuenta se le envía una invitación; si ya la tiene, se le asigna el proyecto."
+              : "Es del equipo del cliente. Si el correo no tiene cuenta se le invita como piloto del cliente; si ya es su piloto, se le asigna el proyecto; si es su Gerente, se le marca que también vuela y se le asigna."
+          }
         >
           <div className="grid gap-3 sm:grid-cols-2">
-            <Labeled label="Correo del técnico">
+            <Labeled label={ownProject ? "Correo del técnico" : "Correo del piloto"}>
               <TextInput name="technician_email" type="email" required autoComplete="off" />
             </Labeled>
             <Labeled label="Nombre (opcional)" hint="Se usa en la invitación y como piloto/asistente; por defecto, la parte del correo antes de la @.">
@@ -378,7 +380,7 @@ export function FieldProjectForm({
 
         <Section
           title="5 · Personal de campo adicional"
-          hint="Opcional. Con correo se trata igual que al técnico (invitación o asignación al proyecto); sin correo solo se registra el nombre en los datos de campo de las inspecciones."
+          hint="Opcional. Con correo se trata igual que al piloto principal (invitación o asignación al proyecto); sin correo solo se registra el nombre en los datos de campo de las inspecciones."
         >
           {staff.length === 0 && <p className="text-xs text-foreground-subtle">Aún no hay personal adicional.</p>}
           {staff.map((r, i) => (
