@@ -54,10 +54,10 @@ export function MachinesFields({ onReadyChange, compact = false }: { onReadyChan
           </Labeled>
           <div className={grid}>
             <Labeled label="Fabricante">
-              <TextInput name={F.manufacturer} maxLength={80} />
+              <TextInput name={F.manufacturer} required maxLength={80} />
             </Labeled>
             <Labeled label="Modelo">
-              <TextInput name={F.model} maxLength={80} />
+              <TextInput name={F.model} required maxLength={80} />
             </Labeled>
             <Labeled label="Buje (m)">
               <TextInput name={F.hub} inputMode="decimal" />
@@ -69,7 +69,7 @@ export function MachinesFields({ onReadyChange, compact = false }: { onReadyChan
               <TextInput name={F.blade} inputMode="decimal" />
             </Labeled>
           </div>
-          <p className="-mt-2 text-xs text-foreground-subtle">Opcionales: se aplican a todas las máquinas.</p>
+          <p className="-mt-2 text-xs text-foreground-subtle">Se aplican a todas las máquinas. Fabricante y modelo son obligatorios; buje, rotor y pala, opcionales.</p>
         </>
       ) : (
         <>

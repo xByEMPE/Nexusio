@@ -9,6 +9,7 @@ import { getClient } from "@/lib/admin/client-data";
 import { getProject } from "@/lib/admin/project-data";
 import { adminRoutes } from "@/lib/admin/routes";
 import { requireStaff } from "@/lib/auth/viewer";
+import { catalogOrgSlug } from "@/lib/inspections/catalog";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
 import { formatContacts } from "@/lib/inspections/form";
 import { loadProjectMap } from "@/services/inspections/map-data";
@@ -39,15 +40,18 @@ export default async function ProjectSummaryPage({ params }: { params: Promise<{
   const project = await getProject(id);
   if (!project) notFound();
 
-  const [linked, orgSites, mapTurbines, audience] = await Promise.all([
+  const [linked, linkable, mapTurbines, audience] = await Promise.all([
     sb.from("project_sites").select("site_id, sites(id, name)").eq("project_id", id),
-    isAdmin ? sb.from("sites").select("id, name").eq("organization_id", project.organization_id).order("name") : null,
+    isAdmin ? loadLinkableSites(sb, project.organization_id) : null,
     loadProjectMap(sb, id, "admin"),
     isAdmin ? loadAudience(sb, project.id, project.organization_id) : null,
   ]);
 
   const linkedSet = new Set((linked.data ?? []).map((l) => l.site_id));
-  const availableSites = (orgSites?.data ?? []).filter((s) => !linkedSet.has(s.id));
+  const notLinked = (s: { id: string }) => !linkedSet.has(s.id);
+  const catalogSites = (linkable?.catalog ?? []).filter(notLinked);
+  const clientSites = (linkable?.client ?? []).filter(notLinked);
+  const availableCount = catalogSites.length + clientSites.length;
 
   return (
     <div>
@@ -110,17 +114,31 @@ export default async function ProjectSummaryPage({ params }: { params: Promise<{
             ))}
           </ul>
         )}
-        {isAdmin && availableSites.length > 0 && (
+        {isAdmin && linkable?.error && <p className="mt-3 text-sm text-signal-critical">No fue posible cargar los parques para ligar.</p>}
+        {isAdmin && availableCount > 0 && (
           <div className="panel mt-3 p-5">
             <ActionForm action={linkProjectSite} submitLabel="Ligar parque" successMessage="Parque ligado." className="flex flex-col gap-4 sm:flex-row sm:items-end">
               <input type="hidden" name="project_id" value={project.id} />
               <SelectField label="Parque" name="site_id" required>
                 <option value="">Elige…</option>
-                {availableSites.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
+                {catalogSites.length > 0 && (
+                  <optgroup label="Catálogo NEXUS">
+                    {catalogSites.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {siteOptionLabel(s)}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {clientSites.length > 0 && (
+                  <optgroup label="Parques del cliente (anteriores)">
+                    {clientSites.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {siteOptionLabel(s)}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
               </SelectField>
             </ActionForm>
           </div>
@@ -131,6 +149,33 @@ export default async function ProjectSummaryPage({ params }: { params: Promise<{
 }
 
 type SessionClient = NonNullable<Awaited<ReturnType<typeof createSessionClient>>>;
+type LinkableSite = { id: string; name: string; state: string | null; city: string | null };
+
+/** «Nombre · Municipio, Estado»: distingue parques homónimos del catálogo. */
+function siteOptionLabel(s: LinkableSite): string {
+  const place = [s.city, s.state].filter(Boolean).join(", ");
+  return place ? `${s.name} · ${place}` : s.name;
+}
+
+/**
+ * Parques que se pueden ligar al proyecto, con la misma regla que `guard_project_site`: los del catálogo NEXUS y los
+ * (anteriores) del propio cliente. Solo admin.
+ */
+async function loadLinkableSites(
+  sb: SessionClient,
+  orgId: string,
+): Promise<{ catalog: LinkableSite[]; client: LinkableSite[]; error: boolean }> {
+  const { data: catOrg, error: catError } = await sb.from("organizations").select("id").eq("slug", catalogOrgSlug()).maybeSingle();
+  const catalogId = catOrg?.id ?? null;
+  const orgIds = catalogId && catalogId !== orgId ? [catalogId, orgId] : [orgId];
+  const { data, error } = await sb.from("sites").select("id, name, organization_id, state, city").in("organization_id", orgIds).order("name");
+  const rows = data ?? [];
+  return {
+    catalog: rows.filter((s) => s.organization_id === catalogId),
+    client: rows.filter((s) => s.organization_id !== catalogId),
+    error: Boolean(catError || error),
+  };
+}
 type Person = { id: string; name: string; active: boolean };
 type Audience =
   | { status: "error" }

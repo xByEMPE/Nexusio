@@ -1,6 +1,6 @@
 begin;
 \ir helpers.psql
-select plan(27);
+select plan(29);
 
 select w ->> 'org_a' as org_a, w ->> 'project_a' as project_a,
   w ->> 'admin' as admin, w ->> 'tech_a' as tech_a, w ->> 'mgr_a' as mgr_a, w ->> 'mgr_b' as mgr_b
@@ -81,6 +81,14 @@ select tests.login_anon();
 select throws_ok($$select public.app_report_presence(5, '4.1', 'Pixel 7')$$, '42501', null, 'anon: sin permiso');
 select tests.logout();
 select throws_ok($$select public.app_report_presence(5, '4.1', 'Pixel 7')$$, '42501', null, 'auth.uid() nulo: 42501');
+
+-- Cuenta desactivada con JWT válido: no actualiza su línea «App»
+update public.profiles set is_active = false where id = :'pilot_a';
+select tests.login_as(:'pilot_a');
+select throws_ok($$select public.app_report_presence(7, '4.3', 'Pixel 8')$$, '42501', null, 'desactivado: 42501');
+select tests.logout();
+select is((select version_code from public.pilot_app_presence where user_id = :'pilot_a'), 6,
+  'desactivado: la fila no cambia');
 
 select * from finish();
 rollback;

@@ -101,24 +101,36 @@ describe("readMachines", () => {
   test("sin renglones: pide al menos una máquina", () => {
     expect(readMachines(new FormData())).toEqual({ ok: false, message: "Agrega al menos una máquina." });
   });
+  const id = { machine_manufacturer: "Vestas", machine_model: "V136" };
   test("numeración por defecto: WTG 01…N con las medidas comunes; ignora los renglones", () => {
-    const r = readMachines(withDefault({ machine_count: "2", machine_manufacturer: "Vestas", machine_hub_height_m: "82,5", machines: "basura" }));
+    const r = readMachines(withDefault({ machine_count: "2", ...id, machine_hub_height_m: "82,5", machines: "basura" }));
     expect(r).toEqual({
       ok: true,
       machines: [
-        { name: "WTG 01", manufacturer: "Vestas", hub_height_m: 82.5 },
-        { name: "WTG 02", manufacturer: "Vestas", hub_height_m: 82.5 },
+        { name: "WTG 01", manufacturer: "Vestas", model: "V136", hub_height_m: 82.5 },
+        { name: "WTG 02", manufacturer: "Vestas", model: "V136", hub_height_m: 82.5 },
       ],
     });
   });
-  test("numeración por defecto sin medidas: solo nombres", () => {
-    expect(readMachines(withDefault({ machine_count: "1" }))).toEqual({ ok: true, machines: [{ name: "WTG 01" }] });
+  test("numeración por defecto sin medidas: nombres con fabricante y modelo", () => {
+    expect(readMachines(withDefault({ machine_count: "1", ...id }))).toEqual({
+      ok: true,
+      machines: [{ name: "WTG 01", manufacturer: "Vestas", model: "V136" }],
+    });
+  });
+  test("numeración por defecto sin fabricante o sin modelo: mismo mensaje que los renglones", () => {
+    expect(readMachines(withDefault({ machine_count: "2" }))).toEqual({ ok: false, message: "Falta el fabricante." });
+    expect(readMachines(withDefault({ machine_count: "2", machine_manufacturer: "  ", machine_model: "V136" }))).toEqual({
+      ok: false,
+      message: "Falta el fabricante.",
+    });
+    expect(readMachines(withDefault({ machine_count: "2", machine_manufacturer: "Vestas" }))).toEqual({ ok: false, message: "Falta el modelo." });
   });
   test.each([[""], ["0"], ["301"], ["2.5"], ["abc"], ["-3"]])("número de máquinas no válido «%s»", (count) => {
     expect(readMachines(withDefault({ machine_count: count }))).toEqual({ ok: false, message: "El número de máquinas debe ser un entero entre 1 y 300." });
   });
   test("medida común fuera de rango", () => {
-    expect(readMachines(withDefault({ machine_count: "3", machine_blade_length_m: "200" }))).toMatchObject({ ok: false, message: expect.stringContaining("pala") });
+    expect(readMachines(withDefault({ machine_count: "3", ...id, machine_blade_length_m: "200" }))).toMatchObject({ ok: false, message: expect.stringContaining("pala") });
   });
 });
 

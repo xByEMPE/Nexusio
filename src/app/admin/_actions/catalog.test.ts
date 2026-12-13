@@ -249,6 +249,20 @@ describe("upsertSite: parque del catálogo con sus máquinas", () => {
     expect(db.calls).toEqual([]);
   });
 
+  it("numeración por defecto sin fabricante o sin modelo: no escribe nada", async () => {
+    const db = siteDb();
+    m.createSessionClient.mockResolvedValue(db);
+    expect(await upsertSite(newSite({ machines_default: "on", machine_count: "3", machine_model: "V136" }))).toMatchObject({
+      ok: false,
+      message: expect.stringContaining("Falta el fabricante."),
+    });
+    expect(await upsertSite(newSite({ machines_default: "on", machine_count: "3", machine_manufacturer: "Vestas" }))).toMatchObject({
+      ok: false,
+      message: expect.stringContaining("Falta el modelo."),
+    });
+    expect(db.calls).toEqual([]);
+  });
+
   it("si fallan las especificaciones, deshace las máquinas y el parque", async () => {
     const db = siteDb({ specsError: { code: "XX000" } });
     m.createSessionClient.mockResolvedValue(db);

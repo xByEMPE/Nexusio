@@ -58,6 +58,13 @@ const MEASURES = [
   { key: "blade_length_m", label: "El largo de pala", min: 1, max: 150 },
 ] as const;
 
+/** Fabricante y modelo son obligatorios (renglones y numeración por defecto); buje, rotor y pala, opcionales. */
+function missingIdentity(manufacturer: string, model: string): string | null {
+  if (manufacturer === "") return "Falta el fabricante.";
+  if (model === "") return "Falta el modelo.";
+  return null;
+}
+
 /** Valida fabricante, modelo y medidas (texto crudo); devuelve las especificaciones o el primer error. */
 function readSpecs(raw: { manufacturer: string; model: string; hub: string; rotor: string; blade: string }): MachineSpecs | { error: string } {
   if (raw.manufacturer.length > 80) return { error: "El fabricante no puede pasar de 80 caracteres." };
@@ -99,8 +106,8 @@ export function parseTurbineList(raw: string): { turbines: MachineRow[]; errors:
     const [name = "", manufacturer = "", model = "", hub = "", rotor = "", blade = ""] = cols;
     if (name === "") return err("Falta el nombre de la máquina.");
     if (name.length > 60) return err("El nombre de la máquina no puede pasar de 60 caracteres.");
-    if (manufacturer === "") return err("Falta el fabricante.");
-    if (model === "") return err("Falta el modelo.");
+    const missing = missingIdentity(manufacturer, model);
+    if (missing) return err(missing);
     const specs = readSpecs({ manufacturer, model, hub, rotor, blade });
     if ("error" in specs) return err(specs.error);
 
@@ -143,8 +150,8 @@ export function lineErrorsText(errors: MachineRowError[]): string {
 }
 
 /**
- * Máquinas de un «Nuevo parque»: los renglones escritos o, con «Usar numeración por defecto», WTG 01…N con las
- * medidas comunes. No escribe nada: devuelve las máquinas o el mensaje del primer problema. Sin máquinas es error.
+ * Máquinas de un «Nuevo parque»: los renglones escritos o, con «Usar numeración por defecto», WTG 01…N con el
+ * fabricante y el modelo (obligatorios) y las medidas comunes. No escribe nada: devuelve las máquinas o el mensaje del primer problema. Sin máquinas es error.
  */
 export function readMachines(fd: FormData): { ok: true; machines: MachineRow[] } | { ok: false; message: string } {
   const F = MACHINE_FIELDS;
@@ -159,9 +166,13 @@ export function readMachines(fd: FormData): { ok: true; machines: MachineRow[] }
   if (!Number.isInteger(count) || count < 1 || count > MAX_MACHINES) {
     return { ok: false, message: `El número de máquinas debe ser un entero entre 1 y ${MAX_MACHINES}.` };
   }
+  const manufacturer = optStr(fd, F.manufacturer) ?? "";
+  const model = optStr(fd, F.model) ?? "";
+  const missing = missingIdentity(manufacturer, model);
+  if (missing) return { ok: false, message: missing };
   const specs = readSpecs({
-    manufacturer: optStr(fd, F.manufacturer) ?? "",
-    model: optStr(fd, F.model) ?? "",
+    manufacturer,
+    model,
     hub: optStr(fd, F.hub) ?? "",
     rotor: optStr(fd, F.rotor) ?? "",
     blade: optStr(fd, F.blade) ?? "",

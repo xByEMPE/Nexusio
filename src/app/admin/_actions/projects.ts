@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { AssignmentSchema, InspectionInputSchema, ProjectInputSchema } from "@/contracts/inspections-admin";
 import { adminRoutes } from "@/lib/admin/routes";
+import { catalogOrgSlug } from "@/lib/inspections/catalog";
 import { dbErrorMessage, fail, requireAdminAction, type ActionResult } from "@/lib/inspections/admin-action";
 import { optStr, parseContacts } from "@/lib/inspections/form";
 import { machineCapCode, machineCapDetail, machineCapErrorMessage } from "@/lib/inspections/license-rules";
@@ -78,12 +79,15 @@ export async function linkProjectSite(fd: FormData): Promise<ActionResult> {
   if (!parsed.success) return fail("Elige un sitio.");
   const sb = await createSessionClient();
   if (!sb) return fail("El servicio no está configurado.");
-  const [{ data: project }, { data: site }] = await Promise.all([
+  const [{ data: project }, { data: site }, { data: catOrg }] = await Promise.all([
     sb.from("projects").select("organization_id").eq("id", parsed.data.project_id).maybeSingle(),
     sb.from("sites").select("organization_id").eq("id", parsed.data.site_id).maybeSingle(),
+    sb.from("organizations").select("id").eq("slug", catalogOrgSlug()).maybeSingle(),
   ]);
   if (!project || !site) return fail("No se encontró el proyecto o el sitio.");
-  if (project.organization_id !== site.organization_id) return fail("El sitio pertenece a otra organización.");
+  // Misma regla que guard_project_site: un parque del catálogo NEXUS o uno (anterior) del propio cliente.
+  const allowed = (catOrg?.id != null && site.organization_id === catOrg.id) || site.organization_id === project.organization_id;
+  if (!allowed) return fail("El sitio pertenece a otra organización.");
   const { error } = await sb.from("project_sites").insert(parsed.data);
   if (error) {
     return fail(error.code === "23505" ? "El sitio ya está ligado al proyecto." : dbErrorMessage(error, "No se pudo ligar el sitio."));

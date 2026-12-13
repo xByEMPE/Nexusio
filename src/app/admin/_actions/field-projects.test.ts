@@ -424,6 +424,14 @@ describe("createFieldProject con «Nuevo parque»", () => {
     expect(r).toMatchObject({ ok: false, message: "El número de máquinas debe ser un entero entre 1 y 300." });
     expect(db.log).toHaveLength(0);
   });
+
+  it("numeración por defecto sin fabricante o sin modelo: se rechaza sin tocar la base", async () => {
+    const r1 = await createFieldProject(nuevo({ machines: "", machines_default: "on", machine_count: "3", machine_model: "V136" }));
+    expect(r1).toMatchObject({ ok: false, message: expect.stringContaining("Falta el fabricante.") });
+    const r2 = await createFieldProject(nuevo({ machines: "", machines_default: "on", machine_count: "3", machine_manufacturer: "Vestas" }));
+    expect(r2).toMatchObject({ ok: false, message: expect.stringContaining("Falta el modelo.") });
+    expect(db.log).toHaveLength(0);
+  });
 });
 
 describe("createFieldProject: pilotos del cliente", () => {

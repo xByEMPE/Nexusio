@@ -16,7 +16,7 @@ vi.mock("@/lib/inspections/admin-action", () => ({
 vi.mock("@/lib/inspections/revalidate", () => ({ revalidateProjectPaths: m.revalidateProjectPaths }));
 vi.mock("@/services/supabase/server", () => ({ createSessionClient: m.createSessionClient }));
 
-import { unlinkProjectSite } from "./projects";
+import { linkProjectSite, unlinkProjectSite } from "./projects";
 
 type Res = { data?: unknown; error: { code?: string; message?: string; details?: string } | null };
 
@@ -26,10 +26,10 @@ const SITE = "22222222-2222-4222-8222-222222222222";
 /** Consulta encadenable: cada método devuelve la misma consulta; `await` y `maybeSingle` dan `result`. */
 function query(result: Res) {
   const q: Record<string, unknown> = {};
-  for (const k of ["select", "eq", "neq", "delete"]) q[k] = vi.fn(() => q);
+  for (const k of ["select", "eq", "neq", "delete", "insert"]) q[k] = vi.fn(() => q);
   q.maybeSingle = vi.fn(async () => result);
   q.then = (ok: (v: Res) => unknown, ko: (e: unknown) => unknown) => Promise.resolve(result).then(ok, ko);
-  return q as Record<"select" | "eq" | "neq" | "delete" | "maybeSingle", ReturnType<typeof vi.fn>>;
+  return q as Record<"select" | "eq" | "neq" | "delete" | "insert" | "maybeSingle", ReturnType<typeof vi.fn>>;
 }
 
 let tables: Record<string, ReturnType<typeof query>[]>;
@@ -55,6 +55,46 @@ beforeEach(() => {
 
 const link = { project_id: PROJECT, site_id: SITE };
 const underLicense = (details?: string) => ({ code: "P0001", message: "machines_under_license", ...(details !== undefined ? { details } : {}) });
+
+describe("linkProjectSite", () => {
+  const CLIENT = "33333333-3333-4333-8333-333333333333";
+  const CATALOG = "44444444-4444-4444-8444-444444444444";
+  const OTHER = "55555555-5555-4555-8555-555555555555";
+  const prepare = (siteOrg: string) => {
+    useTable("projects", query({ data: { organization_id: CLIENT }, error: null }));
+    const insert = query({ error: null });
+    useTable("sites", query({ data: { organization_id: siteOrg }, error: null }));
+    useTable("organizations", query({ data: { id: CATALOG }, error: null }));
+    tables.project_sites = [insert];
+    return insert;
+  };
+
+  it("acepta un parque del catálogo NEXUS en un proyecto de cliente", async () => {
+    const insert = prepare(CATALOG);
+    expect(await linkProjectSite(form(link))).toEqual({ ok: true });
+    expect(insert.insert).toHaveBeenCalledWith(link);
+    expect(m.revalidateProjectPaths).toHaveBeenCalledWith(PROJECT);
+  });
+
+  it("acepta un parque (anterior) del propio cliente", async () => {
+    const insert = prepare(CLIENT);
+    expect(await linkProjectSite(form(link))).toEqual({ ok: true });
+    expect(insert.insert).toHaveBeenCalledWith(link);
+  });
+
+  it("rechaza el parque de otro cliente sin escribir", async () => {
+    const insert = prepare(OTHER);
+    expect(await linkProjectSite(form(link))).toEqual({ ok: false, message: "El sitio pertenece a otra organización." });
+    expect(insert.insert).not.toHaveBeenCalled();
+  });
+
+  it("sin catálogo disponible, solo el parque del cliente", async () => {
+    useTable("projects", query({ data: { organization_id: CLIENT }, error: null }));
+    useTable("sites", query({ data: { organization_id: CATALOG }, error: null }));
+    useTable("organizations", query({ data: null, error: null }));
+    expect(await linkProjectSite(form(link))).toEqual({ ok: false, message: "El sitio pertenece a otra organización." });
+  });
+});
 
 describe("unlinkProjectSite", () => {
   it("quita el parque y revalida el proyecto", async () => {

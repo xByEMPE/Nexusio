@@ -13,9 +13,10 @@ describe("capacidades del visor", () => {
       history: true,
     });
   });
-  it("técnico: edita solo si no está aprobada, nunca borra", () => {
+  it("técnico: edita solo si no está aprobada, nunca borra ni ve el historial", () => {
     const t = { platformRole: "technician" as const, memberships: [] };
-    expect(staffCapabilities(t, false)).toMatchObject({ editFindings: true, deleteFindings: false, history: true });
+    expect(staffCapabilities(t, false)).toMatchObject({ editFindings: true, deleteFindings: false, history: false });
+    expect(staffCapabilities(t, true).history).toBe(false);
     expect(staffCapabilities(t, true).editFindings).toBe(false);
   });
   it("cuenta de servicio o sin rol: nada", () => {

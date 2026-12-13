@@ -30,7 +30,8 @@ returns void
 language plpgsql security definer set search_path = '' as $$
 declare v_uid uuid := (select auth.uid());
 begin
-  if v_uid is null then
+  -- Una cuenta desactivada con un JWT aún válido no actualiza su línea «App»
+  if v_uid is null or not private.is_active_user() then
     raise exception 'not_allowed' using errcode = '42501';
   end if;
   if p_version_code is null or p_version_code <= 0
