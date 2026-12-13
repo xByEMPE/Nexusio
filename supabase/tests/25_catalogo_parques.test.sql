@@ -1,6 +1,6 @@
 begin;
 \ir helpers.psql
-select plan(49);
+select plan(60);
 
 select w ->> 'org_a' as org_a, w ->> 'org_b' as org_b, w ->> 'project_a' as project_a, w ->> 'project_b' as project_b,
   w ->> 'site_a' as site_a, w ->> 'site_b' as site_b, w ->> 'asset_a' as asset_a, w ->> 'asset_b' as asset_b,
@@ -150,6 +150,76 @@ select tests.login_as(:'pilot_a');
 select is((select count(*) from jsonb_array_elements(public.app_project_turbines(:'project_a') -> 'turbines') t
     where t ->> 'id' in (:'asset_p1', :'asset_p2')), 2::bigint, 'pilot_a: app_project_turbines trae las turbinas de P');
 select ok(public.app_flight_projects() -> 0 -> 'site_ids' @> to_jsonb(:'site_p'::text), 'pilot_a: app_flight_projects trae P');
+select tests.logout();
+
+-- 7. Ingesta (ingest_manifest): turbina del catálogo en un proyecto de cliente que liga el parque
+create or replace function tests.put_object(p_name text) returns void language sql as $$
+  insert into storage.objects (bucket_id, name) values ('inspection-media', p_name);
+$$;
+create or replace function tests.manifest1(p_project uuid, p_insp uuid, p_asset uuid, p_base text, p_cap uuid, p_sha text)
+returns jsonb language sql as $$
+  select jsonb_build_object(
+    'manifest_version', 1, 'generated_at', '2026-12-16T10:00:00Z',
+    'app', '{"name":"nexus-desktop","version":"0.1.0"}'::jsonb,
+    'project_id', p_project,
+    'inspection', jsonb_build_object('id', p_insp, 'asset_id', p_asset, 'kind', 'wind_blade', 'pilot_name', 'Piloto'),
+    'captures', jsonb_build_array(jsonb_build_object(
+      'id', p_cap, 'sha256', p_sha, 'spectrum', 'rgb', 'file_name', p_cap || '.jpg', 'sequence_index', 1,
+      'paths', jsonb_build_object('original', p_base || '/captures/' || p_cap || '/original.jpg'),
+      'width_px', 5280, 'height_px', 3956,
+      'gsd', jsonb_build_object('mm_px', 0.62, 'source', 'lrf', 'confidence', 'high'))),
+    'mosaics', '[]'::jsonb, 'findings', '[]'::jsonb);
+$$;
+create or replace function tests.ingest_error(p jsonb) returns jsonb language plpgsql as $$
+declare d text; m text; s text;
+begin
+  perform public.ingest_manifest(p);
+  return null;
+exception when others then
+  get stacked diagnostics d = pg_exception_detail, m = message_text, s = returned_sqlstate;
+  if s = '22023' and m = 'manifest_invalid' then
+    return d::jsonb;
+  end if;
+  return jsonb_build_object('sqlstate', s, 'message', m);
+end $$;
+grant execute on all functions in schema tests to anon, authenticated;
+
+select gen_random_uuid() as insp_new, gen_random_uuid() as insp_q, gen_random_uuid() as ci1, gen_random_uuid() as ci2,
+  gen_random_uuid() as ci3 \gset
+select :'org_a' || '/' || :'project_a' || '/' || :'insp_new' as base_new \gset
+select :'org_a' || '/' || :'project_a' || '/' || :'insp_q' as base_q \gset
+select :'org_a' || '/' || :'project_a' || '/' || :'insp_s' as base_s \gset
+select tests.put_object(:'base_new' || '/captures/' || :'ci1' || '/original.jpg');
+select tests.put_object(:'base_q' || '/captures/' || :'ci2' || '/original.jpg');
+select tests.put_object(:'base_s' || '/captures/' || :'ci3' || '/original.jpg');
+
+-- El flujo real crea la inspección antes de subir (Storage exige que exista); la ingesta hace upsert.
+insert into public.inspections (id, project_id, asset_id, kind) values (:'insp_new', :'project_a', :'asset_p1', 'wind_blade');
+select tests.login_as(:'tech_a');
+select is(tests.ingest_error(tests.manifest1(:'project_a', :'insp_new', :'asset_p1', :'base_new', :'ci1', repeat('7', 64))),
+  null, 'ingesta: turbina de P (catálogo, ligado al proyecto de A) aceptada');
+select is((select count(*) from public.captures where inspection_id = :'insp_new'), 1::bigint, 'ingesta: foto guardada');
+select ok(tests.ingest_error(tests.manifest1(:'project_a', :'insp_new', :'asset_q1', :'base_new', :'ci2', repeat('8', 64)))
+  @> '[{"path":"/inspection/asset_id","code":"asset_other_org"}]', 'ingesta: cambiar a una turbina de Q (no ligado): asset_other_org');
+select ok(tests.ingest_error(tests.manifest1(:'project_a', :'insp_q', :'asset_q1', :'base_q', :'ci2', repeat('8', 64)))
+  @> '[{"path":"/inspection/asset_id","code":"asset_other_org"}]', 'ingesta: inspección nueva en Q (no ligado): asset_other_org');
+select is(tests.ingest_error(tests.manifest1(:'project_a', :'insp_s', :'asset_s1', :'base_s', :'ci3', repeat('9', 64))),
+  null, 'ingesta: más fotos a la inspección vieja del parque desligado S');
+select is((select count(*) from public.captures where inspection_id = :'insp_s'), 1::bigint, 'ingesta: foto de S guardada');
+select tests.logout();
+
+-- 8. deletion_preview, rama asset_inspections con proyecto
+select tests.login_as(:'admin');
+select is(public.deletion_preview('asset_inspections', :'asset_p2', :'project_b') ->> 'organization', 'Org B',
+  'deletion_preview: turbina del catálogo en el proyecto de B, cliente B');
+select is((public.deletion_preview('asset_inspections', :'asset_p2', :'project_b') ->> 'inspections')::int, 1,
+  'deletion_preview: solo la inspección de B');
+select is((public.deletion_preview('asset_inspections', :'asset_s1', :'project_a') ->> 'inspections')::int, 1,
+  'deletion_preview: turbina de un parque desligado con inspección del proyecto se encuentra');
+select throws_ok(format('select public.deletion_preview(%L, %L, %L)', 'asset_inspections', :'asset_q1', :'project_a'),
+  'P0002', 'not_found', 'deletion_preview: turbina de un parque no ligado y sin inspecciones del proyecto: not_found');
+select is(public.deletion_preview('asset_inspections', :'asset_p2') ->> 'organization', 'NEXUS',
+  'deletion_preview sin proyecto: organización del activo');
 select tests.logout();
 
 select * from finish();
