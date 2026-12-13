@@ -15,6 +15,8 @@ const log = createLogger("portal.data");
 
 /** Conteo: entero no negativo. */
 const count = z.number().int().nonnegative();
+/** Saldo: entero que puede ser negativo (los excedentes confirmados lo dejan bajo cero a propósito). */
+const balance = z.number().int();
 
 /** Forma de `portal_client_credits(p_org)` (jsonb). */
 const PortalCreditsSchema = z.strictObject({
@@ -25,10 +27,10 @@ const PortalCreditsSchema = z.strictObject({
       license: z.strictObject({ package: z.enum(LICENSE_PACKAGES), status: z.enum(["active", "suspended", "finished"]) }).nullable(),
       contracted: count,
       confirmed: count,
-      available: count,
+      available: balance,
     }),
   ),
-  available_active: count,
+  available_active: balance,
 });
 export type PortalCredits = z.infer<typeof PortalCreditsSchema>;
 

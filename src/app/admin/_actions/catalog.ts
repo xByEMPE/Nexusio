@@ -75,7 +75,7 @@ export async function upsertSite(fd: FormData): Promise<ActionResult> {
     const { error: delSite } = await sb.from("sites").delete().eq("id", site.id);
     if (delSite) undone = false;
     if (!undone) {
-      return fail(`No se pudieron crear las máquinas y el parque «${row.name}» quedó sin ellas en el catálogo; edítalo para agregarlas o pide que se borre.`);
+      return fail(`No se pudo completar el alta y el parque «${row.name}» quedó incompleto en el catálogo; revísalo en Parques o pide que se borre.`);
     }
     const what = made.created.length > 0 ? "fallaron las especificaciones de las máquinas" : "no se pudieron crear sus máquinas";
     return fail(`No se pudo crear el parque: ${what}. No quedó nada guardado; vuelve a intentar.`);

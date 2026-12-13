@@ -427,6 +427,18 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
     }
     const activated = wasActive ? "" : " Se activó la cuenta.";
     let note = appendNote(loginNote, existingAccountNote("reuse"));
+    if (plan.kind === "manager_flies") {
+      // El Gerente sigue siendo Gerente (conserva su portal); la marca `flies` lo deja volar en los proyectos del cliente.
+      // Va antes del reenvío: si falla, no sale ningún correo.
+      const { data, error } = await sb
+        .from("organization_members")
+        .update({ flies: true })
+        .eq("organization_id", clientOrgId)
+        .eq("user_id", userId)
+        .eq("role", "client_manager")
+        .select("user_id");
+      if (error || !data?.length) return { error: `No se pudo marcar a ${person.email} como Gerente que vuela.` };
+    }
     // ¿Nunca aceptó la invitación? Se reenvía, igual que con un técnico pendiente (si no se puede consultar, no se reenvía).
     let resent: "sent" | "failed" | null = null;
     const { data: au } = await service.auth.admin.getUserById(userId);
@@ -442,16 +454,8 @@ async function run(sb: Sb, service: Service, v: FieldProjectInput): Promise<Fiel
     }
     const invitedNow = resent === "sent";
     if (plan.kind === "manager_flies") {
-      // El Gerente sigue siendo Gerente (conserva su portal); la marca `flies` lo deja volar en los proyectos del cliente.
-      const { data, error } = await sb
-        .from("organization_members")
-        .update({ flies: true })
-        .eq("organization_id", clientOrgId)
-        .eq("user_id", userId)
-        .eq("role", "client_manager")
-        .select("user_id");
-      if (error || !data?.length) return { error: `No se pudo marcar a ${person.email} como Gerente que vuela.` };
-      return { userId, invited: invitedNow, status: "reused", detail: `${resentText(person.email, resent) ?? `${person.email} es Gerente del cliente: también vuela.`}${activated}`, note };
+      const resentMsg = resentText(person.email, resent);
+      return { userId, invited: invitedNow, status: "reused", detail: `${resentMsg ? `${resentMsg} También vuela.` : `${person.email} es Gerente del cliente: también vuela.`}${activated}`, note };
     }
     return { userId, invited: invitedNow, status: "reused", detail: `${resentText(person.email, resent) ?? `${person.email} ya era piloto del cliente.`}${activated}`, note };
   };

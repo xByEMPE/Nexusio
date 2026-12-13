@@ -559,6 +559,38 @@ describe("createFieldProject: pilotos del cliente", () => {
     expect(r.ok && r.invited).toBe(true);
   });
 
+  it("Gerente del cliente con invitación pendiente: vuela, se reenvía y el detalle lo dice", async () => {
+    people([{ organization_id: CLIENT, user_id: MANAGER, role: "client_manager", flies: false }]);
+    const invite = pending();
+    const r = await createFieldProject(form({ technician_email: "gerente@cliente.com" }));
+    expect(r.ok).toBe(true);
+    expect(db.tables.organization_members!.find((x) => x.user_id === MANAGER)!.flies).toBe(true);
+    expect(invite).toHaveBeenCalledWith("gerente@cliente.com", { data: { full_name: "gerente" } });
+    expect(technicianStep(r).detail).toBe("La cuenta gerente@cliente.com aún no aceptó la invitación; se reenvió. También vuela.");
+    expect(r.ok && r.invited).toBe(true);
+  });
+
+  it("Gerente con invitación pendiente y falla marcar que vuela: no se reenvía el correo", async () => {
+    people([{ organization_id: CLIENT, user_id: MANAGER, role: "client_manager", flies: false }]);
+    const invite = pending();
+    const realFrom = db.from;
+    db.from = (t: string) => {
+      const b = realFrom(t);
+      if (t !== "organization_members") return b;
+      const upd = b.update.bind(b);
+      b.update = ((p: Row) => {
+        const u2 = upd(p);
+        u2.then = ((res: (v: unknown) => unknown) => Promise.resolve({ data: null, error: { code: "XX" } }).then(res)) as typeof u2.then;
+        return u2;
+      }) as typeof b.update;
+      return b;
+    };
+    m.createSessionClient.mockResolvedValue(db);
+    const r = await createFieldProject(form({ technician_email: "gerente@cliente.com" }));
+    expect(invite).not.toHaveBeenCalled();
+    expect(r.ok).toBe(false);
+  });
+
   it("reenvío fallido: el alta sigue con aviso", async () => {
     people([{ organization_id: CLIENT, user_id: PILOT, role: "client_pilot", flies: false }]);
     const invite = pending();

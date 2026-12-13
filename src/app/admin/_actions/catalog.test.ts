@@ -140,7 +140,7 @@ describe("upsertSite: parque del catálogo con sus máquinas", () => {
   const OTHER_ORG = "44444444-4444-4444-8444-444444444444";
 
   /** Doble que registra inserciones, actualizaciones y borrados; las inserciones de máquinas devuelven ids. */
-  function siteDb(opts: { catalog?: boolean; specsError?: { code: string } | null; assetsError?: { code: string } | null; siteDelError?: { code: string } | null } = {}) {
+  function siteDb(opts: { catalog?: boolean; specsError?: { code: string } | null; assetsError?: { code: string } | null; siteDelError?: { code: string } | null; assetsDelError?: { code: string } | null } = {}) {
     const calls: { table: string; op: string; payload?: unknown; filter?: unknown }[] = [];
     let n = 0;
     const from = (table: string) => ({
@@ -174,7 +174,7 @@ describe("upsertSite: parque del catálogo con sus máquinas", () => {
         },
         in: async (_k: string, v: unknown) => {
           calls.push({ table, op: "delete", filter: v });
-          return { error: null };
+          return { error: table === "assets" ? (opts.assetsDelError ?? null) : null };
         },
       }),
     });
@@ -260,7 +260,16 @@ describe("upsertSite: parque del catálogo con sus máquinas", () => {
     m.createSessionClient.mockResolvedValue(db);
     expect(await upsertSite(newSite({ machines: ROWS }))).toEqual({
       ok: false,
-      message: "No se pudieron crear las máquinas y el parque «La Ventosa» quedó sin ellas en el catálogo; edítalo para agregarlas o pide que se borre.",
+      message: "No se pudo completar el alta y el parque «La Ventosa» quedó incompleto en el catálogo; revísalo en Parques o pide que se borre.",
+    });
+  });
+
+  it("la reversa falla al borrar las máquinas", async () => {
+    const db = siteDb({ specsError: { code: "XX" }, assetsDelError: { code: "XX" } });
+    m.createSessionClient.mockResolvedValue(db);
+    expect(await upsertSite(newSite({ machines: ROWS }))).toEqual({
+      ok: false,
+      message: "No se pudo completar el alta y el parque «La Ventosa» quedó incompleto en el catálogo; revísalo en Parques o pide que se borre.",
     });
   });
 

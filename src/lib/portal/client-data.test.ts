@@ -129,7 +129,18 @@ describe("lectura del portal", () => {
   it.each([-1, 1.5])("conteo de créditos %s → error", async (n) => {
     ok({ ...CREDITS, projects: [{ ...LICENSED, confirmed: n }] });
     await expect(getPortalCredits(ORG)).resolves.toEqual({ status: "error" });
-    ok({ ...CREDITS, available_active: n });
+  });
+
+  it("saldo disponible negativo (excedentes) es válido", async () => {
+    ok({ ...CREDITS, projects: [{ ...LICENSED, available: -2 }], available_active: -2 });
+    const r = await getPortalCredits(ORG);
+    expect(r.status).toBe("ok");
+  });
+
+  it("saldo disponible no entero → error", async () => {
+    ok({ ...CREDITS, projects: [{ ...LICENSED, available: 1.5 }] });
+    await expect(getPortalCredits(ORG)).resolves.toEqual({ status: "error" });
+    ok({ ...CREDITS, available_active: 1.5 });
     await expect(getPortalCredits(ORG)).resolves.toEqual({ status: "error" });
   });
 
