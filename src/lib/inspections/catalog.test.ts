@@ -39,9 +39,9 @@ describe("siteLabel", () => {
 });
 
 describe("filterSites", () => {
-  it("sin búsqueda: orden alfabético, con límite", () => {
+  it("sin búsqueda: todos, en orden alfabético (sin límite)", () => {
     expect(filterSites(sites, "").map((s) => s.id)).toEqual(["3", "2", "4", "1"]);
-    expect(filterSites(sites, "  ", 2)).toHaveLength(2);
+    expect(filterSites(sites, "  ", 2)).toHaveLength(4);
   });
   it("busca por nombre, estado o municipio sin importar mayúsculas ni acentos", () => {
     expect(filterSites(sites, "OAXACA").map((s) => s.id)).toEqual(["2"]);
@@ -161,11 +161,18 @@ describe("mergeMachineLines", () => {
 });
 
 describe("searchSites total", () => {
-  it("informa cuántas coincidencias hubo antes de recortar", () => {
-    const many = Array.from({ length: 60 }, (_, i) => ({ name: `Parque ${i}`, state: "X", city: null }));
-    const r = searchSites(many, "", 50);
+  it("sin consulta devuelve todos los parques: 80 de 80, sin recortar", () => {
+    const many = Array.from({ length: 80 }, (_, i) => ({ name: `Parque ${i}`, state: "X", city: null }));
+    const r = searchSites(many, "");
+    expect(r.items).toHaveLength(80);
+    expect(r.total).toBe(80);
+    expect(searchSites(many, "   ", 50).items).toHaveLength(80);
+  });
+  it("con consulta filtra e informa cuántas coincidencias hubo antes de recortar", () => {
+    const many = Array.from({ length: 80 }, (_, i) => ({ name: `Parque ${i}`, state: "X", city: null }));
+    const r = searchSites(many, "parque", 50);
     expect(r.items).toHaveLength(50);
-    expect(r.total).toBe(60);
-    expect(searchSites(many, "parque 5", 50).total).toBe(15);
+    expect(r.total).toBe(80);
+    expect(searchSites(many, "parque 5", 50).total).toBe(17);
   });
 });

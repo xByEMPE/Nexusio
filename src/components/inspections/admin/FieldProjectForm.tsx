@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, useTransition, type FormEvent, type ReactNode } from "react";
 import { TextArea, TextInput } from "@/components/assessment/fields";
+import { DroneModelField } from "@/components/inspections/admin/DroneModelField";
 import { NEW_SITE, SiteCombobox } from "@/components/inspections/admin/SiteCombobox";
 import { Button } from "@/components/ui/Button";
 import { MAX_FIELD_STAFF } from "@/contracts/inspections-admin";
@@ -58,12 +59,15 @@ function Labeled({ label, hint, children }: { label: string; hint?: string; chil
 /** «Nuevo proyecto de campo»: un solo formulario que deja el proyecto, sus turbinas y el técnico listos. */
 export function FieldProjectForm({
   orgs,
+  initialOrgId,
   sites,
   catalogOrgId,
   action,
   loadMachines,
 }: {
   orgs: Org[];
+  /** Cliente preseleccionado (`?cliente=`); se ignora si no está en la lista. */
+  initialOrgId?: string;
   sites: PickerSite[];
   /** Organización dueña del catálogo NEXUS (null si no existe). */
   catalogOrgId: string | null;
@@ -71,7 +75,7 @@ export function FieldProjectForm({
   /** Carga (solo lectura, solo admin) las máquinas de un parque. */
   loadMachines: (siteId: string) => Promise<{ ok: true; machines: CatalogMachine[]; truncated: boolean } | { ok: false; message: string }>;
 }) {
-  const [orgChoice, setOrgChoice] = useState("");
+  const [orgChoice, setOrgChoice] = useState(() => (initialOrgId && orgs.some((o) => o.id === initialOrgId) ? initialOrgId : ""));
   const [siteChoice, setSiteChoice] = useState(NEW);
   const [turbines, setTurbines] = useState("");
   /** true mientras la lista de turbinas es la precargada del parque (sin que el usuario la haya tocado). */
@@ -347,7 +351,7 @@ export function FieldProjectForm({
               </Labeled>
             </div>
             <Labeled label="Dron (modelo)" hint="Se copia a los datos de campo de cada inspección nueva.">
-              <TextInput name="drone_model" maxLength={120} placeholder="DJI Matrice 300" />
+              <DroneModelField name="drone_model" />
             </Labeled>
           </div>
         </Section>

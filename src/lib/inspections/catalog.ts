@@ -16,7 +16,7 @@ export function catalogOrgSlug(env: Record<string, string | undefined> = process
 
 /** Máximo de máquinas que devuelve la carga de un parque (igual que MAX_FIELD_TURBINES; el mayor del catálogo tiene 142). */
 export const MAX_CATALOG_MACHINES = 300;
-/** Máximo de resultados que muestra el buscador de parques. */
+/** Máximo de resultados que muestra el buscador de parques al buscar (sin búsqueda se muestran todos). */
 export const MAX_SITE_SEARCH_RESULTS = 50;
 
 export type PickerSite = {
@@ -36,8 +36,9 @@ export function siteLabel(s: { name: string; state?: string | null; city?: strin
 
 /**
  * Filtra parques por nombre, estado o municipio (sin distinguir mayúsculas ni acentos; cada palabra de la búsqueda
- * debe aparecer en alguno de esos campos). Los nombres que empiezan con la búsqueda van primero. Sin búsqueda
- * devuelve los primeros por orden alfabético. `total` = coincidencias antes de recortar al límite.
+ * debe aparecer en alguno de esos campos). Los nombres que empiezan con la búsqueda van primero y se recorta a `limit`.
+ * Sin búsqueda devuelve todos por orden alfabético, sin recortar (la lista se desplaza). `total` = coincidencias antes
+ * de recortar.
  */
 export function searchSites<T extends { name: string; state?: string | null; city?: string | null }>(
   sites: T[],
@@ -46,7 +47,7 @@ export function searchSites<T extends { name: string; state?: string | null; cit
 ): { items: T[]; total: number } {
   const words = normalizeName(query).split(" ").filter(Boolean);
   const byName = (a: T, b: T) => a.name.localeCompare(b.name, "es");
-  if (words.length === 0) return { items: [...sites].sort(byName).slice(0, limit), total: sites.length };
+  if (words.length === 0) return { items: [...sites].sort(byName), total: sites.length };
   const q = words.join(" ");
   const scored: { site: T; starts: boolean }[] = [];
   for (const site of sites) {

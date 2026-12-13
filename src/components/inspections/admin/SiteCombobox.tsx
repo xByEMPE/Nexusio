@@ -55,6 +55,7 @@ export function SiteCombobox({
       ...own.items.map(toOption(GROUP_OWN)),
       ...cat.items.map(toOption(GROUP_CATALOG)),
     ];
+    // Sin búsqueda se listan todos los parques (la lista se desplaza); el aviso solo aparece al buscar.
     const notes = [own, cat].filter((r) => r.total > r.items.length).map((r) => `Mostrando ${r.items.length} de ${r.total}: escribe para filtrar.`);
     return { options: opts, clipped: notes };
   }, [ownSites, catalogSites, query]);
@@ -131,7 +132,7 @@ export function SiteCombobox({
           id={listId}
           role="listbox"
           aria-label="Parques"
-          className="absolute z-20 mt-1 max-h-72 w-full overflow-auto rounded-[2px] border border-border-strong bg-background-base py-1 shadow-lg"
+          className="absolute z-20 mt-1 max-h-72 w-full overflow-y-auto rounded-[2px] border border-border-strong bg-background-base py-1 shadow-lg"
         >
           {options.length === 0 && <li className="px-3.5 py-2 text-xs text-foreground-subtle">Sin resultados para «{query}».</li>}
           {clipped.map((c) => (
