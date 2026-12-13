@@ -18,12 +18,11 @@ export const FILTER_UTC_OFFSET = "-06:00";
 export type ActivityScope = "all" | "projects";
 
 /**
- * Qué parte del registro puede pedir cada rol: el admin todo (incluidos los eventos globales); el técnico solo
- * lo de proyectos que puede leer (la RLS lo vuelve a aplicar); servicio y clientes nada.
+ * Qué parte del registro puede pedir cada rol: solo el admin, todo (incluidos los eventos globales). Técnico,
+ * servicio y clientes nada (la RLS de `change_log` tampoco les da filas). La página exige además `isAdminEmail`.
  */
 export function activityScope(platformRole: string | null | undefined): ActivityScope | null {
   if (platformRole === "admin") return "all";
-  if (platformRole === "technician") return "projects";
   return null;
 }
 

@@ -32,9 +32,9 @@ function recorder() {
 }
 
 describe("autorización", () => {
-  it("admin ve todo, técnico solo proyectos, el resto nada", () => {
+  it("solo el admin ve el registro; técnico, servicio y clientes nada", () => {
     expect(activityScope("admin")).toBe("all");
-    expect(activityScope("technician")).toBe("projects");
+    expect(activityScope("technician")).toBeNull();
     expect(activityScope("service")).toBeNull();
     expect(activityScope(null)).toBeNull();
     expect(activityScope(undefined)).toBeNull();

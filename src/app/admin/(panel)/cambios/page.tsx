@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { LocalTime } from "@/components/inspections/admin/LocalTime";
+import { isAdminEmail } from "@/lib/admin-auth";
 import { adminRoutes } from "@/lib/admin/routes";
 import { requireStaff } from "@/lib/auth/viewer";
 import { ACTION_LABEL, ACTIONS, activityScope, ENTITY_GROUPS, filtersToParams, parseActivityFilters, type ActivityAction } from "@/lib/inspections/activity-log";
@@ -22,6 +23,8 @@ const FIELD =
 export default async function ActivityLogPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   assertInspectionsEnabled();
   const viewer = await requireStaff();
+  // Solo el dueño (mismo control que Solicitudes); para cualquier otro la página no existe
+  if (!isAdminEmail(viewer.user.email)) notFound();
   const scope = activityScope(viewer.platformRole);
   if (!scope) notFound();
   const sb = await createSessionClient();
