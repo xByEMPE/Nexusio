@@ -8,7 +8,7 @@ import { adminRoutes } from "@/lib/admin/routes";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled, deleteEnabled } from "@/lib/inspections/flag";
 import { INSPECTION_KIND_LABEL, INSPECTION_STATUS_LABEL } from "@/lib/inspections/labels";
-import { closedLabel } from "@/lib/inspections/upload-closure";
+import { canReopenUpload, closedLabel } from "@/lib/inspections/upload-closure";
 import { RequiredBladesForm } from "@/components/inspections/admin/RequiredBladesForm";
 import { ReopenUploadButton } from "@/components/inspections/admin/ReopenUploadButton";
 import { TH, TD } from "@/components/ui/table-classes";
@@ -91,7 +91,7 @@ export default async function ProjectInspectionsPage({ params }: { params: Promi
                     {closedAt && <div>{closedLabel(closedAt)}</div>}
                   </div>
                 </Link>
-                {closedAt && canEdit && <ReopenUploadButton projectId={project.id} inspectionId={i.id} turbineName={i.assets?.name ?? "la máquina"} />}
+                {canReopenUpload({ closedAt, status: i.status, canEdit }) && <ReopenUploadButton projectId={project.id} inspectionId={i.id} turbineName={i.assets?.name ?? "la máquina"} />}
                 {isAdmin && canDelete && (
                   <DeleteDialog
                     kind="asset_inspections"

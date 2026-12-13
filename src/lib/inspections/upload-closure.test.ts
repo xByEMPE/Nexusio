@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { closedLabel, closureErrorMessage, parseRequiredBlades } from "./upload-closure";
+import { canReopenUpload, closedLabel, closureErrorMessage, parseRequiredBlades } from "./upload-closure";
 
 describe("parseRequiredBlades", () => {
   it("lee A y C", () => {
@@ -26,5 +26,21 @@ describe("closureErrorMessage", () => {
     expect(closureErrorMessage("invalid_blades")).toBe("Marca al menos una pala.");
     expect(closureErrorMessage("otro")).toBe("No fue posible guardar el cambio.");
     expect(closureErrorMessage(undefined)).toBe("No fue posible guardar el cambio.");
+  });
+});
+
+describe("canReopenUpload", () => {
+  const closedAt = "2026-12-14T03:00:00Z";
+  it("cerrada, sin aprobar y con permiso: se ofrece", () => {
+    expect(canReopenUpload({ closedAt, status: "in_review", canEdit: true })).toBe(true);
+  });
+  it("aprobada: no se ofrece", () => {
+    expect(canReopenUpload({ closedAt, status: "approved", canEdit: true })).toBe(false);
+  });
+  it("abierta: no se ofrece", () => {
+    expect(canReopenUpload({ closedAt: undefined, status: "captured", canEdit: true })).toBe(false);
+  });
+  it("sin permiso: no se ofrece", () => {
+    expect(canReopenUpload({ closedAt, status: "captured", canEdit: false })).toBe(false);
   });
 });

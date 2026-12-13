@@ -19,6 +19,11 @@ export function closedLabel(iso: string): string {
   return `Carga cerrada el ${get("day")}/${get("month")}/${get("year")}`;
 }
 
+/** «Reabrir carga» se ofrece en una carga cerrada, con permiso, y nunca en una inspección aprobada. */
+export function canReopenUpload({ closedAt, status, canEdit }: { closedAt: string | undefined | null; status: string; canEdit: boolean }): boolean {
+  return Boolean(closedAt) && canEdit && status !== "approved";
+}
+
 export function closureErrorMessage(code: string | undefined): string {
   switch (code) {
     case "not_allowed":
