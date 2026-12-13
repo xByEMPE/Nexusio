@@ -494,6 +494,34 @@ def test_import_hides_turbines_already_in_workday(app, tmp_path):
     assert screen.machine_tree.selection() == ()
 
 
+TWO_PARKS = [
+    Asset("n1", "WTG-01", "captured", site_name="Parque Norte", closed=True),
+    Asset("n2", "WTG-02", None, site_name="Parque Norte"),
+    Asset("s1", "WTG-01", None, site_name="Parque Sur"),
+]
+
+
+def test_detected_closed_turbine_is_named_and_nothing_preselected(app, tmp_path):
+    """WTG-01 está en Parque Norte (cerrada) y en Parque Sur: la carpeta «Parque Norte/WTG01» no
+    propone la de Sur; dice que la de Norte ya está cerrada."""
+    cache_project(TWO_PARKS)
+    screen = import_folder(app, make_wtg(tmp_path / "Parque Norte" / "WTG01", FULL))
+    assert machine_rows(screen) == ["WTG-02", "WTG-01"]  # la de Sur se sigue ofreciendo
+    assert screen.machine_tree.selection() == ()
+    assert screen.detected_label.cget("text") == "WTG-01 (Parque Norte) ya está cerrada."
+
+
+def test_detected_turbine_already_in_workday_is_named_and_nothing_preselected(app, tmp_path):
+    assets = [Asset("n1", "WTG-01", None, site_name="Parque Norte"),
+              Asset("s1", "WTG-01", None, site_name="Parque Sur")]
+    cache_project(assets)
+    pending.save_status(tmp_path / "otra", "Parque Norte", "WTG-01", "ready",
+                        project_id="p1", asset_id="n1", user=USER)
+    screen = import_folder(app, make_wtg(tmp_path / "Parque Norte" / "WTG01", FULL))
+    assert machine_rows(screen) == ["WTG-01"] and screen.machine_tree.selection() == ()
+    assert screen.detected_label.cget("text") == "WTG-01 (Parque Norte) ya está en la jornada."
+
+
 def test_continue_requires_confirmation(app, tmp_path):
     screen = import_folder(app, make_wtg(tmp_path / "WTG-02", FULL))
     type_length(app, screen, "40")

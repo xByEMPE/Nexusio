@@ -37,3 +37,33 @@ def test_detect_ambiguous_number_selects_nothing():
 
 def test_detect_no_match():
     assert detect_turbine(Path("P/Torre"), "", [_a("1", "WTG-01")]) == Match(None, "")
+
+
+def test_known_park_folder_never_proposes_another_park():
+    """WTG-01 solo queda en Parque Sur (la de Norte no está en la lista): «Parque Norte/WTG01» no
+    propone la de Sur aunque sea la única candidata."""
+    m = detect_turbine(Path("Parque Norte/WTG01"), "", [_a("s", "WTG-01", "Parque Sur"), _a("n2", "WTG-02", "Parque Norte")])
+    assert m == Match(None, "")
+
+
+def test_known_park_folder_is_normalized():
+    assets = [_a("n", "WTG-01", "Parque Norte"), _a("s", "WTG-01", "Parque Sur")]
+    m = detect_turbine(Path("PARQUE_NORTE/WTG01"), "", assets)
+    assert m.asset.id == "n" and m.reason == "por nombre de carpeta y parque"
+
+
+def test_known_park_folder_falls_back_to_number_inside_the_park():
+    assets = [_a("s", "WTG-01", "Parque Sur"), _a("n", "T-01", "Parque Norte")]
+    m = detect_turbine(Path("Parque Norte/WTG01"), "", assets)
+    assert m.asset.id == "n" and m.reason.startswith("por número de turbina")
+
+
+def test_single_park_project_keeps_plain_reason():
+    assets = [_a("1", "WTG-01", "Parque Norte"), _a("2", "WTG-02", "Parque Norte")]
+    m = detect_turbine(Path("Parque Norte/WTG02"), "", assets)
+    assert m.asset.id == "2" and m.reason == "por nombre de carpeta"
+
+
+def test_unknown_parent_folder_still_matches_any_park():
+    m = detect_turbine(Path("Vuelos/WTG01"), "", [_a("s", "WTG-01", "Parque Sur")])
+    assert m.asset.id == "s"

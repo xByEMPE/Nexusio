@@ -27,24 +27,29 @@ def _asset_number(name: str) -> int | None:
     return g[-1] if g else None
 
 
-def detect_turbine(folder: Path, label: str, assets: list[Asset]) -> Match:
-    folder = Path(folder)
-    reason = "por nombre de carpeta"
-    cands: list[Asset] = []
+def _candidates(folder: Path, label: str, assets: list[Asset]) -> tuple[list[Asset], str]:
+    """Por nombre (carpeta y luego etiqueta) o, si no hay, por número de turbina."""
     for text in (folder.name, label):
         key = _norm(text)
         cands = [a for a in assets if key and _norm(a.name) == key]
         if cands:
-            break
-    if not cands:
-        reason = "por número de turbina"
-        nums = set(_groups(folder.name)) | set(_groups(label))
-        cands = [a for a in assets if _asset_number(a.name) in nums]
-    if len(cands) > 1:
-        park = _norm(folder.parent.name)
-        same = [a for a in cands if park and _norm(a.site_name) == park]
-        if len(same) == 1:
-            cands, reason = same, reason + " y parque"
+            return cands, "por nombre de carpeta"
+    nums = set(_groups(folder.name)) | set(_groups(label))
+    return [a for a in assets if _asset_number(a.name) in nums], "por número de turbina"
+
+
+def detect_turbine(folder: Path, label: str, assets: list[Asset]) -> Match:
+    """Máquina propuesta para la carpeta. Si la carpeta que la contiene se llama como un parque del
+    proyecto (normalizado), solo se buscan máquinas de ese parque: nunca se propone una de otro,
+    aunque sea la única candidata."""
+    folder = Path(folder)
+    park = _norm(folder.parent.name)
+    if park and any(_norm(a.site_name) == park for a in assets):
+        cands, reason = _candidates(folder, label, [a for a in assets if _norm(a.site_name) == park])
+        if len(_candidates(folder, label, assets)[0]) > len(cands):  # el parque descartó otras
+            reason += " y parque"
+    else:
+        cands, reason = _candidates(folder, label, assets)
     if len(cands) == 1:
         return Match(cands[0], reason)
     return Match(None, "")

@@ -4,7 +4,9 @@ encontradas y la foto _ID → máquina (detectada por el nombre y confirmada) �
 
 La lista «Máquina» sale de la lista del proyecto guardada en disco (se trabaja sin conexión): las
 turbinas no cerradas por NEXUS y que no están ya en la jornada del usuario con otra carpeta. La
-máquina propuesta sale de `detect_turbine` (carpeta y etiqueta); el piloto la confirma o elige otra.
+máquina propuesta sale de `detect_turbine` (carpeta y etiqueta) sobre TODAS las turbinas de la
+lista: si la detectada está cerrada o ya en la jornada, se dice y no se propone otra; el piloto la
+confirma o elige otra.
 Solo se continúa con la máquina completa: toda pala requerida con sus 4 caras.
 
 Viene de `_show_import_dialog` del original, sin parque/número de WTG/modelo (ya los da la
@@ -40,6 +42,8 @@ NO_MACHINES = ("No quedan máquinas por cargar en la lista del proyecto: las cer
                "que ya están en la jornada no se ofrecen.")
 PROJECT_TEXT = "Proyecto: {name}"
 DETECTED = "Detectada {reason}"
+DETECTED_CLOSED = "{machine} ya está cerrada."
+DETECTED_IN_WORKDAY = "{machine} ya está en la jornada."
 CONFIRM = "Es la máquina correcta"
 MIN_BLADE_LENGTH_M, MAX_BLADE_LENGTH_M = 5.0, 150.0
 INVALID_LENGTH = "Escribe la longitud de la pala en metros, entre 5 y 150 (por ejemplo 61,5)."
@@ -353,10 +357,19 @@ class ImportScreen(Screen):
         """Propone la máquina por el nombre de la carpeta y la etiqueta (salvo que el piloto ya
         haya elegido a mano)."""
         if self.wtg is not None and not self._manual:
-            match = detect_turbine(self.wtg.path, self.name_entry.get().strip(), self.offered)
-            self._detected = match.asset.id if match.asset is not None else None
-            self.detected_label.configure(
-                text=DETECTED.format(reason=match.reason) if self._detected else "")
+            # Sobre todas las turbinas: con la lista filtrada, la de otro parque con el mismo nombre
+            # quedaría como única candidata.
+            assets = self.cached.assets if self.cached is not None else []
+            match = detect_turbine(self.wtg.path, self.name_entry.get().strip(), assets)
+            found = match.asset
+            if found is not None and found.id not in {a.id for a in self.offered}:
+                self._detected = None  # cerrada o ya en la jornada: no se propone ninguna
+                text = (DETECTED_CLOSED if found.closed else DETECTED_IN_WORKDAY).format(machine=_machine_name(found))
+                self.detected_label.configure(text=text, foreground=TOKENS["caution"])
+            else:
+                self._detected = found.id if found is not None else None
+                self.detected_label.configure(text=DETECTED.format(reason=match.reason) if self._detected else "",
+                                              foreground=TOKENS["text_muted"])
             self._select(self._detected)
         self._update_continue()
 
@@ -457,3 +470,8 @@ class ImportScreen(Screen):
         from nexus_desktop.ui.screens.start import StartScreen
 
         self.app.show(StartScreen)
+
+
+def _machine_name(asset: Asset) -> str:
+    """«WTG-01 (Parque Norte)», o solo el nombre si no tiene parque."""
+    return f"{asset.name} ({asset.site_name})" if asset.site_name else asset.name
