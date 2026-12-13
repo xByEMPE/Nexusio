@@ -60,6 +60,15 @@ def test_blocked_status_text():
     assert pending.status_text("blocked") == "Bloqueada: la inspección se está eliminando en NEXUS"
 
 
+def test_workday_status_texts():
+    """Estados de «Subir todas»: cerrada por NEXUS, cuenta sin permiso y cierre rechazado."""
+    from nexus_desktop.nexus.projects import CLOSED_TEXT, NOT_ALLOWED_TEXT
+
+    assert pending.status_text("closed") == CLOSED_TEXT
+    assert pending.status_text("not_allowed") == NOT_ALLOWED_TEXT
+    assert pending.status_text("incomplete") == "NEXUS rechazó el cierre: faltan secciones."
+
+
 def test_pending_keeps_ids_and_user(tmp_path):
     """La jornada guarda los ids y el usuario (correo en minúsculas); quien escribe sin ids (la
     pantalla de subida) no los borra."""

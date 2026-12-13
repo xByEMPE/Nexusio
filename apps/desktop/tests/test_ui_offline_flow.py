@@ -376,11 +376,10 @@ def test_entry_of_another_account_is_not_uploaded(app, tmp_path):
     Path(pending._path(None)).write_text(json.dumps(raw), encoding="utf-8")
     app.session.login(USER, "x")
     app.show_initial()
-    select_pending(app, app.current)
-    app.current.upload_pending_button.invoke()
-    app.tasks.pump()
-    assert isinstance(app.current, StartScreen)
-    assert "otra cuenta" in app.current.status_label.cget("text")
+    # la jornada es de quien la armó: con otra cuenta no aparece ni se sube con «Subir todas»
+    assert pending_rows(app.current) == []
+    assert app.current.upload_all_button.instate(["disabled"])
+    assert [e.user for e in pending.load()] == ["otro@nexus.test"]  # sigue guardada para su dueño
 
 
 def test_legacy_entry_with_names_recovers_machine(app, tmp_path):

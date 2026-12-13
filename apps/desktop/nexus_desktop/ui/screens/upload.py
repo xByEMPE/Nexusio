@@ -14,9 +14,10 @@ las que estén; las que falten se avisan en el resumen y el orquestador las omit
 Reanudar: el índice local guarda lo ya subido, así que «Reintentar» o «Reanudar la subida»
 continúan sin duplicar. Si la sesión caduca, la app vuelve al login conservando `app.state`
 (carpeta, marcas, secciones, proyecto y turbina); tras entrar de nuevo se vuelve a esta pantalla.
-Cada subida sin terminar queda además en `storage.pending` (config.data_dir()/pending.json) para
-el panel «Inspecciones locales pendientes», y al empezar se guarda `{wtg}_inspeccion_lista.json`
-(storage/ready.py) para poder retomarla desde el Inicio aunque se cierre la app.
+Cada subida sin terminar queda además en la jornada (`storage.pending`, con el estado de
+`nexus.batch.outcome`), y al empezar se guarda `{wtg}_inspeccion_lista.json` (storage/ready.py)
+para poder retomarla desde el Inicio aunque se cierre la app. Una subida completa (y cerrada en
+NEXUS) sale de la jornada y la máquina queda cerrada en la lista guardada del proyecto.
 """
 from __future__ import annotations
 
@@ -29,11 +30,14 @@ from pathlib import Path
 from tkinter import ttk
 
 from nexus_desktop.config import resolve_exiftool
+from nexus_desktop.nexus.batch import outcome
 from nexus_desktop.nexus.builder import DIRECTIONS  # "unknown" no se envía al manifiesto
-from nexus_desktop.nexus.projects import InspectionError, InspectionLocked
+from nexus_desktop.nexus.projects import (CLOSED_TEXT, DELETING_TEXT, NOT_ALLOWED_TEXT, InspectionClosed,
+                                          InspectionDeleting, InspectionError, InspectionIncomplete,
+                                          InspectionLocked, UploadNotAllowed)
 from nexus_desktop.nexus.upload import StorageForbidden
 from nexus_desktop.nexus.uploader import PhotoInfo, StripInput, UploadPlan, UploadReport, upload_inspection
-from nexus_desktop.storage import pending, ready
+from nexus_desktop.storage import pending, project_cache, ready
 from nexus_desktop.storage.local_index import LocalIndex
 from nexus_desktop.ui.screens.base import Screen
 from nexus_desktop.ui.screens.results import gsd_counts_text
@@ -89,7 +93,14 @@ ERROR_TEXT: dict[str, str] = {
                         "a subir."),
     "nothing_to_upload": ("La carpeta no tiene fotos de palas ni foto _ID. "
                           "Qué hacer: revisa que elegiste la carpeta WTG correcta."),
+    "inspection_incomplete": (pending.status_text("incomplete") + " "
+                              "Qué hacer: revisa que la carpeta tenga las cuatro caras (LE, TE, PS, SS) de "
+                              "cada pala que pide NEXUS, vuelve a procesarla y súbela de nuevo."),
 }
+DELETING_MESSAGE = (f"{DELETING_TEXT} No reintentes: si necesitas volver a cargarla, pide a un "
+                    "administrador que termine o cancele la eliminación.")
+# Con estos fallos reintentar no sirve: solo se ofrece volver al inicio.
+TERMINAL = (InspectionLocked, StorageForbidden, InspectionClosed, UploadNotAllowed, InspectionDeleting)
 UNKNOWN_CODE_TEXT = ("Error no reconocido por esta versión de la app. "
                      "Qué hacer: actualiza la app; si se repite, avisa a soporte con esta lista.")
 
@@ -120,6 +131,14 @@ def error_explanation(code: str) -> str:
 def error_message(exc: Exception) -> str:
     """Texto en español de un fallo de la subida: nunca la traza ni el texto crudo de la
     excepción (podría llevar URLs o tokens), salvo los mensajes legibles de projects.py."""
+    if isinstance(exc, InspectionClosed):
+        return CLOSED_TEXT
+    if isinstance(exc, UploadNotAllowed):
+        return NOT_ALLOWED_TEXT
+    if isinstance(exc, InspectionDeleting):
+        return DELETING_MESSAGE
+    if isinstance(exc, InspectionIncomplete):
+        return incomplete_text(exc.missing)
     if isinstance(exc, (InspectionLocked, InspectionError, StorageForbidden)):
         return str(exc)
     if isinstance(exc, FileNotFoundError):
@@ -132,6 +151,12 @@ def error_message(exc: Exception) -> str:
         name = Path(exc.filename).name if exc.filename else "un archivo"
         return f"No se pudo leer o escribir {name} (permiso denegado). {RESUME_HINT}"
     return GENERIC_ERROR
+
+
+def incomplete_text(missing) -> str:
+    """NEXUS rechazó el cierre: el texto del estado y, si se saben, las caras que faltan."""
+    names = ", ".join(str(m) for m in missing or [])
+    return pending.status_text("incomplete") + (f" Faltan: {names}." if names else "")
 
 
 def usable_calibration(calibration: dict | None) -> dict | None:
@@ -346,19 +371,13 @@ class UploadScreen(Screen):
                     self._queue.put(("warning", index.load_warning, 0.0))
                 report = upload_inspection(plan, session, index, exiftool, self._report, cancel)
             except BaseException as exc:
-                self._mark_pending(folder, names, "blocked" if isinstance(exc, StorageForbidden) else "interrupted")
+                self._mark_pending(folder, names, outcome(None, exc))
                 raise
-            if any(e.get("code") == "inspection_deleting" for e in report.errors):
-                self._mark_pending(folder, names, "blocked")  # terminal: no se ofrece subir de nuevo
-            elif report.errors:
-                self._mark_pending(folder, names, "errors")
-            elif report.cancelled:
-                self._mark_pending(folder, names, "cancelled")
-            elif report.skipped.get("local_files"):  # algunas fotos no se subieron: no se olvida
-                self._mark_pending(folder, names, "partial")
-            else:
-                self._mark_pending(folder, names, None)
+            status = outcome(report, None)
+            self._mark_pending(folder, names, status)
+            if status is None:  # completa y cerrada en NEXUS
                 ready.mark_uploaded(folder)  # los datos se conservan; solo cambia su estado
+                self._mark_closed(names)
             return report
 
         self.run_async(work, self._done, self._failed)
@@ -377,6 +396,17 @@ class UploadScreen(Screen):
                                     user=user)
         except OSError:
             pass
+
+    @staticmethod
+    def _mark_closed(names: tuple[str, str, str, str, str]) -> None:
+        """La máquina subida queda cerrada en la lista guardada (ya no se ofrece al importar)."""
+        _project, _asset, project_id, asset_id, user = names
+        if not (user and project_id and asset_id):
+            return
+        try:
+            project_cache.mark_closed(user, project_id, asset_id)
+        except OSError as exc:
+            log.warning("No se pudo marcar la máquina como cerrada en la lista (%s)", type(exc).__name__)
 
     def _report(self, message: str, fraction: float) -> None:
         """Lo llama el orquestador desde el hilo de trabajo: solo encola."""
@@ -420,7 +450,7 @@ class UploadScreen(Screen):
         self._set_status(message, TOKENS["critical"])
         self._set_buttons(running=False)
         self.home_button.pack(side="right", padx=(0, 8), before=self.back_button)
-        if isinstance(exc, (InspectionLocked, StorageForbidden)):  # reintentar fallaría igual: solo volver
+        if isinstance(exc, TERMINAL):  # reintentar fallaría igual: solo volver
             self.upload_button.pack_forget()
         else:
             self._show_upload_button("Reintentar")
@@ -451,6 +481,9 @@ class UploadScreen(Screen):
             n = len(report.errors)
             text = (f"{NOT_COMPLETED}: {_count_label(n, 'error', 'errores')} (ver la tabla). "
                     "Lo ya subido queda guardado.")
+            incomplete = [e for e in report.errors if e.get("code") == "inspection_incomplete"]
+            if incomplete:  # todo se subió, pero NEXUS no aceptó cerrar la máquina
+                text = f"{incomplete_text(incomplete[0].get('missing'))} {text}"
             if report.cancelled:
                 text += " Además, se canceló antes de terminar."
             self._set_status(text, TOKENS["critical"])
@@ -516,8 +549,9 @@ class UploadScreen(Screen):
             return
         for err in errors:
             code = str(err.get("code") or "unknown")
+            text = incomplete_text(err.get("missing")) if code == "inspection_incomplete" else error_explanation(code)
             item = tree.insert("", "end", values=(err.get("blade") or "—", err.get("file") or "—",
-                                                  err.get("path") or "—", code, error_explanation(code)))
+                                                  err.get("path") or "—", code, text))
             self._error_rows[item] = code
         tree.configure(height=min(len(errors), 3))
         self.errors_frame.pack(fill="x", before=self.report_tree)

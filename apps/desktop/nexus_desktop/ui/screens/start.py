@@ -5,17 +5,20 @@ muestra el proyecto en curso (el último elegido por el último usuario) y la fe
 «Descargar lista» (con sesión; si no, antes el login) baja los proyectos donde puede cargar, se
 elige uno si hay varios y se guardan sus turbinas. Sin lista guardada no se puede importar.
 La máquina se elige al importar la carpeta; la sesión solo hace falta para descargar y subir.
-La lista muestra las máquinas de la jornada («Lista para subir») y las subidas a medias; «Subir»
-las reconstruye desde el archivo de su carpeta, con la máquina de la lista guardada, y abre la
-subida. «Quitar de la lista» solo borra la entrada: nunca toca las fotos, las tiras ni el JSON del
-técnico.
+La «Jornada» muestra las máquinas del último usuario («Lista para subir») y las subidas a medias
+(y las entradas anteriores, sin usuario); la jornada de otra cuenta no aparece. «Subir» reconstruye
+la elegida desde el archivo de su carpeta, con la máquina de la lista guardada, y abre la subida;
+«Subir todas» sube una tras otra las que tienen máquina (ui/screens/workday_upload.py). «Quitar de
+la lista» solo borra la entrada: nunca toca las fotos, las tiras ni el JSON del técnico.
 """
 from __future__ import annotations
 
+import functools
 import logging
 from pathlib import Path
 from tkinter import ttk
 
+from nexus_desktop.nexus.batch import workday_entries
 from nexus_desktop.nexus.projects import NO_PROJECTS_TEXT, Project, UploadNotAllowed, list_assets, list_projects
 from nexus_desktop.storage import pending, project_cache, ready
 from nexus_desktop.ui.screens.base import Screen
@@ -66,9 +69,11 @@ class StartScreen(Screen):
         box.pack(fill="both", expand=True, pady=(16, 0))
         head = ttk.Frame(box, style="Panel.TFrame", borderwidth=0, relief="flat")
         head.pack(fill="x")
-        ttk.Label(head, text="Inspecciones locales pendientes", style="Panel.TLabel").pack(side="left")
-        self.upload_pending_button = ttk.Button(head, text="Subir", style="Accent.TButton",
-                                                command=self._upload_pending)
+        ttk.Label(head, text="Jornada", style="Panel.TLabel").pack(side="left")
+        # «Subir todas»: las máquinas de la jornada con máquina elegida, una tras otra.
+        self.upload_all_button = ttk.Button(head, text="Subir todas", style="Accent.TButton",
+                                            command=self._upload_all)
+        self.upload_pending_button = ttk.Button(head, text="Subir", command=self._upload_pending)
         self.remove_pending_button = ttk.Button(head, text="Quitar de la lista", command=self._remove_pending)
         # Entradas sin JSON, o anteriores a la jornada (sin máquina): no se pueden subir, se reimportan.
         self.reimport_button = ttk.Button(head, text="Abrir carpeta para reimportar", command=self._reimport)
@@ -91,6 +96,7 @@ class StartScreen(Screen):
         self._on_discard = None
         self._no_data: set[str] = set()
         self._blocked: set[str] = set()
+        self._can_upload_all = False
         self.confirm_row = ttk.Frame(box, style="Panel.TFrame")
         self.discard_button = ttk.Button(self.confirm_row, text="Descartar y continuar",
                                          style="Danger.TButton", command=self._discard)
@@ -251,7 +257,9 @@ class StartScreen(Screen):
         self._no_data = set()
         self._blocked = set()  # inspección en eliminación: ni subir ni reimportar, solo quitar
         self._entries: dict[str, pending.PendingUpload] = {}
-        items = pending.load()
+        owner = self.app.workday_user().casefold()
+        # La jornada es de quien la armó: solo las del último usuario (y las anteriores, sin usuario).
+        items = [e for e in pending.load() if not e.user or e.user == owner]
         for entry in items:
             label = " · ".join(x for x in (entry.project, entry.asset) if x)
             has_data = ready.find_file(Path(entry.folder)) is not None
@@ -270,7 +278,9 @@ class StartScreen(Screen):
                 self._blocked.add(item)
             elif not has_data or not entry.asset_id:
                 self._no_data.add(item)
-        buttons = (self.remove_pending_button, self.reimport_button, self.upload_pending_button)
+        self._can_upload_all = bool(workday_entries(owner))  # alguna con máquina elegida y sus datos
+        buttons = (self.remove_pending_button, self.reimport_button, self.upload_pending_button,
+                   self.upload_all_button)
         for button in buttons:
             button.pack_forget()
         if items:
@@ -300,6 +310,8 @@ class StartScreen(Screen):
         self.upload_pending_button.state(["!disabled"] if has_data else ["disabled"])
         self.reimport_button.state(["!disabled"] if selected and not has_data and item not in self._blocked else ["disabled"])
         self.import_button.state(["disabled"] if busy or not self._has_list else ["!disabled"])
+        can_all = not busy and self._can_upload_all
+        self.upload_all_button.state(["!disabled"] if can_all else ["disabled"])
 
     def _set_status(self, text: str, error: bool = False) -> None:
         self.status_label.configure(text=text,
@@ -389,6 +401,23 @@ class StartScreen(Screen):
             self._set_status(str(exc) if isinstance(exc, ready.ReadyError) else LOAD_ERROR, error=True)
 
         self.run_async(lambda: ready.load_ready(Path(folder)), done, failed)
+
+    def _upload_all(self) -> None:
+        """«Subir todas»: lo procesado en memoria se guarda antes (queda en la jornada) y se abre la
+        subida de la jornada; sin sesión, antes el login (con el correo del dueño)."""
+        from nexus_desktop.ui.screens.workday_upload import WorkdayUploadScreen
+
+        owner = self.app.workday_user()
+        if not workday_entries(owner):
+            return
+
+        def proceed() -> None:
+            if self.app.logged_in:
+                self.app.show(WorkdayUploadScreen, owner=owner)
+            else:
+                self.app.show_login(next_screen=functools.partial(WorkdayUploadScreen, owner=owner), email=owner)
+
+        self._guard_current(proceed)
 
     def _reimport(self) -> None:
         """Entrada sin datos guardados: abre su carpeta en «Importar» para marcarla y procesarla otra vez."""

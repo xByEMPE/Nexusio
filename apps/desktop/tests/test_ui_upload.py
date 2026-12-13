@@ -13,19 +13,23 @@ import pytest
 
 from nexus_desktop.domain.reconstruction import PhotoResult, SectionResult
 from nexus_desktop.domain.wtg_folder import scan_wtg
-from nexus_desktop.nexus.projects import Asset, InspectionError, InspectionLocked, Project
+from nexus_desktop.nexus.projects import (CLOSED_TEXT, DELETING_TEXT, NOT_ALLOWED_TEXT, Asset, InspectionClosed,
+                                          InspectionDeleting, InspectionError, InspectionIncomplete, InspectionLocked,
+                                          Project, UploadNotAllowed)
 from nexus_desktop.nexus.session import SessionLost
 from nexus_desktop.nexus.uploader import UploadReport
-from nexus_desktop.storage import pending
+from nexus_desktop.storage import pending, project_cache, ready
 from nexus_desktop.ui.app import AppState
 from nexus_desktop.ui.screens import upload as upload_module
+from nexus_desktop.ui.screens import workday_upload as workday_module
 from nexus_desktop.ui.screens.login import LoginScreen
 from nexus_desktop.ui.screens.start import NO_DATA, StartScreen
 from nexus_desktop.ui.screens.upload import ERROR_TEXT, UploadScreen, build_upload_plan
 from nexus_desktop.ui.screens.verification import VerificationScreen
+from nexus_desktop.ui.screens.workday_upload import WorkdayUploadScreen
 from nexus_desktop.ui.theme import TOKENS
 from tests.test_ui_flow import all_texts, logged_in
-from tests.test_ui_import import make_wtg
+from tests.test_ui_import import ASSETS, PROJECT, USER, make_wtg
 
 REPO = Path(__file__).resolve().parents[3]
 SERVER_CODES = ["unsupported_version", "forbidden_project", "inspection_locked", "asset_other_org",
@@ -655,3 +659,200 @@ def test_close_during_upload_yes_cancels_and_exits_after_worker_stops(app, monke
         time.sleep(0.01)
     assert closed == [True] and not screen.running  # cerró cuando el hilo terminó el archivo en curso
     assert [p.status for p in pending.load()] == ["cancelled"]
+
+
+# --- cierre, licencia y cierre rechazado (Task 9) ------------------------------------------------
+
+@pytest.mark.parametrize("exc, expected", [(InspectionClosed(), CLOSED_TEXT), (UploadNotAllowed(), NOT_ALLOWED_TEXT)])
+def test_error_message_closed_and_not_allowed(exc, expected):
+    assert upload_module.error_message(exc) == expected
+
+
+def test_error_message_deleting_and_incomplete():
+    text = upload_module.error_message(InspectionDeleting(DELETING_TEXT))
+    assert "se está eliminando" in text and "Traceback" not in text
+    text = upload_module.error_message(InspectionIncomplete(["B-PS"]))
+    assert text.startswith(pending.status_text("incomplete")) and "B-PS" in text
+
+
+@pytest.mark.parametrize("exc, status, text", [(InspectionClosed(), "closed", CLOSED_TEXT),
+                                               (UploadNotAllowed(), "not_allowed", NOT_ALLOWED_TEXT)])
+def test_closed_or_not_allowed_is_terminal(app, monkeypatch, exc, status, text):
+    screen = run_upload(app, monkeypatch, FakeUpload(error=exc))
+    assert screen.status_label.cget("text") == text
+    assert screen.upload_button.winfo_manager() == ""  # reintentar fallaría igual: solo volver
+    assert screen.home_button.winfo_manager() != ""
+    assert [p.status for p in pending.load()] == [status]
+
+
+def test_incomplete_close_is_shown_and_kept(app, monkeypatch):
+    rep = ok_report(errors=[{"path": "/inspection", "code": "inspection_incomplete", "missing": ["B-PS"]}])
+    screen = run_upload(app, monkeypatch, FakeUpload(rep))
+    status = screen.status_label.cget("text")
+    assert "NEXUS rechazó el cierre: faltan secciones." in status and "B-PS" in status
+    assert "no reconocido" not in texts(app)
+    assert [p.status for p in pending.load()] == ["incomplete"]
+
+
+def test_complete_upload_marks_machine_closed_in_cached_list(app, monkeypatch):
+    project_cache.save("tec@nexus.test", app.state.project, [app.state.asset])
+    project_cache.set_last_user("tec@nexus.test", "p1")
+    run_upload(app, monkeypatch, FakeUpload())
+    assert pending.load() == []
+    assert project_cache.load("tec@nexus.test", "p1").assets[0].closed
+
+
+def test_retryable_warning_keeps_machine_in_workday(app, monkeypatch):
+    """La posición o el cierre no se guardaron: la máquina no está cerrada, sigue en la jornada."""
+    project_cache.save("tec@nexus.test", app.state.project, [app.state.asset])
+    project_cache.set_last_user("tec@nexus.test", "p1")
+    msg = "No se pudo cerrar la carga de la máquina en NEXUS; reintenta la subida."
+    run_upload(app, monkeypatch, FakeUpload(ok_report(warnings=[msg], retryable_warnings=[msg])))
+    assert [p.status for p in pending.load()] == ["interrupted"]
+    assert not project_cache.load("tec@nexus.test", "p1").assets[0].closed
+
+
+# --- Jornada: «Subir todas» ------------------------------------------------------------------------
+
+def make_workday(app, tmp_path, n=2, owner=USER):
+    """Jornada de `owner` con n máquinas procesadas y guardadas, y la lista del proyecto."""
+    from tests.test_ready import make_state
+
+    project_cache.save(owner, PROJECT, ASSETS)
+    project_cache.set_last_user(owner, PROJECT.id)
+    folders = []
+    for i in range(n):
+        state = make_state(tmp_path / "jornada", name=f"WTG {i + 1:02d}")
+        ready.save_ready(state)
+        pending.save_status(state.wtg.path, PROJECT.name, ASSETS[i].name, "ready", project_id=PROJECT.id,
+                            asset_id=ASSETS[i].id, user=owner)
+        folders.append(state.wtg.path)
+    app.state = AppState()
+    return folders
+
+
+def show_workday(app, monkeypatch, fake, owner=USER) -> WorkdayUploadScreen:
+    monkeypatch.setattr(workday_module, "upload_inspection", fake)
+    monkeypatch.setattr(workday_module, "resolve_exiftool", lambda: EXIFTOOL)
+    screen = app.show(WorkdayUploadScreen, owner=owner)
+    app.tasks.pump()
+    if screen.is_current:
+        screen._poll()
+    return screen
+
+
+def test_workday_requires_same_user(app, tmp_path, monkeypatch):
+    make_workday(app, tmp_path, owner="otro@nexus.test")  # la sesión es de tec@nexus.test
+    fake = FakeUpload()
+    screen = show_workday(app, monkeypatch, fake, owner="otro@nexus.test")
+    assert ("Esta jornada es de otro@nexus.test; inicia sesión con esa cuenta para subirla."
+            in screen.status_label.cget("text"))
+    assert fake.calls == [] and screen.upload_all_button.instate(["disabled"])
+    assert [p.status for p in pending.load()] == ["ready", "ready"]
+
+
+def test_workday_without_session_asks_to_log_in(app, tmp_path, monkeypatch):
+    make_workday(app, tmp_path)
+    app.session.email = None
+    fake = FakeUpload()
+    screen = show_workday(app, monkeypatch, fake)
+    assert fake.calls == [] and screen.upload_all_button.instate(["disabled"])
+    screen.login_button.invoke()
+    assert isinstance(app.current, LoginScreen)
+    login = app.current
+    login.password_entry.insert(0, "clave-secreta")
+    login.submit()
+    app.tasks.pump()
+    assert isinstance(app.current, WorkdayUploadScreen)  # tras entrar, de vuelta a la jornada
+    app.current._poll()
+    assert len(fake.calls) == 2
+
+
+def test_workday_uploads_all_with_progress(app, tmp_path, monkeypatch):
+    folders = make_workday(app, tmp_path, n=2)
+    fake = FakeUpload()
+    screen = show_workday(app, monkeypatch, fake)
+    assert [c["plan"].asset.id for c in fake.calls] == ["a1", "a2"]
+    assert not any(c["main_thread"] for c in fake.calls)  # fuera del hilo de Tk
+    assert [c["plan"].folder.path for c in fake.calls] == folders
+    assert "Subiendo 1 de 2: WTG-01" in screen.log_lines and "Subiendo 2 de 2: WTG-02" in screen.log_lines
+    assert [row[-1] for row in tree_rows(screen.tree)] == ["Subida", "Subida"]
+    assert screen.status_label.cget("text").startswith("Jornada subida")
+    assert pending.load() == []
+    assert all(a.closed for a in project_cache.load(USER, "p1").assets if a.id in ("a1", "a2"))
+    assert not screen.running and screen.home_button.instate(["!disabled"])
+
+
+def test_workday_closed_machine_stays_and_others_go_on(app, tmp_path, monkeypatch):
+    make_workday(app, tmp_path, n=2)
+    fake = FakeUpload(error=[InspectionClosed(), None])
+    screen = show_workday(app, monkeypatch, fake)
+    assert len(fake.calls) == 2
+    assert [row[-1] for row in tree_rows(screen.tree)] == [CLOSED_TEXT, "Subida"]
+    assert [(p.asset, p.status) for p in pending.load()] == [("WTG-01", "closed")]
+
+
+def test_workday_network_error_stops_and_explains(app, tmp_path, monkeypatch):
+    make_workday(app, tmp_path, n=2)
+    secret = RuntimeError("POST https://x.supabase.co/upload?token=eyJabc")
+    fake = FakeUpload(error=[secret, None])
+    screen = show_workday(app, monkeypatch, fake)
+    assert len(fake.calls) == 1
+    status = screen.status_label.cget("text")
+    assert "Subir todas" in status and "eyJabc" not in texts(app)
+    assert [p.status for p in pending.load()] == ["interrupted", "ready"]
+    assert screen.upload_all_button.instate(["!disabled"])  # se puede continuar
+    screen.upload_all_button.invoke()
+    app.tasks.pump()
+    screen._poll()
+    assert len(fake.calls) == 3 and pending.load() == []
+
+
+def test_workday_session_lost_goes_to_login(app, tmp_path, monkeypatch):
+    make_workday(app, tmp_path, n=2)
+    show_workday(app, monkeypatch, FakeUpload(error=[SessionLost("Sesión perdida"), None]))
+    assert isinstance(app.current, LoginScreen)
+    assert [p.status for p in pending.load()] == ["interrupted", "ready"]
+
+
+def test_start_lists_only_current_user_entries(app, tmp_path, monkeypatch):
+    folders = make_workday(app, tmp_path, n=1)  # último usuario: tec
+    other = tmp_path / "otra" / "WTG 09"
+    pending.save_status(other, "Parque Sur", "WTG-09", "ready", project_id="p9", asset_id="a9",
+                        user="otro@nexus.test")
+    legacy = Path("C:/Inspecciones/vieja/WTG 30")
+    pending.save_status(legacy, "Parque Norte", "WTG 30", "cancelled")  # anterior: sin usuario
+    start = app.show(StartScreen)
+    app.tasks.pump()
+    rows = tree_rows(start.pending_tree)
+    assert [r[1] for r in rows] == ["Parque Norte · WTG-01", "Parque Norte · WTG 30"]
+    assert "WTG-09" not in texts(app)  # la jornada de otra cuenta no aparece
+    assert start.upload_all_button.instate(["!disabled"])
+    monkeypatch.setattr(workday_module, "upload_inspection", FakeUpload())
+    monkeypatch.setattr(workday_module, "resolve_exiftool", lambda: EXIFTOOL)
+    start.upload_all_button.invoke()
+    app.tasks.pump()
+    screen = app.current
+    assert isinstance(screen, WorkdayUploadScreen)
+    screen._poll()
+    assert [p.asset for p in pending.load()] == ["WTG-09", "WTG 30"]  # solo se subió la de tec
+    assert folders[0] != other
+
+
+def test_start_upload_all_needs_an_entry_with_machine(app, tmp_path):
+    project_cache.set_last_user(USER, PROJECT.id)
+    app.state = AppState()
+    pending.save_status(Path("C:/Inspecciones/vieja/WTG 30"), "", "WTG 30", "ready")  # sin ids
+    start = app.show(StartScreen)
+    app.tasks.pump()
+    assert start.upload_all_button.instate(["disabled"])
+    assert start.upload_all_button.cget("text") == "Subir todas"
+
+
+def test_start_upload_all_without_session_goes_to_login(app, tmp_path):
+    make_workday(app, tmp_path, n=1)
+    app.session.email = None
+    start = app.show(StartScreen)
+    app.tasks.pump()
+    start.upload_all_button.invoke()
+    assert isinstance(app.current, LoginScreen)
