@@ -1,8 +1,8 @@
 begin;
 \ir helpers.psql
-select plan(28);
+select plan(35);
 
-select w ->> 'org_a' as org_a, w ->> 'project_a' as project_a, w ->> 'asset_a' as asset_a, w ->> 'asset_b' as asset_b,
+select w ->> 'org_a' as org_a, w ->> 'site_a' as site_a, w ->> 'project_a' as project_a, w ->> 'asset_a' as asset_a, w ->> 'asset_b' as asset_b,
   w ->> 'inspection_a' as inspection_a, w ->> 'admin' as admin, w ->> 'tech_a' as tech_a
 from (select tests.make_world() as w) s \gset
 
@@ -14,10 +14,13 @@ select tests.add_member(:'org_a', :'flyer_a', 'client_manager');
 update public.organization_members set flies = true where user_id = :'flyer_a';
 select tests.create_user('mgr_nofly_a@w.test') as mgr_nofly_a \gset
 select tests.add_member(:'org_a', :'mgr_nofly_a', 'client_manager');
+update public.organization_members set flies = true where user_id = :'mgr_nofly_a';
 select tests.create_user('pilot_free@w.test') as pilot_free \gset
 select tests.add_member(:'org_a', :'pilot_free', 'client_pilot');
 insert into public.project_assignments (project_id, user_id) values
-  (:'project_a', :'pilot_a'), (:'project_a', :'flyer_a');
+  (:'project_a', :'pilot_a'), (:'project_a', :'flyer_a'), (:'project_a', :'mgr_nofly_a');
+-- Pierde la marca flies: su asignación se borra sola (drop_member_assignments)
+update public.organization_members set flies = false where user_id = :'mgr_nofly_a';
 
 -- ---- can_pilot_upload ------------------------------------------------------------------------------------------
 -- Sin licencia
@@ -33,7 +36,7 @@ select is(private.can_pilot_upload(:'project_a'), true, 'piloto, licencia B acti
 select tests.login_as(:'flyer_a');
 select is(private.can_pilot_upload(:'project_a'), true, 'Gerente que vuela, licencia B active: sí');
 select tests.login_as(:'mgr_nofly_a');
-select is(private.can_pilot_upload(:'project_a'), false, 'Gerente que no vuela (no asignable): no');
+select is(private.can_pilot_upload(:'project_a'), false, 'Gerente que ya no vuela (flies = false): no');
 select tests.login_as(:'pilot_free');
 select is(private.can_pilot_upload(:'project_a'), false, 'piloto no asignado: no');
 select tests.logout();
@@ -41,6 +44,8 @@ select tests.logout();
 update public.licenses set status = 'finished' where project_id = :'project_a';
 select tests.login_as(:'pilot_a');
 select is(private.can_pilot_upload(:'project_a'), true, 'piloto, licencia B finished: sí');
+select tests.login_as(:'flyer_a');
+select is(private.can_pilot_upload(:'project_a'), true, 'Gerente que vuela, licencia B finished: sí');
 select tests.logout();
 
 update public.licenses set status = 'suspended' where project_id = :'project_a';
@@ -81,12 +86,21 @@ select throws_ok(format('update public.inspections set upload_closed_at = null w
   'P0001', 'upload_closure_protected', 'reabrir directo: P0001');
 select tests.logout();
 
+-- INSERT: el personal no crea una inspección ya cerrada
+insert into public.assets (organization_id, site_id, kind, name) values (:'org_a', :'site_a', 'wind_turbine', 'WTG-02');
+select tests.login_as(:'tech_a');
+select throws_ok(format($$insert into public.inspections (project_id, asset_id, kind, blade_length_m, upload_closed_at)
+  select %L, id, 'wind_blade', 61, now() from public.assets where name = 'WTG-02'$$, :'project_a'),
+  'P0001', 'upload_closure_protected', 'insert con upload_closed_at por técnico: P0001');
+select tests.logout();
+
 -- ---- Palas requeridas ------------------------------------------------------------------------------------------
 select is(private.required_blades(:'project_a', :'asset_a'), '{A,B,C}'::public.blade_position[], 'sin fila: {A,B,C}');
 select tests.login_as(:'tech_a');
 select lives_ok(format('select public.set_turbine_required_blades(%L, %L, %L)', :'project_a', :'asset_a', '{A,B}'),
   'técnico guarda {A,B}');
 select is(private.required_blades(:'project_a', :'asset_a'), '{A,B}'::public.blade_position[], 'required_blades devuelve {A,B}');
+select is((select count(*) from public.project_turbine_blades), 1::bigint, 'técnico ve la fila de project_turbine_blades');
 select lives_ok(format('select public.set_turbine_required_blades(%L, %L, %L)', :'project_a', :'asset_a', '{A,B,C}'),
   'técnico guarda {A,B,C}');
 select tests.logout();
@@ -103,6 +117,22 @@ select tests.login_as(:'pilot_a');
 select throws_ok(format('select public.set_turbine_required_blades(%L, %L, %L)', :'project_a', :'asset_a', '{A}'),
   '42501', 'not_allowed', 'piloto: not_allowed');
 select is((select count(*) from public.project_turbine_blades), 0::bigint, 'piloto no ve filas de project_turbine_blades');
+select tests.logout();
+
+-- ---- Borrar al usuario que cerró (FK on delete set null) -------------------------------------------------------
+select tests.create_user('closer@w.test') as closer \gset
+select lives_ok(format($$select set_config('nexus.upload_closure', 'on', true);
+  update public.inspections set upload_closed_by = %L where id = %L;
+  select set_config('nexus.upload_closure', 'off', true)$$, :'closer', :'inspection_a'), 'cierre atribuido al usuario');
+select upload_closed_at as closed_before from public.inspections where id = :'inspection_a' \gset
+delete from auth.users where id = :'closer';
+select is((select upload_closed_by from public.inspections where id = :'inspection_a'), null::uuid,
+  'borrar al usuario deja upload_closed_by nulo');
+select is((select upload_closed_at from public.inspections where id = :'inspection_a'), :'closed_before'::timestamptz,
+  'upload_closed_at no cambia');
+select tests.login_as(:'tech_a');
+select throws_ok(format('update public.inspections set upload_closed_at = null where id = %L', :'inspection_a'),
+  'P0001', 'upload_closure_protected', 'poner upload_closed_at en null directo sigue rechazado');
 select tests.logout();
 
 select * from finish();

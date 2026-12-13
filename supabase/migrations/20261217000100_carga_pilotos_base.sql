@@ -16,22 +16,23 @@ begin
   end if;
   if (tg_op = 'INSERT' and (new.upload_closed_at is not null or new.upload_closed_by is not null))
      or (tg_op = 'UPDATE' and (new.upload_closed_at is distinct from old.upload_closed_at
-                               or new.upload_closed_by is distinct from old.upload_closed_by)) then
+                               or (new.upload_closed_by is distinct from old.upload_closed_by
+                                   -- on delete set null de la FK (borrar al usuario): upload_closed_at no cambia
+                                   and new.upload_closed_by is not null))) then
     raise exception 'upload_closure_protected' using errcode = 'P0001';
   end if;
   return new;
 end $$;
 revoke execute on function private.guard_upload_closure() from public, anon;
-create trigger inspections_upload_closure_guard before insert or update on public.inspections
-  for each row execute function private.guard_upload_closure();
 
--- Las inspecciones de palas que ya traen datos quedan cerradas: NEXUS las reabre si hay que volver a cargar.
-select set_config('nexus.upload_closure', 'on', true);
+-- Las inspecciones de palas que ya traen datos quedan cerradas (antes de crear el trigger, sin depender de la sesión): NEXUS las reabre si hay que volver a cargar.
 update public.inspections i set upload_closed_at = now(), upload_closed_by = null
 where i.kind = 'wind_blade' and i.upload_closed_at is null
   and (i.status <> 'captured'
        or exists (select 1 from public.captures c where c.inspection_id = i.id));
-select set_config('nexus.upload_closure', 'off', true);
+
+create trigger inspections_upload_closure_guard before insert or update on public.inspections
+  for each row execute function private.guard_upload_closure();
 
 create or replace function private.inspection_upload_closed(p_id uuid) returns boolean
 language sql stable security definer set search_path = '' as $$
