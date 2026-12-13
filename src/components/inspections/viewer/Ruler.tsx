@@ -30,9 +30,9 @@ export function Ruler({ view, frame, estimated, bottom = 0 }: { view: ViewState;
           </g>
         ))}
       </svg>
-      <div className="absolute inset-x-0 top-1 text-center font-mono text-[9px] uppercase text-yellow-200">mm</div>
+      <div className="absolute inset-x-0 top-1 text-center font-mono text-[11px] uppercase text-yellow-200">mm</div>
       {estimated && (
-        <div className="absolute inset-x-0 bottom-1 px-1 text-center text-[9px] leading-tight text-yellow-200" data-testid="ruler-estimated">
+        <div className="absolute inset-x-0 bottom-1 px-1 text-center text-[11px] leading-tight text-yellow-200" data-testid="ruler-estimated">
           escala estimada
         </div>
       )}
@@ -63,9 +63,9 @@ export function BottomRuler({ view, gsd, estimated, left = 0 }: { view: ViewStat
           </g>
         ))}
       </svg>
-      <div className="absolute bottom-0.5 left-1 bg-black/60 px-0.5 font-mono text-[9px] uppercase text-yellow-200">mm</div>
+      <div className="absolute bottom-0.5 left-1 bg-black/60 px-0.5 font-mono text-[11px] uppercase text-yellow-200">mm</div>
       {estimated && (
-        <div className="absolute bottom-0.5 right-1 bg-black/60 px-0.5 text-[9px] leading-tight text-yellow-200" data-testid="bottom-ruler-estimated">
+        <div className="absolute bottom-0.5 right-1 bg-black/60 px-0.5 text-[11px] leading-tight text-yellow-200" data-testid="bottom-ruler-estimated">
           escala estimada
         </div>
       )}

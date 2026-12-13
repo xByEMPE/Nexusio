@@ -16,8 +16,8 @@
     --signal-critical: 4 100% 65%;
     --signal-caution: 39 77% 60%;
     --foreground: 0 0% 100%;
-    --foreground-muted: 0 0% 66%;
-    --foreground-subtle: 0 0% 53%;
+    --foreground-muted: 0 0% 78%;
+    --foreground-subtle: 0 0% 70%;
     /* Texto sobre fondos de acento (botón primario): blanco en ambos temas */
     --on-accent: 0 0% 100%;
     /* Fondo de botones con texto blanco: contraste AA (>= 4.5:1) */
@@ -42,6 +42,7 @@
     --signal-critical: 4 72% 48%;
     --signal-caution: 33 90% 36%;
     --foreground: 222 25% 8%;
+    /* Contraste sobre surface-layer (blanco): muted 7.9:1, subtle 6.0:1 (mínimo 4.5:1). */
     --foreground-muted: 220 9% 33%;
     --foreground-subtle: 220 8% 40%;
     --accent-button: 218 79% 48%;
