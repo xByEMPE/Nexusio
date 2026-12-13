@@ -6,8 +6,8 @@ calibración (en píxeles de la tira ORIGINAL: no se pre-escala, el orquestador 
 escala) y las fotos con radio, GSD y la dirección de captura.
 
 Todas las rutas son relativas a la carpeta WTG (separador «/»), así el archivo sobrevive a mover
-o renombrar la carpeta. No lleva sesión, proyecto ni turbina del servidor (se eligen al subir) ni
-credenciales. La escritura es atómica (temporal + reemplazo) y nunca borra datos del técnico.
+o renombrar la carpeta. No lleva sesión, proyecto ni turbina del servidor (la máquina elegida al
+importar va en la jornada, `pending.json`) ni credenciales. La escritura es atómica (temporal + reemplazo) y nunca borra datos del técnico.
 Al cargar se valida versión, tipos y que existan las tiras y las fotos; cualquier problema es un
 `ReadyError` con un mensaje en español.
 """
@@ -82,7 +82,7 @@ class ReadyInspection:
     wtg: object  # WtgFolder leída de nuevo de la carpeta
 
     def to_state(self):
-        """AppState con lo necesario para subir (sin proyecto ni turbina: se eligen al subir)."""
+        """AppState con lo necesario para subir (sin proyecto ni turbina: salen de la jornada)."""
         from nexus_desktop.ui.app import AppState
 
         state = AppState()
@@ -167,15 +167,21 @@ def save_ready(state) -> Path:
     return path
 
 
-def register_ready(state, keep_existing: bool = False) -> Path:
+def register_ready(state, keep_existing: bool = False, user: str = "") -> Path:
     """Guarda la inspección (`save_ready`) y la anota en la lista local (`pending.json`) como «Lista
-    para subir», con el nombre de la turbina. `keep_existing`: si la carpeta ya figura en la lista
-    (p. ej. con una subida interrumpida) se deja su estado. Puede lanzar ReadyError u OSError."""
+    para subir»: con el proyecto y la máquina elegidos al importar (nombres e ids) y el correo de
+    `user` (la jornada es de quien la armó); sin máquina, solo con el nombre de la turbina.
+    `keep_existing`: si la carpeta ya figura en la lista (p. ej. con una subida interrumpida) se deja
+    su estado. Puede lanzar ReadyError u OSError."""
     path = save_ready(state)
     folder = Path(state.wtg.path)
     if keep_existing and any(pending.key(e.folder) == pending.key(folder) for e in pending.load()):
         return path
-    pending.save_status(folder, "", state.turbine_name or folder.name, STATUS_READY)
+    project, asset = getattr(state, "project", None), getattr(state, "asset", None)
+    pending.save_status(folder, project.name if project is not None else "",
+                        asset.name if asset is not None else (state.turbine_name or folder.name), STATUS_READY,
+                        project_id=project.id if project is not None else "",
+                        asset_id=asset.id if asset is not None else "", user=user)
     return path
 
 

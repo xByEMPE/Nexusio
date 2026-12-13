@@ -1,5 +1,6 @@
-"""Flujo sin conexión: se procesa sin iniciar sesión; el login y el destino solo al subir, y la
-inspección procesada se puede guardar para subirla después (incluso tras reabrir la app)."""
+"""Flujo sin conexión: con la lista del proyecto descargada se procesa sin iniciar sesión; la
+máquina se elige al importar, el login solo al subir, y la máquina procesada se agrega a la jornada
+para subirla después (incluso tras reabrir la app)."""
 from __future__ import annotations
 
 import json
@@ -15,19 +16,19 @@ from nexus_desktop.storage import pending, ready
 from nexus_desktop.ui.app import AppState
 from nexus_desktop.ui.screens import processing as processing_module
 from nexus_desktop.ui.screens import upload as upload_module
-from nexus_desktop.ui.screens.destination import DestinationScreen
 from nexus_desktop.ui.screens.import_ import ImportScreen
 from nexus_desktop.ui.screens.login import LoginScreen
 from nexus_desktop.ui.screens.marking import MarkingScreen
 from nexus_desktop.ui.screens.processing import ProcessingScreen
 from nexus_desktop.ui.screens.results import ResultsScreen
-from nexus_desktop.ui.screens.start import NO_DATA, PATH_LIMIT, StartScreen
+from nexus_desktop.ui.screens.start import NO_DATA, NO_MACHINE, PATH_LIMIT, StartScreen
 from nexus_desktop.ui.screens.upload import UploadScreen, build_upload_plan, short_path
 from nexus_desktop.ui.screens.verification import VerificationScreen
 from tests.conftest import FakeClient
 from tests.test_ready import make_state
 from tests.test_ui_flow import TABLES, all_texts
-from tests.test_ui_import import make_wtg, type_length
+from tests.test_ui_import import (ASSETS, FULL, PROJECT, USER, cache_project, choose, confirm, make_wtg,
+                                  type_length)
 from tests.test_ui_processing import FakeReconstruct
 from tests.test_ui_upload import EXIFTOOL, FakeUpload, ok_report
 
@@ -36,6 +37,7 @@ from tests.test_ui_upload import EXIFTOOL, FakeUpload, ok_report
 def app(ui_app, monkeypatch):
     """App sin sesión (como al abrirla): con un Session real sobre un cliente falso, sin entrar."""
     ui_app.session = Session(FakeClient(TABLES))
+    cache_project()  # lista del proyecto ya descargada (en el APPDATA de la prueba)
     monkeypatch.setattr(upload_module, "resolve_exiftool", lambda: EXIFTOOL)
     monkeypatch.setattr(processing_module, "resolve_exiftool", lambda: EXIFTOOL)
     monkeypatch.setattr(processing_module, "load_segmenter", lambda: (None, None))
@@ -57,8 +59,10 @@ def login_through_screen(app, email="tec@nexus.test") -> None:
 
 
 def processed(app, tmp_path, name="WTG 25") -> AppState:
-    """Estado tras procesar: carpeta, longitud, secciones y tiras (sin sesión ni destino)."""
+    """Estado tras procesar: carpeta, longitud, secciones y tiras, con la máquina elegida al
+    importar (WTG-01 del proyecto en caché) y sin sesión."""
     state = make_state(tmp_path, name=name)
+    state.project, state.asset = PROJECT, ASSETS[0]
     app.state = state
     return state
 
@@ -81,8 +85,8 @@ def test_app_opens_on_start_without_login(app):
     assert "Sin conexión" in app.connection_label.cget("text")
     assert app.session_button.cget("text") == "Iniciar sesión"
     assert app.current.import_button.cget("text") == "Importar carpeta WTG"
-    assert app.current.import_button.instate(["!disabled"])  # sin proyecto ni turbina ni sesión
-    assert not hasattr(app.current, "project_combo")
+    assert app.current.import_button.instate(["!disabled"])  # con la lista descargada, sin sesión
+    assert app.current.download_button.cget("text") == "Descargar lista"
 
 
 def test_start_works_when_session_cannot_be_created(app):
@@ -123,61 +127,70 @@ def test_login_can_be_cancelled_back_to_start(app):
     assert isinstance(app.current, StartScreen) and not app.logged_in
 
 
-def test_logout_forgets_destination_but_keeps_work(app, tmp_path):
+def test_logout_keeps_work_and_machine(app, tmp_path):
+    """La máquina se eligió al importar (de la lista guardada), no con la sesión: cerrar sesión no
+    la olvida."""
     state = processed(app, tmp_path)
     app.session.login("tec@nexus.test", "x")
-    state.project, state.asset = Project("p1", "P", "o1"), Asset("a1", "A", None)
     app.show(StartScreen)
     app.session_button.invoke()
     app.tasks.pump()
     assert app.state is state and state.sections and state.wtg is not None
-    assert state.project is None and state.asset is None
+    assert state.project is PROJECT and state.asset is ASSETS[0]
 
 
-# --- importar: nombre de la turbina -------------------------------------------------------------
+# --- importar: etiqueta y máquina -------------------------------------------------------------
 
-def test_import_prefills_editable_turbine_name_from_folder(app, tmp_path):
-    folder = make_wtg(tmp_path / "Inspección Ñandú" / "WTG 25 (copia)", {"A": {"LE": 2}})
+def test_import_prefills_label_and_turbine_is_the_machine(app, tmp_path):
+    folder = make_wtg(tmp_path / "Inspección Ñandú" / "WTG 25 (copia)", FULL)
     screen = app.show(ImportScreen)
     screen.load_folder(folder)
     app.tasks.pump()
     assert screen.name_entry.get() == "WTG 25 (copia)"
+    assert screen.machine_tree.selection() == ()  # nada coincide con 25
+    choose(app, screen, "a2")
+    confirm(app, screen)
     type_length(app, screen, "61,5")
-    assert screen.continue_button.instate(["!disabled"])
-    screen.name_entry.delete(0, "end")
-    screen.name_entry.insert(0, "Turbina 7")
-    app.update()
     screen.continue_button.invoke()
     assert isinstance(app.current, MarkingScreen)
-    assert app.state.turbine_name == "Turbina 7" and app.state.blade_length_m == 61.5
-    assert "Turbina 7" in texts(app)
+    assert app.state.turbine_name == "WTG-02" and app.state.blade_length_m == 61.5
+    assert "WTG-02" in texts(app)
 
 
-def test_empty_turbine_name_blocks_continue(app, tmp_path):
+def test_label_redetects_machine_and_is_optional(app, tmp_path):
     screen = app.show(ImportScreen)
-    screen.load_folder(make_wtg(tmp_path / "WTG 1", {"A": {"LE": 2}}))
+    screen.load_folder(make_wtg(tmp_path / "Carpeta sin número", FULL))
     app.tasks.pump()
-    type_length(app, screen, "40")
-    assert screen.continue_button.instate(["!disabled"])
+    assert screen.machine_tree.selection() == ()
+    screen.name_entry.delete(0, "end")
+    screen.name_entry.insert(0, "WTG 2")
+    app.update()
+    assert screen.machine_tree.selection() == ("a2",)
+    assert screen.detected_label.cget("text") == "Detectada por número de turbina"
+    choose(app, screen, "a1")  # elegida a mano: escribir la etiqueta ya no la cambia
     screen.name_entry.delete(0, "end")
     app.update()
-    screen.update_continue()
-    assert screen.continue_button.instate(["disabled"])
-    assert "nombre" in screen.name_error.cget("text").lower()
+    assert screen.machine_tree.selection() == ("a1",)
+    confirm(app, screen)
+    type_length(app, screen, "40")
+    assert screen.continue_button.instate(["!disabled"])  # sin etiqueta: la máquina da el nombre
 
 
-def test_back_from_marking_keeps_turbine_name(app, tmp_path):
+def test_back_from_marking_keeps_machine(app, tmp_path):
     screen = app.show(ImportScreen)
-    screen.load_folder(make_wtg(tmp_path / "WTG 1", {"A": {"LE": 2}}))
+    screen.load_folder(make_wtg(tmp_path / "WTG-01", FULL))
     app.tasks.pump()
     type_length(app, screen, "40")
     screen.name_entry.delete(0, "end")
     screen.name_entry.insert(0, "Otra")
+    confirm(app, screen)
     screen.continue_button.invoke()
     app.tasks.pump()
     app.current._back()
     app.tasks.pump()
-    assert isinstance(app.current, ImportScreen) and app.current.name_entry.get() == "Otra"
+    assert isinstance(app.current, ImportScreen) and app.current.name_entry.get() == "WTG-01"
+    assert app.current.machine_tree.selection() == ("a1",)
+    assert app.current.confirm_check.instate(["selected"])
 
 
 # --- procesar sin sesión de principio a fin -----------------------------------------------------
@@ -187,9 +200,10 @@ def test_process_from_start_to_dialog_without_session(app, tmp_path, monkeypatch
     app.current.import_button.invoke()
     screen = app.current
     assert isinstance(screen, ImportScreen)
-    screen.load_folder(make_wtg(tmp_path / "WTG 25", {"A": {"LE": 3, "PS": 3}, "B": {"TE": 2}}))
+    screen.load_folder(make_wtg(tmp_path / "WTG-01", FULL))
     app.tasks.pump()
     type_length(app, screen, "40")
+    confirm(app, screen)
     screen.continue_button.invoke()
     app.tasks.pump()
     assert isinstance(app.current, MarkingScreen)
@@ -233,7 +247,7 @@ def test_finish_question_has_both_options_in_spanish(app, tmp_path):
     screen.continue_button.invoke()
     assert screen.finish_frame.winfo_manager() != ""
     assert screen.upload_now_button.cget("text") == "Subir ahora a NEXUS"
-    assert screen.save_later_button.cget("text") == "Guardar y subir después"
+    assert screen.add_workday_button.cget("text") == "Agregar a la jornada"
     joined = texts(app)
     assert "¿Qué quieres hacer con esta inspección?" in joined
     assert "Lista para subir" in joined
@@ -248,21 +262,22 @@ def test_terminar_stores_strips_for_upload(app, tmp_path):
     assert app.state.strips == {(s.blade, s.face): s.strip_path for s in sections}
 
 
-def test_save_for_later_writes_json_and_pending_ready_and_goes_home(app, tmp_path):
+def test_finish_adds_to_workday(app, tmp_path):
     screen = show_verification(app, tmp_path)
     folder = app.state.wtg.path
     original = build_plan(app.state)
     screen.continue_button.invoke()
-    screen.save_later_button.invoke()
+    screen.add_workday_button.invoke()
     app.tasks.pump()
 
     assert isinstance(app.current, StartScreen)
     assert (folder / "WTG25_inspeccion_lista.json").is_file()
     entries = pending.load()
-    assert [(e.folder, e.status, e.asset, e.project) for e in entries] == [
-        (str(folder), "ready", "WTG 25", "")]
+    assert [(e.folder, e.status, e.project, e.asset, e.project_id, e.asset_id, e.user) for e in entries] == [
+        (str(folder), "ready", "Parque Norte", "WTG-01", "p1", "a1", USER)]
     assert app.state.wtg is None and app.state.sections == []  # listo para otra carpeta
-    assert pending_rows(app.current) == [(shown(folder), "WTG 25", "Lista para subir")]
+    assert app.state.asset is None and app.state.project is PROJECT  # el proyecto sigue
+    assert pending_rows(app.current) == [(shown(folder), "Parque Norte · WTG-01", "Lista para subir")]
     assert not app.logged_in
 
     loaded = ready.load_ready(folder).to_state()
@@ -270,9 +285,10 @@ def test_save_for_later_writes_json_and_pending_ready_and_goes_home(app, tmp_pat
 
 
 def build_plan(state: AppState):
+    kept = state.project, state.asset
     state.project, state.asset = Project("p1", "Parque Norte", "o1"), Asset("a1", "WTG-01", None)
     plan = build_upload_plan(state)
-    state.project = state.asset = None
+    state.project, state.asset = kept
     return plan
 
 
@@ -284,14 +300,14 @@ def test_save_failure_is_shown_and_stays_in_dialog(app, tmp_path, monkeypatch):
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr("nexus_desktop.ui.screens.verification.ready.save_ready", boom)
-    screen.save_later_button.invoke()
+    screen.add_workday_button.invoke()
     assert app.current is screen and screen.finish_frame.winfo_manager() != ""
     message = screen.finish_error_label.cget("text")
-    assert "No se pudo guardar" in message and "No space" not in message
+    assert "No se pudo agregar la máquina a la jornada" in message and "No space" not in message
     assert pending.load() == [] and app.state.sections
 
 
-def test_upload_now_without_session_goes_to_login_then_destination(app, tmp_path):
+def test_upload_now_without_session_goes_to_login_then_upload(app, tmp_path):
     screen = show_verification(app, tmp_path)
     screen.continue_button.invoke()
     screen.upload_now_button.invoke()
@@ -299,111 +315,33 @@ def test_upload_now_without_session_goes_to_login_then_destination(app, tmp_path
     assert isinstance(app.current, LoginScreen)
     sections = app.state.sections
     login_through_screen(app)
-    assert isinstance(app.current, DestinationScreen)
-    assert app.state.sections is sections  # se conserva todo el trabajo
-    # por si se cierra la app antes de subir, queda como lista para subir
-    assert [e.status for e in pending.load()] == ["ready"]
-
-
-def test_upload_now_with_session_goes_straight_to_destination(app, tmp_path):
-    app.session.login("tec@nexus.test", "x")
-    screen = show_verification(app, tmp_path)
-    screen.continue_button.invoke()
-    screen.upload_now_button.invoke()
-    app.tasks.pump()
-    assert isinstance(app.current, DestinationScreen)
-
-
-# --- destino de la subida -----------------------------------------------------------------------
-
-def show_destination(app, tmp_path, name="WTG-02"):
-    app.session.login("tec@nexus.test", "x")
-    processed(app, tmp_path, name=name)
-    app.show_destination()
-    app.tasks.pump()
-    return app.current
-
-
-def pick(app, screen, index, asset_id=None):
-    screen.project_combo.current(index)
-    screen.project_combo.event_generate("<<ComboboxSelected>>")
-    app.tasks.pump()
-    if asset_id:
-        screen.asset_tree.selection_set(asset_id)
-        app.update()
-
-
-def test_destination_lists_projects_and_turbines_with_status(app, tmp_path):
-    screen = show_destination(app, tmp_path)
-    assert isinstance(screen, DestinationScreen)
-    assert list(screen.project_combo.cget("values")) == ["Parque Norte", "Parque Sur"]
-    pick(app, screen, 0)
-    rows = [tuple(screen.asset_tree.item(i, "values")) for i in screen.asset_tree.get_children()]
-    assert rows == [("WTG-01", "Capturada"), ("WTG-02", "Sin inspección")]
-    assert "Destino de la subida" in texts(app)
-    pick(app, screen, 1)
-    assert screen.asset_tree.get_children() == () and "no tiene turbinas" in screen.status_label.cget("text")
-
-
-def test_destination_preselects_turbine_matching_the_name(app, tmp_path):
-    screen = show_destination(app, tmp_path, name="WTG-02")
-    pick(app, screen, 0)
-    assert screen.asset_tree.selection() == ("a2",)
-    assert screen.upload_button.instate(["!disabled"])
-
-
-def test_upload_button_needs_project_and_turbine(app, tmp_path):
-    screen = show_destination(app, tmp_path, name="Sin coincidencia")
-    assert screen.upload_button.cget("text") == "Subir"
-    assert screen.upload_button.instate(["disabled"])
-    pick(app, screen, 0)
-    assert screen.upload_button.instate(["disabled"])
-    screen.asset_tree.selection_set("a1")
-    app.update()
-    assert screen.upload_button.instate(["!disabled"])
-    pick(app, screen, 1)  # cambiar de proyecto borra la turbina
-    assert screen.upload_button.instate(["disabled"])
-    pick(app, screen, 0, "a1")
-    screen.upload_button.invoke()
     assert isinstance(app.current, UploadScreen)
-    assert (app.state.project.id, app.state.asset.id) == ("p1", "a1")
+    assert app.state.sections is sections  # se conserva todo el trabajo
+    assert (app.state.project.id, app.state.asset.id) == ("p1", "a1")  # la máquina elegida al importar
+    # por si se cierra la app antes de subir, queda en la jornada con su máquina
+    assert [(e.status, e.asset_id, e.user) for e in pending.load()] == [("ready", "a1", USER)]
 
 
-def test_destination_back_returns_to_start_keeping_work(app, tmp_path):
-    screen = show_destination(app, tmp_path)
-    sections = app.state.sections
-    screen.back_button.invoke()
-    app.tasks.pump()
-    assert isinstance(app.current, StartScreen) and app.state.sections is sections
-    assert app.current.resume_button.winfo_manager() != ""  # «Continuar la subida de …»
-
-
-def test_destination_network_error_shows_retry(app, tmp_path):
+def test_upload_now_with_session_goes_straight_to_upload(app, tmp_path):
     app.session.login("tec@nexus.test", "x")
-    processed(app, tmp_path)
-    app.session.client.table_error = RuntimeError("timeout hacia 10.0.0.1")
-    app.show_destination()
+    screen = show_verification(app, tmp_path)
+    screen.continue_button.invoke()
+    screen.upload_now_button.invoke()
     app.tasks.pump()
-    screen = app.current
-    assert screen.status_label.cget("text").startswith("No se pudieron cargar los proyectos")
-    assert "10.0.0.1" not in screen.status_label.cget("text")
-    app.session.client.table_error = None
-    screen.retry_button.invoke()
-    app.tasks.pump()
-    assert list(screen.project_combo.cget("values")) == ["Parque Norte", "Parque Sur"]
+    assert isinstance(app.current, UploadScreen)
 
 
-def test_session_lost_in_destination_goes_back_to_login_then_destination(app, tmp_path):
-    app.session.login("tec@nexus.test", "x")
-    processed(app, tmp_path)
-    app.session.client.table_error = SessionLost("x")
-    app.show_destination()
-    app.tasks.pump()
+# --- reanudar la subida de lo que está en memoria -------------------------------------------------
+
+def test_resume_button_goes_to_upload_after_login(app, tmp_path):
+    state = processed(app, tmp_path)
+    app.show_initial()
+    start = app.current
+    assert start.resume_button.winfo_manager() != ""  # «Continuar la subida de …»
+    start.resume_button.invoke()
     assert isinstance(app.current, LoginScreen)
-    assert app.current.error_label.cget("text") == "La sesión caducó; inicia sesión de nuevo."
-    app.session.client.table_error = None
     login_through_screen(app)
-    assert isinstance(app.current, DestinationScreen) and app.state.sections
+    assert isinstance(app.current, UploadScreen) and app.state is state
 
 
 # --- lista de inspecciones locales --------------------------------------------------------------
@@ -411,7 +349,8 @@ def test_session_lost_in_destination_goes_back_to_login_then_destination(app, tm
 def save_for_later(app, tmp_path, name="WTG 25"):
     state = processed(app, tmp_path, name=name)
     ready.save_ready(state)
-    pending.save_status(state.wtg.path, "", state.turbine_name, "ready")
+    pending.save_status(state.wtg.path, "Parque Norte", "WTG-01", "ready", project_id="p1", asset_id="a1",
+                        user=USER)
     original = build_plan(state)
     app.state = AppState()  # como al cerrar y volver a abrir la app
     return state.wtg.path, original
@@ -427,7 +366,7 @@ def test_start_lists_ready_and_old_partial_entries(app, tmp_path):
     pending.save_status(tmp_path / "vieja", "Parque Norte", "WTG-01", "interrupted")
     app.show_initial()
     assert pending_rows(app.current) == [
-        (shown(folder), "WTG 25", "Lista para subir"),
+        (shown(folder), "Parque Norte · WTG-01", "Lista para subir"),
         (shown(tmp_path / "vieja"), "Parque Norte · WTG-01", NO_DATA)]  # sin JSON: no se puede subir
     assert app.current.upload_pending_button.instate(["disabled"])
     select_pending(app, app.current)  # «Lista para subir»
@@ -459,14 +398,9 @@ def test_reopen_and_upload_from_list_rebuilds_identical_plan(app, tmp_path, monk
     app.current.upload_pending_button.invoke()
     app.tasks.pump()
     assert isinstance(app.current, LoginScreen)  # sin sesión: primero el login
-    login_through_screen(app)
-    dest = app.current
-    assert isinstance(dest, DestinationScreen)
-    pick(app, dest, 0, "a1")
     fake = FakeUpload()
     monkeypatch.setattr(upload_module, "upload_inspection", fake)
-    dest.upload_button.invoke()
-    app.tasks.pump()
+    login_through_screen(app)
     up = app.current
     assert isinstance(up, UploadScreen)
     up.upload_button.invoke()
@@ -488,8 +422,25 @@ def test_upload_from_list_with_session_skips_login(app, tmp_path):
     select_pending(app, app.current)
     app.current.upload_pending_button.invoke()
     app.tasks.pump()
-    assert isinstance(app.current, DestinationScreen)
+    assert isinstance(app.current, UploadScreen)  # la máquina sale de la jornada y la lista guardada
     assert app.state.sections and app.state.turbine_name == "WTG 25"
+    assert (app.state.project, app.state.asset) == (PROJECT, ASSETS[0])
+
+
+def test_legacy_ready_entry_without_machine_offers_reimport(app, tmp_path):
+    state = processed(app, tmp_path)
+    ready.save_ready(state)
+    pending.save_status(state.wtg.path, "", "WTG 25", "ready")  # anterior a la jornada: sin máquina
+    app.state = AppState()
+    app.show_initial()
+    start = app.current
+    assert pending_rows(start) == [(shown(state.wtg.path), "WTG 25", NO_MACHINE)]
+    select_pending(app, start)
+    assert start.upload_pending_button.instate(["disabled"])
+    assert start.reimport_button.instate(["!disabled"])
+    start.reimport_button.invoke()
+    app.tasks.pump()
+    assert isinstance(app.current, ImportScreen) and app.current.wtg.path == state.wtg.path
 
 
 def test_missing_photo_gives_clear_message_and_stays_on_start(app, tmp_path):
@@ -587,12 +538,16 @@ def test_interrupted_upload_becomes_resumable_from_list(app, tmp_path, monkeypat
     select_pending(app, app.current)
     app.current.upload_pending_button.invoke()
     app.tasks.pump()
-    assert isinstance(app.current, DestinationScreen)
+    assert isinstance(app.current, UploadScreen)
 
 
 def test_new_screens_are_spanish(app, tmp_path):
-    show_destination(app, tmp_path)
+    app.show_initial()
     joined = texts(app)
+    screen = app.show(ImportScreen)
+    screen.load_folder(make_wtg(tmp_path / "WTG-02", FULL))
+    app.tasks.pump()
+    joined += texts(app)
     for banned in ("VND", "VIND", "Hermes", "Upload", "Login", "Destination", "Ready"):
         assert banned not in joined
 
@@ -680,7 +635,7 @@ def test_upload_from_list_with_unsaveable_current_work_can_cancel_or_discard(app
     start.upload_pending_button.invoke()
     app.tasks.pump()
     start.discard_button.invoke()
-    assert isinstance(app.current, DestinationScreen) and app.state.wtg.path == folder
+    assert isinstance(app.current, UploadScreen) and app.state.wtg.path == folder
 
 
 def test_old_entries_without_saved_data_are_marked_and_offer_reimport(app, tmp_path):
@@ -771,14 +726,14 @@ def test_escape_works_from_any_focus_while_panel_is_open(app, tmp_path):
 def test_kp_enter_is_bound_on_every_panel_button(app, tmp_path):
     # Tk en Windows no genera KP_Enter con event_generate: se comprueba que el enlace existe.
     screen = finish_panel(app, tmp_path)
-    for button in (screen.upload_now_button, screen.save_later_button, screen.keep_reviewing_button):
+    for button in (screen.upload_now_button, screen.add_workday_button, screen.keep_reviewing_button):
         assert button.bind("<KP_Enter>") and button.bind("<Return>")
 
 
 def test_enter_activates_the_focused_button_not_always_the_first(app, tmp_path):
     screen = finish_panel(app, tmp_path)
     folder = app.state.wtg.path
-    key(app, screen.save_later_button, "<Return>")
+    key(app, screen.add_workday_button, "<Return>")
     app.tasks.pump()
     assert isinstance(app.current, StartScreen)  # «Guardar», no «Subir ahora»
     assert ready.find_file(folder) is not None
@@ -797,7 +752,7 @@ def test_widgets_behind_the_panel_cannot_take_focus_and_are_restored(app, tmp_pa
     before = (str(tree.cget("takefocus")), str(canvas.cget("takefocus")))
     screen.continue_button.invoke()
     assert str(tree.cget("takefocus")) == "0" and str(canvas.cget("takefocus")) == "0"
-    for button in (screen.upload_now_button, screen.save_later_button, screen.keep_reviewing_button):
+    for button in (screen.upload_now_button, screen.add_workday_button, screen.keep_reviewing_button):
         assert str(button.cget("takefocus")) != "0"
     screen._hide_finish()
     assert (str(tree.cget("takefocus")), str(canvas.cget("takefocus"))) == before
@@ -805,7 +760,7 @@ def test_widgets_behind_the_panel_cannot_take_focus_and_are_restored(app, tmp_pa
 
 def test_tab_stays_inside_the_panel(app, tmp_path):
     screen = finish_panel(app, tmp_path)
-    inside = {screen.upload_now_button, screen.save_later_button, screen.keep_reviewing_button}
+    inside = {screen.upload_now_button, screen.add_workday_button, screen.keep_reviewing_button}
     app.deiconify()
     try:
         app.update()

@@ -1,12 +1,14 @@
 """Subidas sin terminar que conoce la app (config.data_dir()/pending.json).
 
 Lista pequeña por usuario de Windows para el panel «Inspecciones locales pendientes» del inicio.
-La escribe el final de la verificación («Guardar y subir después»: `ready`, «Lista para subir», con
-el nombre de la turbina en `asset` y `project` vacío), la pantalla de subida al empezar
+La escribe el final de la verificación («Agregar a la jornada»: `ready`, «Lista para subir», con los
+nombres y los ids del proyecto y la máquina elegidos al importar y el correo del usuario en
+minúsculas: la jornada es de quien la armó), la pantalla de subida al empezar
 (`in_progress`) y al terminar (completa: se quita; si no,
 `cancelled`, `errors`, `interrupted`, `blocked` (inspección en eliminación o sin permiso: no se
-reintenta) o `partial` si se omitieron fotos dañadas). Solo guarda la ruta de la carpeta WTG, los nombres del
-proyecto y la turbina, el estado y la fecha: nunca tokens ni datos de la sesión. El avance real
+reintenta) o `partial` si se omitieron fotos dañadas). Solo guarda la ruta de la carpeta WTG, los nombres
+y los ids del proyecto y la turbina, el correo, el estado y la fecha: nunca tokens ni datos de la
+sesión. Las entradas anteriores (sin ids ni correo) se leen con esos campos vacíos. El avance real
 de la subida está en el índice de la carpeta (storage/local_index.py).
 """
 from __future__ import annotations
@@ -30,7 +32,7 @@ STATUS_TEXT = {
     "partial": "Algunas fotos no se subieron",
     "blocked": "Bloqueada: la inspección se está eliminando en NEXUS",
 }
-_FIELDS = ("folder", "project", "asset", "status", "updated_at")
+_FIELDS = ("folder", "project", "asset", "status", "updated_at", "project_id", "asset_id", "user")
 _lock = threading.Lock()  # la escriben el hilo de Tk y el de la subida
 
 
@@ -41,6 +43,9 @@ class PendingUpload:
     asset: str
     status: str
     updated_at: str
+    project_id: str = ""
+    asset_id: str = ""
+    user: str = ""  # correo en minúsculas de quien la agregó a la jornada
 
 
 def status_text(status: str) -> str:
@@ -78,14 +83,20 @@ def load(base_dir: Path | None = None) -> list[PendingUpload]:
         return _read(_path(base_dir))
 
 
-def save_status(folder: Path, project: str, asset: str, status: str, base_dir: Path | None = None) -> None:
-    """Crea o actualiza la entrada de `folder` (se conserva su lugar en la lista)."""
+def save_status(folder: Path, project: str, asset: str, status: str, base_dir: Path | None = None, *,
+                project_id: str = "", asset_id: str = "", user: str = "") -> None:
+    """Crea o actualiza la entrada de `folder` (se conserva su lugar en la lista). Los ids y el
+    usuario vacíos conservan los ya guardados (la pantalla de subida escribe sin ellos)."""
     path = _path(base_dir)
-    entry = PendingUpload(str(folder), project, asset, status, datetime.now().isoformat(timespec="seconds"))
+    entry = PendingUpload(str(folder), project, asset, status, datetime.now().isoformat(timespec="seconds"),
+                          project_id, asset_id, user.casefold())
     with _lock:
         items = _read(path)
         for n, item in enumerate(items):
             if key(item.folder) == key(folder):
+                entry.project_id = entry.project_id or item.project_id
+                entry.asset_id = entry.asset_id or item.asset_id
+                entry.user = entry.user or item.user
                 items[n] = entry
                 break
         else:

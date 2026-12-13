@@ -319,7 +319,9 @@ class UploadScreen(Screen):
             return
         self._cancel = threading.Event()
         cancel, session = self._cancel, self.app.session
-        folder, names = plan.folder.path, (plan.project.name, plan.asset.name)
+        # Nombres e ids del proyecto y la máquina, y el usuario: la entrada de la jornada no los pierde.
+        folder = plan.folder.path
+        names = (plan.project.name, plan.asset.name, plan.project.id, plan.asset.id, self.app.workday_user())
         try:  # lo procesado queda en la carpeta: si la subida se interrumpe se puede retomar desde el Inicio
             ready.save_ready(state)
         except ready.SAVE_ERRORS as exc:
@@ -363,14 +365,16 @@ class UploadScreen(Screen):
         self._schedule_poll()
 
     @staticmethod
-    def _mark_pending(folder: Path, names: tuple[str, str], status: str | None) -> None:
+    def _mark_pending(folder: Path, names: tuple[str, str, str, str, str], status: str | None) -> None:
         """Actualiza la lista local de subidas sin terminar (None: completa, se quita). Un fallo
         al escribirla no detiene la subida: la lista solo es una ayuda."""
         try:
             if status is None:
                 pending.remove(folder)
             else:
-                pending.save_status(folder, names[0], names[1], status)
+                project, asset, project_id, asset_id, user = names
+                pending.save_status(folder, project, asset, status, project_id=project_id, asset_id=asset_id,
+                                    user=user)
         except OSError:
             pass
 

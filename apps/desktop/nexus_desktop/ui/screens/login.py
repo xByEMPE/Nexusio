@@ -71,7 +71,7 @@ class LoginScreen(Screen):
         self.password_entry.delete(0, "end")  # no queda en el widget tras el intento
         self._set_busy(True)
         session = self.app.session
-        self.run_async(lambda: session.login(email, password), self._logged_in, self._failed)
+        self.run_async(lambda: session.login(email, password), lambda _r: self._logged_in(email), self._failed)
 
     def _set_busy(self, busy: bool) -> None:
         flag = ["disabled"] if busy else ["!disabled"]
@@ -80,9 +80,11 @@ class LoginScreen(Screen):
         self.error_label.configure(text="Iniciando sesión…" if busy else "",
                                    foreground=TOKENS["text_muted"] if busy else TOKENS["critical"])
 
-    def _logged_in(self, _result) -> None:
+    def _logged_in(self, email: str) -> None:
         from nexus_desktop.ui.screens.start import StartScreen
 
+        # La lista del proyecto y la jornada son de este usuario (también sin conexión después).
+        self.app.remember_user(getattr(self.app.session, "email", None) or email)
         self.app.show(self.next_screen or StartScreen)
 
     def _cancel(self) -> None:

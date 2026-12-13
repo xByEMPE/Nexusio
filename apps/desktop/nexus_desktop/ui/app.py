@@ -16,6 +16,7 @@ from nexus_desktop.domain.marking import MarkingState
 from nexus_desktop.domain.wtg_folder import WtgFolder
 from nexus_desktop.nexus.projects import Asset, Project
 from nexus_desktop.nexus.session import Session
+from nexus_desktop.storage import project_cache
 from nexus_desktop.ui import theme
 from nexus_desktop.ui.screens.base import Screen
 from nexus_desktop.ui.threading import TaskRunner
@@ -48,11 +49,12 @@ log = logging.getLogger(__name__)
 class AppState:
     """Lo elegido y calculado a lo largo del flujo (lo comparten las pantallas)."""
     wtg: WtgFolder | None = None
+    # Proyecto y máquina: salen de la lista del proyecto guardada en disco y se fijan al importar la
+    # carpeta (se trabaja sin conexión; el servidor no interviene hasta la subida).
     project: Project | None = None
     asset: Asset | None = None
     blade_length_m: float | None = None
-    # Nombre/etiqueta de la turbina para trabajar sin conexión (sale del nombre de la carpeta y se
-    # puede editar); el servidor no interviene hasta la subida (project/asset).
+    # Nombre de la turbina: al importar pasa a ser el de la máquina confirmada (asset.name).
     turbine_name: str = ""
     marks: MarkingState | None = None  # punta y raíz de las secciones de `wtg`
     # Tiras para la subida: {(pala, cara): ruta}; las fija la verificación.
@@ -66,7 +68,7 @@ class AppState:
         self.wtg, self.marks, self.blade_length_m = None, None, None
         self.turbine_name = ""
         self.strips, self.sections = {}, []
-        self.asset = None  # el destino de la próxima carpeta se elige al subirla
+        self.asset = None  # la máquina es de la carpeta; el proyecto se conserva para la siguiente
 
     def title_parts(self) -> list[str]:
         """Texto bajo el título de las pantallas: turbina (etiqueta del técnico) y carpeta."""
@@ -110,6 +112,7 @@ class App(tk.Tk):
         self.advanced = AdvancedSession()  # acceso a «Ajustes avanzados»: solo en memoria
         self.hermes = HermesClient()       # sesión de Hermes: token solo en memoria
         self._hermes_log: UploadLog | None = None
+        self.download_after_login = False  # «Descargar lista» sin sesión: se descarga tras entrar
         self.current: Screen | None = None
         self._closing = False
         self.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -222,14 +225,36 @@ class App(tk.Tk):
 
         self.show(LoginScreen, message=message, email=email, next_screen=next_screen)
 
-    def show_destination(self) -> None:
-        """Camino de la subida: sin sesión, primero el login y luego el destino (proyecto y turbina)."""
-        from nexus_desktop.ui.screens.destination import DestinationScreen
+    def show_upload(self) -> None:
+        """Camino de la subida (proyecto y máquina ya fijados al importar): sin sesión, primero el
+        login."""
+        from nexus_desktop.ui.screens.upload import UploadScreen
 
         if self.logged_in:
-            self.show(DestinationScreen)
+            self.show(UploadScreen)
         else:
-            self.show_login(next_screen=DestinationScreen)
+            self.show_login(next_screen=UploadScreen)
+
+    # --- usuario y lista del proyecto (en disco, para trabajar sin conexión) ---
+
+    def remember_user(self, email: str) -> None:
+        """Tras entrar: el correo pasa a ser el último usuario (con su último proyecto si es el
+        mismo). Un fallo al escribir no impide trabajar."""
+        try:
+            project_cache.set_last_user(email)
+        except OSError as exc:
+            log.warning("No se pudo guardar el último usuario (%s)", type(exc).__name__)
+
+    def workday_user(self) -> str:
+        """Dueño de la jornada y de la lista guardada: el último usuario que entró."""
+        return project_cache.last_user() or ""
+
+    def cached_project(self) -> project_cache.CachedProject | None:
+        """La lista del proyecto en curso (último usuario y último proyecto), o None."""
+        user, project_id = project_cache.last_user(), project_cache.last_project()
+        if not user or not project_id:
+            return None
+        return project_cache.load(user, project_id)
 
     def run_async(self, fn: Callable[[], Any], on_done: Callable[[Any], None],
                   on_error: Callable[[Exception], None] | None = None) -> None:
@@ -275,8 +300,7 @@ class App(tk.Tk):
 
     def session_lost(self) -> None:
         """La sesión caducó: vuelve al login y, tras entrar, a donde se estaba (la subida o el
-        destino). Se conserva todo lo hecho (el avance de la subida está en el índice local)."""
-        from nexus_desktop.ui.screens.destination import DestinationScreen
+        Inicio). Se conserva todo lo hecho (el avance de la subida está en el índice local)."""
         from nexus_desktop.ui.screens.start import StartScreen
         from nexus_desktop.ui.screens.upload import UploadScreen
 
@@ -285,26 +309,18 @@ class App(tk.Tk):
             self.session.email = None
         if isinstance(self.current, UploadScreen) and self.state.project and self.state.asset:
             target = UploadScreen
-        elif isinstance(self.current, (UploadScreen, DestinationScreen)):
-            target = DestinationScreen
         else:
             target = StartScreen
         self.show_login(next_screen=target, message=SESSION_EXPIRED, email=email)
 
     def logout(self) -> None:
-        """Cierra la sesión en segundo plano. El trabajo local (carpeta, marcas, tiras) se conserva;
-        solo se olvida el destino elegido con la cuenta anterior."""
-        from nexus_desktop.ui.screens.destination import DestinationScreen
-
+        """Cierra la sesión en segundo plano. El trabajo local (carpeta, marcas, tiras y la máquina
+        elegida al importar, que sale de la lista guardada y no de la sesión) se conserva."""
         if self.busy():
             return
 
         def back(_result: Any = None) -> None:
-            self.state.project = self.state.asset = None
-            if isinstance(self.current, DestinationScreen):  # sin sesión no hay destino que elegir
-                self.show_login(next_screen=DestinationScreen)
-            else:
-                self.refresh_header()
+            self.refresh_header()
 
         if self.session is None:
             back()
@@ -321,5 +337,6 @@ class App(tk.Tk):
         self.session = None
         self.config_error = None
         self.state = AppState()
+        self.download_after_login = False
         self._closing = False
         self.refresh_header()

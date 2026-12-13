@@ -1,14 +1,15 @@
-"""Ventana principal: login, destino de la subida (proyectos y turbinas) y tareas en segundo plano."""
+"""Ventana principal: login, lista del proyecto en el Inicio (proyectos y turbinas) y tareas en
+segundo plano."""
 import importlib
 import threading
 
 import pytest
 
+from nexus_desktop.nexus.projects import NO_PROJECTS_TEXT
 from nexus_desktop.nexus.session import Session, SessionLost
+from nexus_desktop.storage import project_cache
 from nexus_desktop.ui import app as app_module
 from nexus_desktop.ui.app import WINDOW_TITLE
-from nexus_desktop.ui.screens.destination import DestinationScreen
-from nexus_desktop.ui.screens.upload import UploadScreen
 from nexus_desktop.ui.screens.login import LoginScreen
 from nexus_desktop.ui.screens.start import StartScreen
 from nexus_desktop.ui.threading import TaskRunner
@@ -35,22 +36,13 @@ def logged_in(app, tables=TABLES):
     return client
 
 
-def show_destination(app, tables=TABLES):
+def download(app, tables=TABLES):
+    """Inicio con sesión y «Descargar lista» pulsado."""
     client = logged_in(app, tables)
-    screen = app.show(DestinationScreen)
+    screen = app.show(StartScreen)
+    screen.download_button.invoke()
     app.tasks.pump()
     return client, screen
-
-
-def select_project(app, screen, index):
-    screen.project_combo.current(index)
-    screen.project_combo.event_generate("<<ComboboxSelected>>")
-    app.tasks.pump()
-
-
-def select_asset(app, screen, asset_id):
-    screen.asset_tree.selection_set(asset_id)
-    app.update()
 
 
 def all_texts(widget):
@@ -180,106 +172,95 @@ def test_missing_publishable_key_shows_clear_message(ui_app, monkeypatch):
     assert screen.submit_button.instate(["disabled"])
 
 
-# --- Destino de la subida --------------------------------------------------------------------
+# --- Inicio: lista del proyecto -------------------------------------------------------------
 
-def test_destination_lists_projects_and_handles_empty(ui_app):
-    _, screen = show_destination(ui_app)
+def test_login_saves_last_user(ui_app):
+    ui_app.session = Session(FakeClient(TABLES))
+    screen = ui_app.show(LoginScreen)
+    screen.email_entry.insert(0, "tec@nexus.test")
+    screen.password_entry.insert(0, "clave-secreta")
+    screen.submit_button.invoke()
+    ui_app.tasks.pump()
+    assert project_cache.last_user() == "tec@nexus.test"
+
+
+def test_download_list_shows_no_projects_text(ui_app):
+    _, screen = download(ui_app, tables={})
+    assert screen.project_status.cget("text") == NO_PROJECTS_TEXT
+    assert project_cache.list_cached("tec@nexus.test") == []
+    assert screen.import_button.instate(["disabled"])
+
+
+def test_download_list_with_one_project_saves_it(ui_app):
+    tables = {**TABLES, "projects": TABLES["projects"][:1]}
+    client, screen = download(ui_app, tables)
+    assert [name for name, _ in client.rpc_calls] == ["desktop_projects", "desktop_project_turbines"]
+    cached = project_cache.load("tec@nexus.test", "p1")
+    assert [a.name for a in cached.assets] == ["WTG-01", "WTG-02"]
+    assert project_cache.last_project() == "p1"
+    texts = " ".join(all_texts(ui_app))
+    assert "Parque Norte" in texts and project_cache.date_text(cached.downloaded_at) in texts
+    assert ui_app.current.import_button.instate(["!disabled"])
+
+
+def test_download_list_with_several_projects_lets_choose(ui_app):
+    client, screen = download(ui_app)
     assert list(screen.project_combo.cget("values")) == ["Parque Norte", "Parque Sur"]
-    assert "tec@nexus.test" in ui_app.connection_label.cget("text")
-
-    ui_app.reset()
-    _, screen = show_destination(ui_app, tables={})
-    assert screen.status_label.cget("text") == "No tienes proyectos asignados."
-    assert screen.project_combo.instate(["disabled"])
-
-
-def test_destination_lists_turbines_with_status(ui_app):
-    _, screen = show_destination(ui_app)
-    select_project(ui_app, screen, 0)
-    rows = [screen.asset_tree.item(i, "values") for i in screen.asset_tree.get_children()]
-    assert [tuple(r) for r in rows] == [("WTG-01", "Capturada"), ("WTG-02", "Sin inspección")]
-
-    select_project(ui_app, screen, 1)
-    assert screen.asset_tree.get_children() == ()
-    assert screen.status_label.cget("text") == "Este proyecto no tiene turbinas."
+    assert screen.choose_row.winfo_manager() != ""
+    assert project_cache.list_cached("tec@nexus.test") == []  # aún no se eligió
+    screen.project_combo.current(1)
+    screen.use_project_button.invoke()
+    ui_app.tasks.pump()
+    assert project_cache.last_project() == "p2"
+    assert project_cache.load("tec@nexus.test", "p2").assets == []
+    assert ui_app.current.choose_row.winfo_manager() == ""
 
 
-def test_upload_button_enabled_only_with_project_and_turbine(ui_app):
-    _, screen = show_destination(ui_app)
-    assert screen.upload_button.instate(["disabled"])
-    select_project(ui_app, screen, 0)
-    assert screen.upload_button.instate(["disabled"])
-    select_asset(ui_app, screen, "a1")
-    assert screen.upload_button.instate(["!disabled"])
-    assert screen.upload_button.cget("text") == "Subir"
-
-    select_project(ui_app, screen, 1)  # cambiar de proyecto borra la turbina elegida
-    assert screen.upload_button.instate(["disabled"])
-
-    select_project(ui_app, screen, 0)
-    select_asset(ui_app, screen, "a1")
-    screen.upload_button.invoke()
-    assert isinstance(ui_app.current, UploadScreen)
-    assert ui_app.state.project.id == "p1"
-    assert ui_app.state.asset.id == "a1"
+def test_download_without_session_logs_in_first(ui_app):
+    client = FakeClient(TABLES)
+    ui_app.session = Session(client)
+    start = ui_app.show(StartScreen)
+    start.download_button.invoke()
+    assert isinstance(ui_app.current, LoginScreen)
+    login = ui_app.current
+    login.email_entry.insert(0, "tec@nexus.test")
+    login.password_entry.insert(0, "clave-secreta")
+    login.submit()
+    ui_app.tasks.pump()
+    assert isinstance(ui_app.current, StartScreen)
+    assert [name for name, _ in client.rpc_calls][:1] == ["desktop_projects"]  # la descarga sigue sola
+    assert list(ui_app.current.project_combo.cget("values")) == ["Parque Norte", "Parque Sur"]
 
 
-@pytest.mark.parametrize("how", ["token", "query"])
-def test_session_lost_returns_to_login(ui_app, how):
+def test_download_network_error_is_readable(ui_app):
     client = logged_in(ui_app)
-    if how == "token":
-        client.auth.session = None  # access_token() lanza SessionLost
-    else:
-        client.table_error = SessionLost("x")
-    ui_app.show(DestinationScreen)
+    client.table_error = RuntimeError("timeout hacia 10.0.0.1")
+    screen = ui_app.show(StartScreen)
+    screen.download_button.invoke()
+    ui_app.tasks.pump()
+    message = screen.project_status.cget("text")
+    assert message.startswith("No se pudo descargar la lista") and "10.0.0.1" not in message
+    assert screen.download_button.instate(["!disabled"])
+    client.table_error = None
+    screen.download_button.invoke()
+    ui_app.tasks.pump()
+    assert list(screen.project_combo.cget("values")) == ["Parque Norte", "Parque Sur"]
+
+
+def test_session_lost_while_downloading_returns_to_login(ui_app):
+    client = logged_in(ui_app)
+    client.table_error = SessionLost("x")
+    ui_app.show(StartScreen).download_button.invoke()
     ui_app.tasks.pump()
     assert isinstance(ui_app.current, LoginScreen)
     assert ui_app.current.error_label.cget("text") == "La sesión caducó; inicia sesión de nuevo."
     assert ui_app.current.email_entry.get() == "tec@nexus.test"
-    assert ui_app.current.next_screen is DestinationScreen  # tras entrar vuelve al destino
-
-
-def test_network_error_shows_retry(ui_app):
-    client = logged_in(ui_app)
-    client.table_error = RuntimeError("timeout hacia 10.0.0.1")
-    screen = ui_app.show(DestinationScreen)
-    ui_app.tasks.pump()
-    message = screen.status_label.cget("text")
-    assert message.startswith("No se pudieron cargar los proyectos")
-    assert "10.0.0.1" not in message
-    assert screen.retry_button.winfo_manager() != ""
-    assert screen.retry_button.cget("text") == "Reintentar"
-
-    client.table_error = None
-    screen.retry_button.invoke()
-    ui_app.tasks.pump()
-    assert list(screen.project_combo.cget("values")) == ["Parque Norte", "Parque Sur"]
-    assert screen.retry_button.winfo_manager() == ""
-
-
-def test_network_error_loading_turbines_shows_retry(ui_app):
-    client, screen = show_destination(ui_app)
-    client.table_error = RuntimeError("caída")
-    select_project(ui_app, screen, 0)
-    assert screen.status_label.cget("text").startswith("No se pudieron cargar las turbinas")
-    client.table_error = None
-    screen.retry_button.invoke()
-    ui_app.tasks.pump()
-    assert len(screen.asset_tree.get_children()) == 2
-
-
-def test_logout_from_destination_returns_to_login_for_destination(ui_app):
-    client, screen = show_destination(ui_app)
-    ui_app.session_button.invoke()
-    ui_app.tasks.pump()
-    assert client.auth.signed_out and not ui_app.logged_in
-    assert isinstance(ui_app.current, LoginScreen) and ui_app.current.next_screen is DestinationScreen
-    assert ui_app.state.project is None and ui_app.state.asset is None
+    assert ui_app.current.next_screen is StartScreen
 
 
 def test_window_title_and_no_vnd_text(ui_app):
     assert ui_app.title() == WINDOW_TITLE == "NEXUS · Importador de palas"
-    _, screen = show_destination(ui_app)
+    download(ui_app)
     texts = " ".join(all_texts(ui_app))
     for banned in ("VND", "VIND", "Hermes"):
         assert banned not in texts
@@ -287,7 +268,7 @@ def test_window_title_and_no_vnd_text(ui_app):
 
 def test_stale_results_do_not_touch_new_screen(ui_app):
     logged_in(ui_app)
-    ui_app.show(DestinationScreen)
+    ui_app.show(StartScreen).download_button.invoke()
     ui_app.show(LoginScreen)  # se cambia de pantalla antes de que llegue la respuesta
     ui_app.tasks.pump()
     assert isinstance(ui_app.current, LoginScreen)

@@ -1,10 +1,14 @@
-"""Inicio (sin sesión): «Importar carpeta WTG» y la lista de inspecciones locales.
+"""Inicio (sin sesión): panel «Proyecto», «Importar carpeta WTG» y la lista de inspecciones locales.
 
-El técnico trabaja sin conexión: importa, marca, procesa y verifica sin iniciar sesión. La sesión,
-el proyecto y la turbina de NEXUS solo hacen falta al subir (pantalla «Destino de la subida»).
-La lista muestra las inspecciones «Listas para subir» (guardadas al terminar el procesado) y las
-subidas a medias; «Subir» las reconstruye desde el archivo de su carpeta y sigue por el destino.
-«Quitar de la lista» solo borra la entrada: nunca toca las fotos, las tiras ni el JSON del técnico.
+El técnico trabaja sin conexión con la lista del proyecto guardada en disco: el panel «Proyecto»
+muestra el proyecto en curso (el último elegido por el último usuario) y la fecha de su lista;
+«Descargar lista» (con sesión; si no, antes el login) baja los proyectos donde puede cargar, se
+elige uno si hay varios y se guardan sus turbinas. Sin lista guardada no se puede importar.
+La máquina se elige al importar la carpeta; la sesión solo hace falta para descargar y subir.
+La lista muestra las máquinas de la jornada («Lista para subir») y las subidas a medias; «Subir»
+las reconstruye desde el archivo de su carpeta, con la máquina de la lista guardada, y abre la
+subida. «Quitar de la lista» solo borra la entrada: nunca toca las fotos, las tiras ni el JSON del
+técnico.
 """
 from __future__ import annotations
 
@@ -12,18 +16,28 @@ import logging
 from pathlib import Path
 from tkinter import ttk
 
-from nexus_desktop.storage import pending, ready
+from nexus_desktop.nexus.projects import NO_PROJECTS_TEXT, Project, UploadNotAllowed, list_assets, list_projects
+from nexus_desktop.storage import pending, project_cache, ready
 from nexus_desktop.ui.screens.base import Screen
+from nexus_desktop.ui.screens.import_ import NO_LIST
 from nexus_desktop.ui.screens.upload import short_path
 from nexus_desktop.ui.theme import TOKENS
 
 NO_PENDING = "No hay inspecciones locales pendientes."
-INTRO = ("Trabaja sin conexión: importa la carpeta de una turbina, márcala y procésala. "
-         "Iniciar sesión solo hace falta para subir los resultados a NEXUS.")
+INTRO = ("Trabaja sin conexión con la lista del proyecto descargada: importa la carpeta de una "
+         "turbina, márcala y procésala. La sesión solo hace falta para descargar la lista y para subir.")
 LOADING = "Preparando la inspección guardada…"
 LOAD_ERROR = "No se pudo leer la inspección guardada. Abre la carpeta de nuevo con «Importar carpeta WTG»."
 LIST_ERROR = "No se pudo actualizar la lista de inspecciones pendientes."
 NO_DATA = "Sin datos guardados: vuelve a importar la carpeta"
+NO_MACHINE = "Sin máquina elegida: vuelve a importar la carpeta"
+MACHINE_GONE = ("La máquina de esta inspección no está en la lista del proyecto guardada. Descarga la "
+                "lista de nuevo o vuelve a importar la carpeta.")
+PROJECT_TEXT = "Proyecto: {name}"
+DOWNLOADING = "Descargando la lista…"
+CHOOSE_PROJECT = "Elige el proyecto y pulsa «Usar este proyecto»."
+DOWNLOAD_ERROR = "No se pudo descargar la lista. Revisa la conexión e inténtalo de nuevo."
+CACHE_SAVE_ERROR = "No se pudo guardar la lista en el disco. Revisa el espacio y los permisos."
 SAVE_FAILED = "No se pudo guardar el trabajo actual."
 log = logging.getLogger(__name__)
 PATH_LIMIT = 44  # caracteres de la ruta que caben en la columna «Carpeta»
@@ -41,6 +55,7 @@ class StartScreen(Screen):
         panel.pack(fill="x", pady=(16, 0))
         ttk.Label(panel, text=INTRO, style="Panel.Muted.TLabel", wraplength=720, justify="left").pack(
             anchor="w")
+        self._build_project_panel(panel)
         self.import_button = ttk.Button(panel, text="Importar carpeta WTG", style="Accent.TButton",
                                         command=self._import)
         self.import_button.pack(anchor="w", pady=(16, 0))
@@ -53,9 +68,9 @@ class StartScreen(Screen):
         self.upload_pending_button = ttk.Button(head, text="Subir", style="Accent.TButton",
                                                 command=self._upload_pending)
         self.remove_pending_button = ttk.Button(head, text="Quitar de la lista", command=self._remove_pending)
-        # Entradas anteriores a «Guardar y subir después»: no tienen JSON, así que no se pueden subir.
+        # Entradas sin JSON, o anteriores a la jornada (sin máquina): no se pueden subir, se reimportan.
         self.reimport_button = ttk.Button(head, text="Abrir carpeta para reimportar", command=self._reimport)
-        # Inspección procesada en esta sesión que aún no se subió (p. ej. se volvió desde el destino).
+        # Inspección procesada en esta sesión que aún no se subió (p. ej. se volvió desde la subida).
         self.resume_button = ttk.Button(head, text="Continuar la subida", command=self._resume_upload)
         if self._can_resume():
             self.resume_button.configure(text=f"Continuar la subida de {self._resume_name()}")
@@ -86,11 +101,136 @@ class StartScreen(Screen):
                                           command=self.app.show_advanced_gate)
         self.advanced_button.pack(side="bottom", anchor="e", pady=(8, 0))
 
+    # --- panel «Proyecto» ---
+
+    def _build_project_panel(self, panel: ttk.Frame) -> None:
+        box = ttk.Frame(panel, style="Panel.TFrame", borderwidth=0, relief="flat")
+        box.pack(fill="x", pady=(14, 0))
+        head = ttk.Frame(box, style="Panel.TFrame", borderwidth=0, relief="flat")
+        head.pack(fill="x")
+        self.project_label = ttk.Label(head, text="", style="Panel.TLabel", wraplength=560, justify="left")
+        self.project_label.pack(side="left")
+        self.download_button = ttk.Button(head, text="Descargar lista", command=self._download)
+        self.download_button.pack(side="right")
+        self.date_label = ttk.Label(box, text="", style="Panel.Muted.TLabel")
+        self.date_label.pack(anchor="w")
+        # Elección del proyecto (solo si hay varios donde se puede cargar).
+        self.choose_row = ttk.Frame(box, style="Panel.TFrame", borderwidth=0, relief="flat")
+        self.project_combo = ttk.Combobox(self.choose_row, state="readonly", width=48)
+        self.project_combo.pack(side="left")
+        self.use_project_button = ttk.Button(self.choose_row, text="Usar este proyecto",
+                                             command=self._use_project)
+        self.use_project_button.pack(side="left", padx=(8, 0))
+        self.project_status = ttk.Label(box, text="", style="Panel.Muted.TLabel", wraplength=720,
+                                        justify="left")
+        self.project_status.pack(anchor="w", pady=(4, 0))
+        self._projects: list[Project] = []
+        self._show_project()
+
+    def _show_project(self) -> None:
+        cached = self.app.cached_project()
+        self._has_list = cached is not None
+        if cached is None:
+            self.project_label.configure(text=NO_LIST, foreground=TOKENS["caution"])
+            self.date_label.configure(text="")
+        else:
+            self.project_label.configure(text=PROJECT_TEXT.format(name=cached.project.name),
+                                         foreground=TOKENS["text"])
+            try:
+                self.date_label.configure(text=project_cache.date_text(cached.downloaded_at))
+            except ValueError:  # fecha ilegible en el archivo: se omite
+                self.date_label.configure(text="")
+
+    def _set_project_status(self, text: str, error: bool = False) -> None:
+        self.project_status.configure(text=text,
+                                      foreground=TOKENS["critical"] if error else TOKENS["text_muted"])
+
+    def on_show(self) -> None:
+        # «Descargar lista» sin sesión pasó por el login: al volver con sesión, se descarga.
+        wanted, self.app.download_after_login = self.app.download_after_login, False
+        if wanted and self.app.logged_in:
+            self._download()
+
+    def _download(self) -> None:
+        if not self.app.logged_in:
+            self.app.download_after_login = True
+            self.app.show_login(next_screen=StartScreen)
+            return
+        self.choose_row.pack_forget()
+        self.download_button.state(["disabled"])
+        self._set_project_status(DOWNLOADING)
+        session = self.app.session
+
+        def fetch() -> list[Project]:
+            session.access_token()  # renueva o lanza SessionLost antes de consultar
+            return list_projects(session.client)
+
+        self.run_async(fetch, self._projects_loaded, self._download_failed)
+
+    def _download_failed(self, exc: Exception) -> None:
+        self.download_button.state(["!disabled"])
+        log.warning("No se pudo descargar la lista del proyecto (%s)", type(exc).__name__)
+        self._set_project_status(str(exc) if isinstance(exc, UploadNotAllowed) else DOWNLOAD_ERROR, error=True)
+
+    def _projects_loaded(self, projects: list[Project]) -> None:
+        self._projects = projects
+        if not projects:
+            self.download_button.state(["!disabled"])
+            self._set_project_status(NO_PROJECTS_TEXT, error=True)
+            return
+        if len(projects) == 1:
+            self._download_assets(projects[0])
+            return
+        self.download_button.state(["!disabled"])
+        self.project_combo.configure(values=[p.name for p in projects])
+        ids = [p.id for p in projects]
+        last = project_cache.last_project()
+        self.project_combo.current(ids.index(last) if last in ids else 0)
+        self.choose_row.pack(anchor="w", pady=(6, 0), before=self.project_status)
+        self._set_project_status(CHOOSE_PROJECT)
+
+    def _use_project(self) -> None:
+        index = self.project_combo.current()
+        if not 0 <= index < len(self._projects):
+            return
+        if not self.app.logged_in:  # la sesión se cerró mientras se elegía
+            self._download()
+            return
+        self.choose_row.pack_forget()
+        self._download_assets(self._projects[index])
+
+    def _download_assets(self, project: Project) -> None:
+        self.download_button.state(["disabled"])
+        self._set_project_status(DOWNLOADING)
+        session = self.app.session
+        email = session.email
+
+        def fetch():
+            session.access_token()
+            assets = list_assets(session.client, project.id)
+            project_cache.save(email, project, assets)
+            project_cache.set_last_user(email, project.id)
+
+        def done(_result) -> None:
+            self.download_button.state(["!disabled"])
+            self._set_project_status("")
+            self._show_project()
+            self._update_buttons()
+
+        def failed(exc: Exception) -> None:
+            if isinstance(exc, OSError):
+                self.download_button.state(["!disabled"])
+                self._set_project_status(CACHE_SAVE_ERROR, error=True)
+            else:
+                self._download_failed(exc)
+
+        self.run_async(fetch, done, failed)
+
     # --- inspección procesada en memoria ---
 
     def _can_resume(self) -> bool:
         s = self.app.state
-        return bool(s.wtg is not None and s.sections)
+        return bool(s.wtg is not None and s.sections and s.project is not None and s.asset is not None)
 
     def _resume_name(self) -> str:
         s = self.app.state
@@ -98,7 +238,7 @@ class StartScreen(Screen):
 
     def _resume_upload(self) -> None:
         if self._can_resume():
-            self.app.show_destination()
+            self.app.show_upload()
 
     # --- lista de pendientes ---
 
@@ -108,18 +248,23 @@ class StartScreen(Screen):
         self._pending_rows = {}
         self._no_data = set()
         self._blocked = set()  # inspección en eliminación: ni subir ni reimportar, solo quitar
+        self._entries: dict[str, pending.PendingUpload] = {}
         items = pending.load()
         for entry in items:
             label = " · ".join(x for x in (entry.project, entry.asset) if x)
             has_data = ready.find_file(Path(entry.folder)) is not None
             blocked = entry.status == "blocked"
             has_data = has_data and not blocked
-            status = pending.status_text(entry.status) if has_data or blocked else NO_DATA  # sin JSON no se puede subir
+            if blocked or (has_data and entry.asset_id):
+                status = pending.status_text(entry.status)
+            else:  # sin JSON, o anterior a la jornada (sin máquina): no se puede subir, se reimporta
+                status = NO_DATA if not has_data else NO_MACHINE
             item = tree.insert("", "end", values=(short_path(Path(entry.folder), PATH_LIMIT), label, status))
             self._pending_rows[item] = entry.folder
+            self._entries[item] = entry
             if blocked:
                 self._blocked.add(item)
-            elif not has_data:
+            elif not has_data or not entry.asset_id:
                 self._no_data.add(item)
         buttons = (self.remove_pending_button, self.reimport_button, self.upload_pending_button)
         for button in buttons:
@@ -150,7 +295,7 @@ class StartScreen(Screen):
         self.remove_pending_button.state(["!disabled"] if selected else ["disabled"])
         self.upload_pending_button.state(["!disabled"] if has_data else ["disabled"])
         self.reimport_button.state(["!disabled"] if selected and not has_data and item not in self._blocked else ["disabled"])
-        self.import_button.state(["disabled"] if busy else ["!disabled"])
+        self.import_button.state(["disabled"] if busy or not self._has_list else ["!disabled"])
 
     def _set_status(self, text: str, error: bool = False) -> None:
         self.status_label.configure(text=text,
@@ -168,15 +313,28 @@ class StartScreen(Screen):
         self._set_status("")
         self._fill_pending()
 
+    def _machine_of(self, entry: pending.PendingUpload):
+        """Proyecto y máquina de una entrada de la jornada, de la lista guardada de su usuario."""
+        user = entry.user or self.app.workday_user()
+        cached = project_cache.load(user, entry.project_id) if user and entry.project_id else None
+        asset = next((a for a in cached.assets if a.id == entry.asset_id), None) if cached else None
+        return (cached.project, asset) if asset is not None else (None, None)
+
     def _upload_pending(self) -> None:
         """«Subir» una entrada de la lista: se reconstruye el estado desde el JSON de su carpeta
-        (validado) y se sigue por el destino; sin sesión, antes el login."""
+        (validado), con la máquina de la lista guardada, y se abre la subida; sin sesión, antes el
+        login."""
         folder = self._selected_folder()
-        if folder is None or self._selected_item() in self._no_data | self._blocked:
+        item = self._selected_item()
+        if folder is None or item in self._no_data | self._blocked:
             return
         state = self.app.state
-        if state.wtg is not None and state.sections and _same(state.wtg.path, folder):
-            self.app.show_destination()  # es la que está en memoria: se conserva tal cual
+        if self._can_resume() and _same(state.wtg.path, folder):
+            self.app.show_upload()  # es la que está en memoria: se conserva tal cual
+            return
+        project, asset = self._machine_of(self._entries[item])
+        if asset is None:
+            self._set_status(MACHINE_GONE, error=True)
             return
         self._gen += 1
         gen = self._gen
@@ -189,9 +347,9 @@ class StartScreen(Screen):
 
             def proceed() -> None:
                 new = loaded.to_state()
-                new.project = self.app.state.project  # el proyecto elegido antes se ofrece de nuevo
+                new.project, new.asset = project, asset
                 self.app.state = new
-                self.app.show_destination()
+                self.app.show_upload()
 
             self._guard_current(proceed)
 
@@ -235,7 +393,7 @@ class StartScreen(Screen):
             proceed()
             return
         try:
-            ready.register_ready(state, keep_existing=True)
+            ready.register_ready(state, keep_existing=True, user=self.app.workday_user())
         except ready.SAVE_ERRORS as exc:
             log.warning("No se pudo guardar la inspección antes de cambiar de carpeta (%s)", type(exc).__name__)
             self._ask_discard(f"{SAVE_FAILED} {ready.save_error_text(exc)}", proceed)
@@ -267,6 +425,9 @@ class StartScreen(Screen):
 
     def _import(self) -> None:
         from nexus_desktop.ui.screens.import_ import ImportScreen
+
+        if not self._has_list:  # sin la lista del proyecto no hay máquinas que elegir
+            return
 
         def proceed() -> None:
             self.app.state.forget_folder()  # carpeta nueva: marcas y tiras nuevas

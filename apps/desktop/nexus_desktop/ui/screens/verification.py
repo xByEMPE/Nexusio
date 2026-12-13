@@ -6,9 +6,10 @@ las marcas de la calibración (punta y raíz) y la lista de fotos con su radio y
 foto se marca su centro sobre la tira.
 
 «Terminar» deja las tiras en `app.state.strips` (con `app.state.sections`, que lleva radio y GSD por
-foto) y pregunta qué hacer con la inspección: «Subir ahora a NEXUS» (destino, y el login si no hay
-sesión) o «Guardar y subir después» (JSON en la carpeta WTG + entrada «Lista para subir» en la lista
-local, y vuelta al Inicio para procesar otra carpeta).
+foto) y pregunta qué hacer con la inspección: «Subir ahora a NEXUS» (la subida a la máquina elegida
+al importar, con el login antes si no hay sesión) o «Agregar a la jornada» (JSON en la carpeta WTG +
+entrada «Lista para subir» con el proyecto, la máquina y el usuario en la lista local, y vuelta al
+Inicio para procesar otra carpeta).
 """
 from __future__ import annotations
 
@@ -30,10 +31,10 @@ PHOTO_COLOR = TOKENS["critical"]
 SHADOW = "#000000"
 log = logging.getLogger(__name__)
 FINISH_QUESTION = "¿Qué quieres hacer con esta inspección?"
-FINISH_HELP = ("«Subir ahora» pide iniciar sesión (si no la tienes) y elegir proyecto y turbina. «Guardar» "
-               "deja la inspección en el Inicio como «Lista para subir»: la subes cuando tengas "
-               "conexión, aunque cierres la app, y mientras tanto puedes procesar otra carpeta.")
-SAVE_ERROR = "No se pudo guardar la inspección. {cause} Puedes reintentar o subirla ahora."
+FINISH_HELP = ("«Subir ahora» sube la máquina elegida al importar (pide iniciar sesión si no la tienes). "
+               "«Agregar a la jornada» la deja en el Inicio como «Lista para subir»: la subes cuando "
+               "tengas conexión, aunque cierres la app, y mientras tanto puedes procesar otra carpeta.")
+SAVE_ERROR = "No se pudo agregar la máquina a la jornada. {cause} Puedes reintentar o subirla ahora."
 _DJI_NAME = re.compile(r"^DJI_\d+_(.+)$", re.IGNORECASE)
 
 
@@ -92,14 +93,14 @@ class VerificationScreen(StripGridScreen):
         self.upload_now_button = ttk.Button(self.finish_frame, text="Subir ahora a NEXUS",
                                             style="Accent.TButton", command=self._upload_now)
         self.upload_now_button.pack(fill="x", pady=(6, 0))
-        self.save_later_button = ttk.Button(self.finish_frame, text="Guardar y subir después",
-                                            command=self._save_later)
-        self.save_later_button.pack(fill="x", pady=(8, 0))
+        self.add_workday_button = ttk.Button(self.finish_frame, text="Agregar a la jornada",
+                                             command=self._add_to_workday)
+        self.add_workday_button.pack(fill="x", pady=(8, 0))
         self.keep_reviewing_button = ttk.Button(self.finish_frame, text="Seguir revisando",
                                                 command=self._hide_finish)
         self.keep_reviewing_button.pack(anchor="e", pady=(12, 0))
         # Teclado: Enter activa el botón enfocado (no siempre el primero) y Escape es «Seguir revisando».
-        for button in (self.upload_now_button, self.save_later_button, self.keep_reviewing_button):
+        for button in (self.upload_now_button, self.add_workday_button, self.keep_reviewing_button):
             for sequence in ("<Return>", "<KP_Enter>"):
                 button.bind(sequence, self._press)
 
@@ -268,22 +269,24 @@ class VerificationScreen(StripGridScreen):
         self.back_button.state(["!disabled"])
 
     def _upload_now(self) -> None:
-        """Subir ahora: destino de la subida (con el login antes si no hay sesión). Por si se cierra
-        la app a medias, lo procesado queda guardado en la carpeta y en la lista local."""
+        """Subir ahora: la subida a la máquina elegida al importar (con el login antes si no hay
+        sesión). Por si se cierra la app a medias, lo procesado queda guardado en la carpeta y en la
+        jornada."""
         try:
-            ready.register_ready(self.app.state, keep_existing=True)
+            ready.register_ready(self.app.state, keep_existing=True, user=self.app.workday_user())
         except ready.SAVE_ERRORS as exc:  # la lista es una ayuda: subir ahora no depende de ella
             log.warning("No se pudo guardar la inspección antes de subir (%s)", type(exc).__name__)
-        self.app.show_destination()
+        self.app.show_upload()
 
-    def _save_later(self) -> None:
-        """Guardar y subir después: JSON en la carpeta + «Lista para subir» en la lista local."""
+    def _add_to_workday(self) -> None:
+        """Agregar a la jornada: JSON en la carpeta + «Lista para subir» en la lista local, con el
+        proyecto, la máquina (nombres e ids) y el usuario."""
         from nexus_desktop.ui.screens.start import StartScreen
 
         try:
-            ready.register_ready(self.app.state)
+            ready.register_ready(self.app.state, user=self.app.workday_user())
         except ready.SAVE_ERRORS as exc:
-            log.warning("No se pudo guardar la inspección para subirla después (%s)", type(exc).__name__)
+            log.warning("No se pudo agregar la inspección a la jornada (%s)", type(exc).__name__)
             self.finish_error_label.configure(text=SAVE_ERROR.format(cause=ready.save_error_text(exc)))
             return
         self.app.state.forget_folder()  # lista para procesar otra carpeta; lo guardado no se toca

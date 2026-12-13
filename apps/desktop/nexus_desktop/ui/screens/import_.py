@@ -1,9 +1,15 @@
 """Importación: elegir la carpeta WTG → leerla (scan_wtg, en segundo plano) → palas y caras
-encontradas, lo que falta y la foto _ID → longitud de pala (m) → marcado de punta y raíz.
+encontradas y la foto _ID → máquina (detectada por el nombre y confirmada) → longitud de pala (m)
+→ marcado de punta y raíz.
 
-Viene de `_show_import_dialog` del original, sin parque/número de WTG/modelo (ya los da el
-proyecto y la turbina elegidos) y sin mover carpetas: `scan_wtg` ya reconoce la
-estructura plana, así que la carpeta del técnico no se toca.
+La lista «Máquina» sale de la lista del proyecto guardada en disco (se trabaja sin conexión): las
+turbinas no cerradas por NEXUS y que no están ya en la jornada del usuario con otra carpeta. La
+máquina propuesta sale de `detect_turbine` (carpeta y etiqueta); el piloto la confirma o elige otra.
+Solo se continúa con la máquina completa: toda pala requerida con sus 4 caras.
+
+Viene de `_show_import_dialog` del original, sin parque/número de WTG/modelo (ya los da la
+máquina elegida) y sin mover carpetas: `scan_wtg` ya reconoce la estructura plana, así que la
+carpeta del técnico no se toca.
 """
 from __future__ import annotations
 
@@ -13,8 +19,12 @@ from tkinter import filedialog, ttk
 
 from PIL import ImageTk
 
+from nexus_desktop.domain.completeness import missing_sections, missing_text
 from nexus_desktop.domain.marking import MarkingState
+from nexus_desktop.domain.turbine_match import detect_turbine
 from nexus_desktop.domain.wtg_folder import BLADES, FACES, WtgFolder, scan_wtg
+from nexus_desktop.nexus.projects import Asset
+from nexus_desktop.storage import pending
 from nexus_desktop.ui import thumbnails
 from nexus_desktop.ui.screens.base import Screen
 from nexus_desktop.ui.theme import TOKENS
@@ -25,7 +35,12 @@ READ_ERROR = "No se pudo leer la carpeta. Comprueba que existe y que tienes perm
 NO_SECTIONS = ("No se encontraron fotos de palas en esta carpeta. Debe tener carpetas "
                "Blade A/B/C (o Pala A/B/C) con las caras LE, TE, PS y SS.")
 NO_ID_PHOTO = "No se encontró la foto _ID en la carpeta."
-EMPTY_NAME = "Escribe un nombre para la turbina (por ejemplo, el de la carpeta)."
+NO_LIST = "Descarga la lista del proyecto con conexión antes de ir a campo."
+NO_MACHINES = ("No quedan máquinas por cargar en la lista del proyecto: las cerradas por NEXUS y las "
+               "que ya están en la jornada no se ofrecen.")
+PROJECT_TEXT = "Proyecto: {name}"
+DETECTED = "Detectada {reason}"
+CONFIRM = "Es la máquina correcta"
 MIN_BLADE_LENGTH_M, MAX_BLADE_LENGTH_M = 5.0, 150.0
 INVALID_LENGTH = "Escribe la longitud de la pala en metros, entre 5 y 150 (por ejemplo 61,5)."
 OUT_OF_RANGE_LENGTH = ("La longitud de la pala debe estar entre 5 y 150 m y escribiste {text} m: revisa "
@@ -65,22 +80,6 @@ def _typing_allowed(proposed: str) -> bool:
     return all(c in "0123456789.," for c in proposed) and proposed.count(".") + proposed.count(",") <= 1
 
 
-def format_missing(missing: list[str]) -> str:
-    """'A/PS, A/SS; pala C completa' a partir de WtgFolder.missing."""
-    by_blade: dict[str, list[str]] = {}
-    for code in missing:
-        blade, face = code.split("/")
-        by_blade.setdefault(blade, []).append(face)
-    parts = []
-    for blade in BLADES:
-        faces = by_blade.get(blade, [])
-        if len(faces) == len(FACES):
-            parts.append(f"pala {blade} completa")
-        elif faces:
-            parts.append(", ".join(f"{blade}/{f}" for f in faces))
-    return "; ".join(parts)
-
-
 def _format_length(value: float) -> str:
     return f"{value:g}".replace(".", ",")
 
@@ -91,6 +90,11 @@ class ImportScreen(Screen):
         self.wtg: WtgFolder | None = None
         self.id_photo: ImageTk.PhotoImage | None = None
         self._gen = 0  # descarta lecturas de una carpeta elegida antes
+        self.cached = app.cached_project()  # lista del proyecto en disco (None: sin descargar)
+        self.offered: list[Asset] = []      # máquinas de la lista que se ofrecen para esta carpeta
+        self._detected: str | None = None   # id propuesto por detect_turbine
+        self._manual = False                # el piloto eligió a mano: la etiqueta ya no la cambia
+        self._confirmed: str | None = None  # id de la máquina marcada como correcta
 
         state = app.state
         ttk.Label(self, text="Importar carpeta WTG", style="Title.TLabel").pack(anchor="w")
@@ -137,18 +141,16 @@ class ImportScreen(Screen):
         ttk.Label(form, text="Número de fotos por cara («—»: no hay).", style="Panel.Muted.TLabel").grid(
             row=4, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
+        # Máquina incompleta (falta alguna cara de una pala requerida): no se puede continuar.
         self.missing_label = ttk.Label(form, text="", style="Panel.TLabel", wraplength=560,
-                                       justify="left", foreground=TOKENS["caution"])
+                                       justify="left", foreground=TOKENS["critical"])
         self.missing_label.grid(row=5, column=0, columnspan=2, sticky="w", pady=(8, 0))
 
-        ttk.Label(form, text="Nombre de la turbina", style="Panel.TLabel").grid(
+        ttk.Label(form, text="Etiqueta de la turbina (sirve para detectar la máquina)", style="Panel.TLabel").grid(
             row=6, column=0, columnspan=2, sticky="w", pady=(16, 0))
         self.name_entry = ttk.Entry(form, width=36, validate="key",
                                     validatecommand=(self.register(self._name_typed), "%P"))
         self.name_entry.grid(row=7, column=0, sticky="w", pady=(4, 0))
-        self.name_error = ttk.Label(form, text="", style="Panel.TLabel", wraplength=560,
-                                    justify="left", foreground=TOKENS["critical"])
-        self.name_error.grid(row=8, column=0, columnspan=2, sticky="w", pady=(4, 0))
         if state.turbine_name:
             self.name_entry.insert(0, state.turbine_name)
 
@@ -175,11 +177,40 @@ class ImportScreen(Screen):
                                   justify="left")
         self.id_label.pack(anchor="w")
 
+        # Máquina: de la lista del proyecto guardada; se propone por el nombre y se confirma.
+        ttk.Label(side, text="Máquina", style="Panel.TLabel").pack(anchor="w", pady=(16, 0))
+        self.machine_status = ttk.Label(side, text="", style="Panel.Muted.TLabel", wraplength=ID_PREVIEW_SIDE + 40,
+                                        justify="left")
+        self.machine_status.pack(anchor="w", pady=(2, 4))
+        self.machine_tree = ttk.Treeview(side, columns=("name", "site"), show="headings",
+                                         selectmode="browse", height=6)
+        self.machine_tree.heading("name", text="Máquina")
+        self.machine_tree.heading("site", text="Parque")
+        self.machine_tree.column("name", width=120, anchor="w")
+        self.machine_tree.column("site", width=140, anchor="w")
+        self.machine_tree.pack(anchor="w", fill="x")
+        self.machine_tree.bind("<<TreeviewSelect>>", lambda _e: self._machine_selected())
+        self.detected_label = ttk.Label(side, text="", style="Panel.Muted.TLabel",
+                                        wraplength=ID_PREVIEW_SIDE + 40, justify="left")
+        self.detected_label.pack(anchor="w", pady=(4, 0))
+        # Sin variable de Python (ver Screen.on_hide): la casilla usa su variable Tcl por omisión.
+        self.confirm_check = ttk.Checkbutton(side, text=CONFIRM, command=self._confirm_toggled)
+        self.confirm_check.pack(anchor="w", pady=(6, 0))
+        self._set_confirmed(False)
+        self._show_machine_status()
+
     def on_show(self) -> None:
-        if self.app.state.wtg is not None:  # se vuelve del marcado: misma carpeta, sin releer
-            self.folder_label.configure(text=str(self.app.state.wtg.path))
-            self._set_name(self.app.state.turbine_name or self.app.state.wtg.path.name)
-            self._show_wtg(self.app.state.wtg)
+        state = self.app.state
+        if state.wtg is not None:  # se vuelve del marcado: misma carpeta, sin releer
+            self.folder_label.configure(text=str(state.wtg.path))
+            self._set_name(state.turbine_name or state.wtg.path.name)
+            self._show_wtg(state.wtg)
+            if state.asset is not None and state.asset.id in {a.id for a in self.offered}:
+                self._manual = True  # la máquina ya confirmada se conserva
+                self._select(state.asset.id)
+                self._confirmed = state.asset.id
+                self._set_confirmed(True)
+                self._update_continue()
         else:
             self.browse_button.focus_set()
 
@@ -189,7 +220,8 @@ class ImportScreen(Screen):
         self.id_photo = None
 
     def _name_typed(self, _proposed: str) -> bool:
-        self.after_idle(lambda: self.winfo_exists() and self._update_continue())
+        # Tras la tecla el texto nuevo ya estará en el campo: se vuelve a proponer la máquina.
+        self.after_idle(lambda: self.winfo_exists() and self._detect())
         return True
 
     def _length_typed(self, proposed: str) -> bool:
@@ -218,6 +250,7 @@ class ImportScreen(Screen):
         self.summary_tree.delete(*self.summary_tree.get_children())
         self.missing_label.configure(text="")
         self._clear_id()
+        self._fill_machines(None)
         self._update_continue()
 
         def done(wtg: WtgFolder) -> None:
@@ -242,15 +275,11 @@ class ImportScreen(Screen):
         photos = sum(len(f) for faces in wtg.blades.values() for f in faces.values())
         if not sections:
             self._set_status(NO_SECTIONS, error=True)
-            self.missing_label.configure(text="")
         else:
             self._set_status(f"Carpeta leída: {sections} secciones con {photos} fotos.")
-            missing = format_missing(wtg.missing)
-            self.missing_label.configure(
-                text=(f"Faltan secciones: {missing}. Puedes continuar: solo se marcarán y "
-                      "procesarán las secciones presentes.") if missing else "")
         self._show_id(wtg)
-        self._update_continue()
+        self._fill_machines(wtg)
+        self._detect()
 
     def _set_name(self, text: str) -> None:
         self.name_entry.delete(0, "end")
@@ -287,6 +316,95 @@ class ImportScreen(Screen):
 
         self.run_async(load, done, failed)
 
+    # --- máquina ---
+
+    def _offered_for(self, wtg: WtgFolder | None) -> list[Asset]:
+        """Turbinas de la lista no cerradas y que no están ya en la jornada del usuario con otra
+        carpeta (la misma carpeta se puede volver a importar)."""
+        if self.cached is None or wtg is None:
+            return []
+        user = self.app.workday_user().casefold()
+        folder = pending.key(wtg.path)
+        taken = {e.asset_id for e in pending.load()
+                 if e.asset_id and e.user == user and pending.key(e.folder) != folder}
+        return [a for a in self.cached.assets if not a.closed and a.id not in taken]
+
+    def _fill_machines(self, wtg: WtgFolder | None) -> None:
+        self.offered = self._offered_for(wtg)
+        self._detected, self._manual, self._confirmed = None, False, None
+        self._set_confirmed(False)
+        self.detected_label.configure(text="")
+        self.machine_tree.delete(*self.machine_tree.get_children())
+        for a in self.offered:
+            self.machine_tree.insert("", "end", iid=a.id, values=(a.name, a.site_name))
+        self._show_machine_status()
+        self._machine_changed()
+
+    def _show_machine_status(self) -> None:
+        if self.cached is None:
+            text, color = NO_LIST, TOKENS["critical"]
+        elif self.wtg is not None and not self.offered:
+            text, color = NO_MACHINES, TOKENS["caution"]
+        else:
+            text, color = PROJECT_TEXT.format(name=self.cached.project.name), TOKENS["text_muted"]
+        self.machine_status.configure(text=text, foreground=color)
+
+    def _detect(self) -> None:
+        """Propone la máquina por el nombre de la carpeta y la etiqueta (salvo que el piloto ya
+        haya elegido a mano)."""
+        if self.wtg is not None and not self._manual:
+            match = detect_turbine(self.wtg.path, self.name_entry.get().strip(), self.offered)
+            self._detected = match.asset.id if match.asset is not None else None
+            self.detected_label.configure(
+                text=DETECTED.format(reason=match.reason) if self._detected else "")
+            self._select(self._detected)
+        self._update_continue()
+
+    def _select(self, asset_id: str | None) -> None:
+        current = self.machine_tree.selection()
+        if asset_id is not None:
+            self.machine_tree.selection_set(asset_id)
+            self.machine_tree.see(asset_id)
+        elif current:
+            self.machine_tree.selection_remove(*current)
+        self._machine_changed()
+
+    def _selected_asset(self) -> Asset | None:
+        sel = self.machine_tree.selection()
+        return next((a for a in self.offered if sel and a.id == sel[0]), None)
+
+    def _machine_selected(self) -> None:
+        asset = self._selected_asset()
+        if (asset.id if asset is not None else None) != self._detected:
+            self._manual = True
+        self._machine_changed()
+
+    def _machine_changed(self) -> None:
+        """Otra máquina elegida: hay que confirmarla de nuevo."""
+        asset = self._selected_asset()
+        if asset is None or asset.id != self._confirmed:
+            self._confirmed = None
+            self._set_confirmed(False)
+        self.confirm_check.state(["!disabled"] if asset is not None else ["disabled"])
+        self._update_continue()
+
+    def _set_confirmed(self, on: bool) -> None:
+        self.setvar(str(self.confirm_check.cget("variable")), "1" if on else "0")
+
+    def _confirm_toggled(self) -> None:
+        asset = self._selected_asset()
+        on = asset is not None and self.confirm_check.instate(["selected"])
+        self._confirmed = asset.id if on else None
+        if not on:
+            self._set_confirmed(False)
+        self._update_continue()
+
+    def _missing(self) -> list[str]:
+        asset = self._selected_asset()
+        if self.wtg is None or asset is None:
+            return []
+        return missing_sections(self.wtg, asset.required_blades)
+
     # --- estado ---
 
     def _set_status(self, text: str, error: bool = False) -> None:
@@ -299,23 +417,30 @@ class ImportScreen(Screen):
     def update_continue(self) -> None:
         self._update_continue()
 
+    def _ready(self) -> Asset | None:
+        """La máquina confirmada si se puede continuar (carpeta con secciones, longitud válida,
+        máquina confirmada y completa); si no, None."""
+        asset = self._selected_asset()
+        if (asset is None or asset.id != self._confirmed or not self.confirm_check.instate(["selected"])
+                or not self._has_sections() or parse_blade_length(self.length_entry.get()) is None
+                or self._missing()):
+            return None
+        return asset
+
     def _update_continue(self) -> None:
         text = self.length_entry.get()
-        length = parse_blade_length(text)
         self.length_error.configure(text=length_error(text))
-        named = bool(self.name_entry.get().strip())
-        self.name_error.configure(text="" if named or self.wtg is None else EMPTY_NAME)
-        ready = self._has_sections() and length is not None and named
-        self.continue_button.state(["!disabled"] if ready else ["disabled"])
+        missing = self._missing()
+        self.missing_label.configure(text=missing_text(missing) if missing else "")
+        self.continue_button.state(["!disabled"] if self._ready() is not None else ["disabled"])
 
     # --- acciones ---
 
     def _continue(self) -> None:
         from nexus_desktop.ui.screens.marking import MarkingScreen
 
-        length = parse_blade_length(self.length_entry.get())
-        name = self.name_entry.get().strip()
-        if not self._has_sections() or length is None or not name:
+        asset = self._ready()
+        if asset is None or self.cached is None:
             self._update_continue()
             return
         state = self.app.state
@@ -323,9 +448,9 @@ class ImportScreen(Screen):
             state.wtg = self.wtg
             state.marks = MarkingState(self.wtg.blades)
             state.strips, state.sections = {}, []
-            state.asset = None  # el destino se elige al subir
-        state.blade_length_m = length
-        state.turbine_name = name
+        state.project, state.asset = self.cached.project, asset
+        state.turbine_name = asset.name
+        state.blade_length_m = parse_blade_length(self.length_entry.get())
         self.app.show(MarkingScreen)
 
     def _back(self) -> None:

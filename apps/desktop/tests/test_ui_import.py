@@ -6,7 +6,9 @@ from PIL import Image
 
 from nexus_desktop.domain.marking import Mark, MarkingState, root_image_index, tip_image_index
 from nexus_desktop.domain.wtg_folder import scan_wtg
+from nexus_desktop.domain.completeness import missing_text
 from nexus_desktop.nexus.projects import Asset, Project
+from nexus_desktop.storage import pending, project_cache
 from nexus_desktop.ui.screens import import_ as import_module
 from nexus_desktop.ui.screens.import_ import ImportScreen, parse_blade_length
 from nexus_desktop.ui.screens.marking import MarkingScreen
@@ -30,11 +32,29 @@ def make_wtg(root: Path, layout: dict[str, dict[str, int]], size=(400, 300), wit
     return root
 
 
+FACES4 = {"LE": 2, "TE": 2, "PS": 2, "SS": 2}
+FULL = {"A": dict(FACES4), "B": dict(FACES4), "C": dict(FACES4)}  # máquina completa (A, B y C)
+USER = "tec@nexus.test"
+PROJECT = Project(id="p1", name="Parque Norte", organization_id="o1")
+ASSETS = [
+    Asset("a1", "WTG-01", None, site_name="Parque Norte"),
+    Asset("a2", "WTG-02", "captured", site_name="Parque Norte"),
+    Asset("a3", "WTG-03", "captured", site_name="Parque Norte", closed=True),
+]
+
+
+def cache_project(assets=None, project=PROJECT, user=USER):
+    """Lista del proyecto descargada (en APPDATA de la prueba, nunca la real) y último usuario."""
+    project_cache.save(user, project, ASSETS if assets is None else assets)
+    project_cache.set_last_user(user, project.id)
+
+
 @pytest.fixture
 def app(ui_app, monkeypatch, tmp_path):
-    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))  # miniaturas en tmp_path
-    ui_app.state.project = Project(id="p1", name="Parque Norte", organization_id="o1")
-    ui_app.state.asset = Asset(id="a1", name="WTG-01", status_hint=None)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))  # miniaturas y caché en tmp_path
+    cache_project()
+    ui_app.state.project = PROJECT
+    ui_app.state.asset = ASSETS[0]
     return ui_app
 
 
@@ -49,6 +69,27 @@ def type_length(app, screen: ImportScreen, text: str) -> None:
     screen.length_entry.delete(0, "end")
     screen.length_entry.insert(0, text)
     app.update()
+
+
+def machine_rows(screen: ImportScreen) -> list[str]:
+    return [screen.machine_tree.item(i, "values")[0] for i in screen.machine_tree.get_children()]
+
+
+def choose(app, screen: ImportScreen, asset_id: str) -> None:
+    screen.machine_tree.selection_set(asset_id)
+    app.update()
+
+
+def confirm(app, screen: ImportScreen) -> None:
+    if not screen.confirm_check.instate(["selected"]):
+        screen.confirm_check.invoke()
+    app.update()
+
+
+def ready_to_continue(app, screen: ImportScreen, length="40") -> None:
+    """Longitud escrita y la máquina elegida confirmada."""
+    type_length(app, screen, length)
+    confirm(app, screen)
 
 
 # --- Longitud de pala ------------------------------------------------------------------------
@@ -94,17 +135,17 @@ def test_import_screen_shows_missing_faces(app, tmp_path):
     assert tuple(rows["Pala A"]) == ("3", "2", "—", "—")
     assert tuple(rows["Pala B"]) == ("2", "2", "2", "2")
     assert tuple(rows["Pala C"]) == ("—", "—", "—", "—")
+    choose(app, screen, "a1")  # «WTG 7» no coincide con ninguna: se elige a mano
     warning = screen.missing_label.cget("text")
-    assert "A/PS" in warning and "A/SS" in warning
-    assert "pala C completa" in warning
-    assert "puedes continuar" in warning.lower()
-    assert "B/LE" not in warning
-    assert str(screen.missing_label.cget("foreground")) == import_module.TOKENS["caution"]
+    assert warning.startswith("No se puede continuar") and "pala A (PS, SS)" in warning
+    assert "pala C (LE, TE, PS, SS)" in warning and "pala B" not in warning
+    assert str(screen.missing_label.cget("foreground")) == import_module.TOKENS["critical"]
 
 
-def test_folder_with_some_faces_allows_continuing_with_length(app, tmp_path):
-    folder = make_wtg(tmp_path / "WTG 7", {"A": {"LE": 3}})
+def test_complete_folder_continues_with_length_and_confirmation(app, tmp_path):
+    folder = make_wtg(tmp_path / "WTG-01", FULL)
     screen = import_folder(app, folder)
+    confirm(app, screen)
     assert screen.continue_button.instate(["disabled"])  # falta la longitud
     type_length(app, screen, "0")
     assert screen.continue_button.instate(["disabled"])
@@ -120,7 +161,8 @@ def test_folder_with_some_faces_allows_continuing_with_length(app, tmp_path):
     assert app.state.blade_length_m == 42.5
     assert app.state.wtg.path == folder
     assert isinstance(app.state.marks, MarkingState)
-    assert app.state.marks.present_blades() == ["A"]
+    assert app.state.marks.present_blades() == ["A", "B", "C"]
+    assert (app.state.project.id, app.state.asset.id, app.state.turbine_name) == ("p1", "a1", "WTG-01")
 
 
 def test_folder_without_sections_cannot_continue(app, tmp_path):
@@ -142,10 +184,10 @@ def test_accented_path_with_spaces_and_id_photo(app, tmp_path):
 
 
 def test_missing_id_photo_is_a_warning(app, tmp_path):
-    folder = make_wtg(tmp_path / "WTG 2", {"A": {"LE": 2}}, with_id=False)
+    folder = make_wtg(tmp_path / "WTG 2", FULL, with_id=False)
     screen = import_folder(app, folder)
     assert "No se encontró la foto _ID" in screen.id_label.cget("text")
-    type_length(app, screen, "40")
+    ready_to_continue(app, screen)
     assert screen.continue_button.instate(["!disabled"])
 
 
@@ -306,12 +348,14 @@ def test_marks_redrawn_when_coming_back_to_blade(app, tmp_path):
 
 
 def test_marking_back_keeps_folder_and_length(app, tmp_path):
-    screen = show_marking(app, tmp_path, {"A": {"LE": 2}}, length=55.5)
+    screen = show_marking(app, tmp_path, FULL, length=55.5)
     marks = app.state.marks
     screen.back_button.invoke()
     app.tasks.pump()
     assert isinstance(app.current, ImportScreen)
     assert app.current.length_entry.get() == "55,5"
+    assert app.current.machine_tree.selection() == ("a1",)  # la máquina confirmada se conserva
+    assert app.current.confirm_check.instate(["selected"])
     assert app.current.continue_button.instate(["!disabled"])
     app.current.continue_button.invoke()
     app.tasks.pump()
@@ -338,7 +382,7 @@ def test_thumbnails_loaded_off_tk_thread(app, tmp_path, monkeypatch):
 def test_leaving_marking_releases_tk_images_on_tk_thread(app, tmp_path):
     # Si el recolector de ciclos liberara las imágenes Tk en un hilo de trabajo, su __del__
     # llamaría a Tcl desde ese hilo y la app se bloquearía: se sueltan al salir de la pantalla.
-    screen = show_marking(app, tmp_path, {"A": {"LE": 2}})
+    screen = show_marking(app, tmp_path, FULL)
     assert screen._photos
     app.show(ImportScreen)
     app.tasks.pump()
@@ -400,3 +444,101 @@ def test_marking_memory_cache_is_lru(app, tmp_path):
     screen = show_marking(app, tmp_path, {"A": {"LE": 2}})
     assert isinstance(screen._display, thumbnails.LruCache)
     assert screen._display.maxsize == marking_module.MEMORY_CACHE
+
+
+# --- Proyecto y máquina al importar ----------------------------------------------------------
+
+def test_import_disabled_without_cached_project(ui_app, tmp_path):
+    start = ui_app.show(StartScreen)
+    assert start.import_button.instate(["disabled"])
+    assert "Descarga la lista del proyecto con conexión antes de ir a campo." in all_texts(ui_app)
+    start.import_button.invoke()
+    assert ui_app.current is start
+
+    cache_project()
+    start = ui_app.show(StartScreen)
+    assert start.import_button.instate(["!disabled"])
+    texts = " ".join(all_texts(ui_app))
+    assert "Parque Norte" in texts
+    cached = project_cache.load(USER, "p1")
+    assert project_cache.date_text(cached.downloaded_at) in texts  # «Lista descargada el …»
+    start.import_button.invoke()
+    assert isinstance(ui_app.current, ImportScreen)
+
+
+def test_import_preselects_detected_turbine(app, tmp_path):
+    screen = import_folder(app, make_wtg(tmp_path / "Parque Norte" / "WTG02", FULL))
+    assert machine_rows(screen) == ["WTG-01", "WTG-02"]
+    assert screen.machine_tree.selection() == ("a2",)
+    assert screen.detected_label.cget("text") == "Detectada por nombre de carpeta"
+    assert not screen.confirm_check.instate(["selected"])  # propuesta, no confirmada
+
+    other = import_folder(app, make_wtg(tmp_path / "Sin nombre", FULL))
+    assert other.machine_tree.selection() == ()  # nada coincide: el piloto la elige
+    assert other.detected_label.cget("text") == ""
+
+
+def test_import_hides_closed_turbines(app, tmp_path):
+    screen = import_folder(app, make_wtg(tmp_path / "WTG-03", FULL))
+    assert "WTG-03" not in machine_rows(screen)  # cerrada por NEXUS: no se ofrece
+    assert screen.machine_tree.selection() == ()
+
+
+def test_import_hides_turbines_already_in_workday(app, tmp_path):
+    pending.save_status(tmp_path / "otra", "Parque Norte", "WTG-02", "ready",
+                        project_id="p1", asset_id="a2", user=USER)
+    pending.save_status(tmp_path / "ajena", "Parque Norte", "WTG-01", "ready",
+                        project_id="p1", asset_id="a1", user="otro@nexus.test")  # jornada de otra cuenta
+    screen = import_folder(app, make_wtg(tmp_path / "WTG-02", FULL))
+    assert machine_rows(screen) == ["WTG-01"]
+    assert screen.machine_tree.selection() == ()
+
+
+def test_continue_requires_confirmation(app, tmp_path):
+    screen = import_folder(app, make_wtg(tmp_path / "WTG-02", FULL))
+    type_length(app, screen, "40")
+    assert screen.continue_button.instate(["disabled"])
+    assert screen.confirm_check.cget("text") == "Es la máquina correcta"
+    confirm(app, screen)
+    assert screen.continue_button.instate(["!disabled"])
+    choose(app, screen, "a1")  # otra máquina: hay que confirmarla de nuevo
+    assert not screen.confirm_check.instate(["selected"])
+    assert screen.continue_button.instate(["disabled"])
+    confirm(app, screen)
+    screen.continue_button.invoke()
+    app.tasks.pump()
+    assert isinstance(app.current, MarkingScreen)
+    state = app.state
+    assert (state.project.id, state.asset.id, state.turbine_name) == ("p1", "a1", "WTG-01")
+
+
+def test_continue_blocked_when_sections_missing(app, tmp_path):
+    layout = {"A": dict(FACES4), "B": dict(FACES4), "C": {"LE": 2, "TE": 2, "PS": 2}}
+    screen = import_folder(app, make_wtg(tmp_path / "WTG-02", layout))
+    ready_to_continue(app, screen)
+    assert screen.continue_button.instate(["disabled"])
+    assert screen.missing_label.cget("text") == missing_text(["C-SS"])
+    screen.continue_button.invoke()
+    app.tasks.pump()
+    assert isinstance(app.current, ImportScreen) and app.state.wtg is None
+
+
+def test_continue_allows_reduced_required_blades(app, tmp_path):
+    cache_project([Asset("a1", "WTG-01", None, required_blades=("A", "B"))])
+    layout = {"A": dict(FACES4), "B": dict(FACES4), "C": {"LE": 2}}
+    screen = import_folder(app, make_wtg(tmp_path / "WTG-01", layout))
+    assert screen.machine_tree.selection() == ("a1",)
+    ready_to_continue(app, screen)
+    assert screen.missing_label.cget("text") == ""
+    assert screen.continue_button.instate(["!disabled"])
+    screen.continue_button.invoke()
+    app.tasks.pump()
+    assert isinstance(app.current, MarkingScreen) and app.state.asset.required_blades == ("A", "B")
+
+
+def test_import_without_cached_list_explains(ui_app, tmp_path):
+    screen = import_folder(ui_app, make_wtg(tmp_path / "WTG-01", FULL))
+    assert machine_rows(screen) == []
+    assert "Descarga la lista del proyecto" in screen.machine_status.cget("text")
+    type_length(ui_app, screen, "40")
+    assert screen.continue_button.instate(["disabled"])

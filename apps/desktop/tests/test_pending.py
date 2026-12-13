@@ -18,7 +18,8 @@ def test_round_trip_with_accented_folder(tmp_path):
     assert item.updated_at
     raw = (base / pending.FILE_NAME).read_text(encoding="utf-8")
     assert "Ñandú" in raw  # UTF-8 legible, sin escapes
-    assert set(json.loads(raw)[0]) == {"folder", "project", "asset", "status", "updated_at"}
+    assert set(json.loads(raw)[0]) == {"folder", "project", "asset", "status", "updated_at",
+                                       "project_id", "asset_id", "user"}
 
 
 def test_same_folder_updates_entry_and_remove(tmp_path):
@@ -57,3 +58,30 @@ def test_default_location_is_data_dir(monkeypatch, tmp_path):
 
 def test_blocked_status_text():
     assert pending.status_text("blocked") == "Bloqueada: la inspección se está eliminando en NEXUS"
+
+
+def test_pending_keeps_ids_and_user(tmp_path):
+    """La jornada guarda los ids y el usuario (correo en minúsculas); quien escribe sin ids (la
+    pantalla de subida) no los borra."""
+    folder = tmp_path / "WTG 25"
+    pending.save_status(folder, "Parque Norte", "WTG-01", "ready", base_dir=tmp_path,
+                        project_id="p1", asset_id="a1", user="Tec@Nexus.Test")
+    item = pending.load(base_dir=tmp_path)[0]
+    assert (item.project_id, item.asset_id, item.user) == ("p1", "a1", "tec@nexus.test")
+    pending.save_status(folder, "Parque Norte", "WTG-01", "interrupted", base_dir=tmp_path)
+    item = pending.load(base_dir=tmp_path)[0]
+    assert item.status == "interrupted"
+    assert (item.project_id, item.asset_id, item.user) == ("p1", "a1", "tec@nexus.test")
+    pending.save_status(folder, "Parque Norte", "WTG-02", "ready", base_dir=tmp_path, asset_id="a2")
+    item = pending.load(base_dir=tmp_path)[0]
+    assert (item.project_id, item.asset_id, item.user) == ("p1", "a2", "tec@nexus.test")
+
+
+def test_legacy_entry_without_ids(tmp_path):
+    """Las entradas de pending.json anteriores (sin ids ni usuario) se siguen leyendo."""
+    (tmp_path / pending.FILE_NAME).write_text(json.dumps([{
+        "folder": "C:/a", "project": "", "asset": "WTG 25", "status": "ready",
+        "updated_at": "2026-12-01T10:00:00"}]), encoding="utf-8")
+    item = pending.load(base_dir=tmp_path)[0]
+    assert (item.folder, item.asset, item.status) == ("C:/a", "WTG 25", "ready")
+    assert (item.project_id, item.asset_id, item.user) == ("", "", "")
