@@ -69,7 +69,9 @@ export async function invitePortalUser(fd: FormData): Promise<ActionWithMessage>
   const invited = await invite(fd);
   if (!invited.ok) return invited;
   const { userId, ...result } = invited;
-  const { error } = await sb.from("project_assignments").insert(projectIds.map((project_id) => ({ project_id, user_id: userId })));
+  const { error } = await sb
+    .from("project_assignments")
+    .upsert(projectIds.map((project_id) => ({ project_id, user_id: userId })), { onConflict: "project_id,user_id", ignoreDuplicates: true });
   if (error) return { ok: true, message: result.message ? `${result.message} ${VIEWER_ASSIGN_WARNING}` : VIEWER_ASSIGN_WARNING };
   revalidatePath(adminRoutes.projects, "layout");
   return result;
@@ -173,6 +175,7 @@ export async function setMemberRole(fd: FormData): Promise<ActionResult> {
   if (!member) return fail("No se encontró la membresía.");
   if (member.role === "client_pilot") return fail(PILOT_ROLE_MESSAGE);
   if (!(PORTAL_ROLES as readonly string[]).includes(member.role)) return fail("Solicitud no válida.");
+  if (member.role === role.data) return { ok: true };
   if (role.data === "client_viewer") {
     const { data: org, error: orgError } = await sb.from("organizations").select("service_mode").eq("id", orgId.data).maybeSingle();
     if (orgError) return fail(dbErrorMessage(orgError, "No se pudo cambiar el rol."));

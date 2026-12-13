@@ -3,12 +3,10 @@ import { PortalHeader } from "@/components/inspections/portal/PortalHeader";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
 import { portalNav, portalRoutes, requirePortalManager } from "@/lib/portal/access";
 import { getPortalEquipment } from "@/lib/portal/client-data";
+import { TD, TH } from "@/components/ui/table-classes";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Equipos" };
-
-const TH = "label-caps px-4 py-3 font-normal";
-const TD = "px-4 py-3";
 
 /** Equipos (solo Gerente): controles de las licencias del cliente y drones vistos en sus proyectos. Solo lectura. */
 export default async function PortalEquipmentPage() {

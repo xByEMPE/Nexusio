@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
+const { logError } = vi.hoisted(() => ({ logError: vi.fn() }));
+vi.mock("@/lib/observability/logger", () => ({ createLogger: () => ({ error: logError }) }));
+
 const { createSessionClient, rpc } = vi.hoisted(() => ({ createSessionClient: vi.fn(), rpc: vi.fn() }));
 vi.mock("@/services/supabase/server", () => ({ createSessionClient }));
 
@@ -103,6 +106,36 @@ describe("lectura del portal", () => {
   ] as const)("%s: sin cliente de sesión → error", async (_n, fn) => {
     createSessionClient.mockResolvedValue(null);
     await expect(fn(ORG)).resolves.toEqual({ status: "error" });
+  });
+
+  it("error de la RPC: registra portal.rpc_failed con la función y el código", async () => {
+    rpc.mockResolvedValue({ data: null, error: { code: "42501", message: "not_allowed" } });
+    await expect(getPortalCredits(ORG)).resolves.toEqual({ status: "error" });
+    expect(logError).toHaveBeenCalledWith("portal.rpc_failed", { fn: "portal_client_credits", code: "42501" });
+  });
+
+  it("sin cliente de sesión: registra portal.no_session_client", async () => {
+    createSessionClient.mockResolvedValue(null);
+    await expect(getPortalPilots(ORG)).resolves.toEqual({ status: "error" });
+    expect(logError).toHaveBeenCalledWith("portal.no_session_client", { fn: "portal_client_pilots" });
+  });
+
+  it("forma inesperada: registra portal.rpc_shape", async () => {
+    ok({ projects: "x" });
+    await expect(getPortalCredits(ORG)).resolves.toEqual({ status: "error" });
+    expect(logError).toHaveBeenCalledWith("portal.rpc_shape", { fn: "portal_client_credits" });
+  });
+
+  it.each([-1, 1.5])("conteo de créditos %s → error", async (n) => {
+    ok({ ...CREDITS, projects: [{ ...LICENSED, confirmed: n }] });
+    await expect(getPortalCredits(ORG)).resolves.toEqual({ status: "error" });
+    ok({ ...CREDITS, available_active: n });
+    await expect(getPortalCredits(ORG)).resolves.toEqual({ status: "error" });
+  });
+
+  it("conteo de permisos abiertos negativo → error", async () => {
+    ok({ ...EQUIPMENT, controllers: [{ ...CONTROLLER, open_permits: -1 }] });
+    await expect(getPortalEquipment(ORG)).resolves.toEqual({ status: "error" });
   });
 
   it("control con una clave de más → error", async () => {

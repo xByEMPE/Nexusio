@@ -280,6 +280,13 @@ function ProjectAudience({ projectId, projectName, audience }: { projectId: stri
               </ul>
             )}
           </div>
+          {audience.available.length === 0 && (
+            <p className="text-xs text-foreground-subtle">
+              {audience.registered.length === 0
+                ? "Este cliente no tiene Lectores. Invítalos en Accesos del cliente."
+                : "Todos los Lectores del cliente ya ven este proyecto."}
+            </p>
+          )}
           {audience.available.length > 0 && (
             <ActionForm action={addViewerProject} submitLabel="Agregar" successMessage="Lector agregado." className="flex flex-col gap-4 sm:flex-row sm:items-end">
               <input type="hidden" name="project_id" value={projectId} />

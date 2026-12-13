@@ -3,7 +3,10 @@ import { cache } from "react";
 import { notFound } from "next/navigation";
 import type { PortalMemberRole, ServiceModeInput } from "@/contracts/inspections-admin";
 import { requireClient, type Viewer } from "@/lib/auth/viewer";
+import { createLogger } from "@/lib/observability/logger";
 import { createSessionClient } from "@/services/supabase/server";
+
+const log = createLogger("portal.data");
 
 export const portalRoutes = {
   home: "/portal",
@@ -52,9 +55,16 @@ export const getPortalContext = cache(async (viewer: Viewer): Promise<PortalCont
   const picked = pickPortalMembership(viewer.memberships);
   if (!picked) return null;
   const sb = await createSessionClient();
-  if (!sb) return null;
+  if (!sb) {
+    log.error("portal.no_session_client");
+    return null;
+  }
   const { data, error } = await sb.from("organizations").select("service_mode").eq("id", picked.organizationId).maybeSingle();
-  if (error || !data) return null;
+  if (error) {
+    log.error("portal.context_failed", { code: error.code });
+    return null;
+  }
+  if (!data) return null;
   return { orgId: picked.organizationId, role: picked.role, serviceMode: data.service_mode };
 });
 

@@ -4,12 +4,10 @@ import { appPresenceLabel } from "@/lib/inspections/app-presence";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
 import { portalNav, portalRoutes, requirePortalManager } from "@/lib/portal/access";
 import { getPortalPilots } from "@/lib/portal/client-data";
+import { TD, TH } from "@/components/ui/table-classes";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Personal" };
-
-const TH = "label-caps px-4 py-3 font-normal";
-const TD = "px-4 py-3";
 
 /**
  * Personal (solo Gerente): pilotos del cliente (y su Gerente si también vuela) con sus horas de vuelo y su último

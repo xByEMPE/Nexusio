@@ -57,6 +57,10 @@ export async function setServiceMode(fd: FormData): Promise<ActionResult | { ok:
   if (!id.success || !mode.success) return fail("Elige un tipo de contrato válido.");
   const sb = await createSessionClient();
   if (!sb) return fail("El servicio no está configurado.");
+  const { data: current, error: readError } = await sb.from("organizations").select("service_mode").eq("id", id.data).maybeSingle();
+  if (readError) return fail(dbErrorMessage(readError, "No se pudo cambiar el tipo de contrato."));
+  if (!current) return fail("No se encontró el cliente.");
+  if (current.service_mode === mode.data) return { ok: true };
   const { data, error } = await sb
     .from("organizations")
     .update({ service_mode: mode.data })

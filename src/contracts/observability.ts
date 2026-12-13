@@ -15,6 +15,7 @@ export const EventDomainSchema = z.enum([
   "assessment.submit",
   "web.vitals",
   "api.request",
+  "portal.data",
 ]);
 export type EventDomain = z.infer<typeof EventDomainSchema>;
 

@@ -6,11 +6,9 @@ import { getClientEquipment } from "@/lib/admin/client-data";
 import { adminRoutes } from "@/lib/admin/routes";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
+import { TD, TH } from "@/components/ui/table-classes";
 
 export const metadata = { title: "Equipos del cliente" };
-
-const TH = "label-caps px-4 py-3 font-normal";
-const TD = "px-4 py-3";
 
 /** Pestaña Equipos (solo admin): controles de las licencias del cliente y drones vistos en sus proyectos. Solo lectura. */
 export default async function ClientEquipmentPage({ params }: { params: Promise<{ id: string }> }) {

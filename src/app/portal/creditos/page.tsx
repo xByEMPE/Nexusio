@@ -4,12 +4,10 @@ import { assertInspectionsEnabled } from "@/lib/inspections/flag";
 import { portalNav, portalRoutes, requirePortalManager } from "@/lib/portal/access";
 import { getPortalCredits } from "@/lib/portal/client-data";
 import { creditStateLabel } from "@/lib/portal/labels";
+import { TD, TH } from "@/components/ui/table-classes";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Créditos" };
-
-const TH = "label-caps px-4 py-3 font-normal";
-const TD = "px-4 py-3";
 
 /** Créditos (solo Gerente): disponibles en licencias activas y, por proyecto, contratadas / usadas / disponibles. */
 export default async function PortalCreditsPage() {

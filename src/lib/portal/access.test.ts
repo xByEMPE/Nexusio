@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
+const { logError } = vi.hoisted(() => ({ logError: vi.fn() }));
+vi.mock("@/lib/observability/logger", () => ({ createLogger: () => ({ error: logError }) }));
+
 const { requireClient, createSessionClient } = vi.hoisted(() => ({
   requireClient: vi.fn(),
   createSessionClient: vi.fn(),
@@ -101,6 +104,18 @@ describe("getPortalContext", () => {
     const ctx = await getPortalContext(viewerOf([{ organizationId: "p", role: "client_pilot" }]) as never);
     expect(ctx).toBeNull();
     expect(createSessionClient).not.toHaveBeenCalled();
+  });
+
+  it("error de la consulta de organizations → null y registra portal.context_failed", async () => {
+    createSessionClient.mockResolvedValue(sessionWith({ data: null, error: { code: "XX000", message: "x" } }));
+    expect(await getPortalContext(viewerOf([{ organizationId: "o9", role: "client_manager" }]) as never)).toBeNull();
+    expect(logError).toHaveBeenCalledWith("portal.context_failed", { code: "XX000" });
+  });
+
+  it("sin cliente de sesión → null y registra portal.no_session_client", async () => {
+    createSessionClient.mockResolvedValue(null);
+    expect(await getPortalContext(viewerOf([{ organizationId: "o8", role: "client_manager" }]) as never)).toBeNull();
+    expect(logError).toHaveBeenCalledWith("portal.no_session_client");
   });
 
   it("error de la base, fila ausente o sin cliente de sesión → null", async () => {

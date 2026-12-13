@@ -220,6 +220,17 @@ describe("setMemberRole", () => {
     expect(sessionFrom).not.toHaveBeenCalledWith("organizations");
   });
 
+  it.each(["full_platform", "app_only"])("mismo rol que ya tiene (cliente %s): ok sin actualizar ni consultar el cliente", async (mode) => {
+    const look = query({ data: null, error: null }, { data: { role: "client_viewer" }, error: null });
+    queue.push(look);
+    orgQueue.push(org(mode));
+    const act = await loadSet();
+    expect(await act(form({ organization_id: ORG, user_id: ID, role: "client_viewer" }))).toEqual({ ok: true });
+    expect(sessionFrom).toHaveBeenCalledTimes(1);
+    expect(look.update).not.toHaveBeenCalled();
+    expect(orgQueue).toHaveLength(1);
+  });
+
   it("rol destino client_pilot: mensaje fijo y no toca la base", async () => {
     const act = await loadSet();
     expect(await act(form({ organization_id: ORG, user_id: ID, role: "client_pilot" }))).toEqual({ ok: false, message: PILOT_MSG });
@@ -420,10 +431,10 @@ describe("invitePortalUser", () => {
     type Res = { data?: unknown; error: { code?: string; message?: string } | null };
     function query(result: Res, single: Res = result) {
       const q: Record<string, unknown> = {};
-      for (const k of ["select", "eq", "in", "insert"]) q[k] = vi.fn(() => q);
+      for (const k of ["select", "eq", "in", "insert", "upsert"]) q[k] = vi.fn(() => q);
       q.maybeSingle = vi.fn(async () => single);
       q.then = (ok: (v: Res) => unknown, ko: (e: unknown) => unknown) => Promise.resolve(result).then(ok, ko);
-      return q as Record<"select" | "eq" | "in" | "insert" | "maybeSingle", ReturnType<typeof vi.fn>>;
+      return q as Record<"select" | "eq" | "in" | "insert" | "upsert" | "maybeSingle", ReturnType<typeof vi.fn>>;
     }
     let queue: { table: string; q: ReturnType<typeof query> }[];
     const sessionFrom = vi.fn();
@@ -483,10 +494,23 @@ describe("invitePortalUser", () => {
         expect.objectContaining({ member_role: "client_viewer" }),
         expect.anything(),
       );
-      expect(ins.insert).toHaveBeenCalledWith([
-        { project_id: P1, user_id: NEW_USER },
-        { project_id: P2, user_id: NEW_USER },
-      ]);
+      expect(ins.upsert).toHaveBeenCalledWith(
+        [
+          { project_id: P1, user_id: NEW_USER },
+          { project_id: P2, user_id: NEW_USER },
+        ],
+        { onConflict: "project_id,user_id", ignoreDuplicates: true },
+      );
+    });
+
+    it("Lector que ya ve uno de los proyectos: sin aviso de asignación fallida", async () => {
+      const ins = query({ error: null });
+      queue.push(org("full_platform"), projects([P1, P2]), { table: "project_assignments", q: ins });
+      const { invitePortalUser, inviteWithAccess } = await load();
+      inviteWithAccess.mockResolvedValue({ ok: true, userId: NEW_USER, reused: true } as never);
+      expect(await invitePortalUser(viewerForm([P1, P2]))).toEqual({ ok: true });
+      expect(ins.insert).not.toHaveBeenCalled();
+      expect(ins.upsert).toHaveBeenCalledWith(expect.any(Array), expect.objectContaining({ ignoreDuplicates: true }));
     });
 
     it("la invitación conserva su mensaje (cuenta reutilizada) si los proyectos se registran", async () => {

@@ -8,6 +8,8 @@ const m = vi.hoisted(() => ({
   insert: vi.fn(),
   eq: vi.fn(),
   select: vi.fn(),
+  read: vi.fn(),
+  current: vi.fn(),
 }));
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
@@ -45,7 +47,11 @@ beforeEach(() => {
   m.eq.mockReturnValue({ select: m.select });
   m.update.mockReturnValue({ eq: m.eq });
   m.insert.mockResolvedValue({ error: null });
-  m.from.mockImplementation((t: string) => (t === "organizations" ? { update: m.update, insert: m.insert } : chain({ data: [], error: null })));
+  m.current.mockResolvedValue({ data: { service_mode: "full_platform" }, error: null });
+  m.from.mockImplementation((t: string) =>
+    t === "organizations" ? { update: m.update, insert: m.insert, select: m.read } : chain({ data: [], error: null }),
+  );
+  m.read.mockReturnValue({ eq: vi.fn(() => ({ maybeSingle: m.current })) });
   m.createSessionClient.mockResolvedValue({ from: m.from });
 });
 
@@ -66,7 +72,7 @@ describe("setServiceMode", () => {
       members = chain({ data: viewerIds.map((user_id) => ({ user_id })), error: null });
       assignments = chain({ data: rows, error: null });
       m.from.mockImplementation((t: string) =>
-        t === "organizations" ? { update: m.update } : t === "organization_members" ? members : t === "project_assignments" ? assignments : null,
+        t === "organizations" ? { update: m.update, select: m.read } : t === "organization_members" ? members : t === "project_assignments" ? assignments : null,
       );
     };
 
@@ -104,6 +110,27 @@ describe("setServiceMode", () => {
     });
   });
 
+  it("mismo tipo que ya tiene: ok sin mensaje y sin actualizar", async () => {
+    m.current.mockResolvedValue({ data: { service_mode: "app_only" }, error: null });
+    const { setServiceMode } = await load();
+    expect(await setServiceMode(form({ id: ID, service_mode: "app_only" }))).toEqual({ ok: true });
+    expect(m.update).not.toHaveBeenCalled();
+  });
+  it("falla la lectura del tipo actual: error sin actualizar", async () => {
+    m.current.mockResolvedValue({ data: null, error: { message: "x" } });
+    const { setServiceMode } = await load();
+    expect(await setServiceMode(form({ id: ID, service_mode: "app_only" }))).toEqual({
+      ok: false,
+      message: "No se pudo cambiar el tipo de contrato.",
+    });
+    expect(m.update).not.toHaveBeenCalled();
+  });
+  it("cliente inexistente al leer: no se encontró sin actualizar", async () => {
+    m.current.mockResolvedValue({ data: null, error: null });
+    const { setServiceMode } = await load();
+    expect(await setServiceMode(form({ id: ID, service_mode: "app_only" }))).toEqual({ ok: false, message: "No se encontró el cliente." });
+    expect(m.update).not.toHaveBeenCalled();
+  });
   it("valor no válido: falla sin tocar la base", async () => {
     const { setServiceMode } = await load();
     const r = await setServiceMode(form({ id: ID, service_mode: "premium" }));
@@ -125,10 +152,10 @@ describe("setServiceMode", () => {
     });
     expect(m.from).not.toHaveBeenCalled();
   });
-  it("cliente inexistente: no se encontró", async () => {
+  it("cliente que desaparece entre la lectura y la actualización: no se encontró", async () => {
     m.select.mockResolvedValue({ data: [], error: null });
     const { setServiceMode } = await load();
-    expect(await setServiceMode(form({ id: ID, service_mode: "full_platform" }))).toEqual({
+    expect(await setServiceMode(form({ id: ID, service_mode: "app_only" }))).toEqual({
       ok: false,
       message: "No se encontró el cliente.",
     });
