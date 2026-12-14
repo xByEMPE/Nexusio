@@ -5,11 +5,11 @@ import { noteHash } from "@/lib/reports/hash";
 import type { RawFinding } from "@/lib/reports/types";
 import type { Translator } from "./deepl";
 import { createDeepL, TranslatorError } from "./deepl";
-import { ensureTranslations } from "./translations";
+import { ensureTranslations, MACHINE_DEADLINE_MS } from "./translations";
 
 type TRow = { finding_id: string; language: string; source_hash: string; text: string; origin: string };
 type Setting = { key: string; value: { id: string | null; dirty: boolean }; updated_at: string };
-type Glossary = { source_es: string; target_en: string; kind: "term" | "phrase" };
+type Glossary = { source_es: string; target_en: string; kind: "term" | "phrase"; updated_at?: string };
 
 /** BD falsa en memoria con la forma del cliente Supabase que usa ensureTranslations. */
 function fakeDb(init: { translations?: TRow[]; glossary?: Glossary[]; setting?: Setting | null; onGlossaryRead?: () => void }) {
@@ -45,7 +45,17 @@ function fakeDb(init: { translations?: TRow[]; glossary?: Glossary[]; setting?: 
         };
       }
       if (table === "translation_glossary") {
-        return { select: async () => ({ data: state.glossary, error: null }) };
+        const result = (rows: Glossary[]) => ({ data: rows, error: null });
+        return {
+          select: () => ({
+            // Como PostgREST: sin order, el orden de la tabla (aquí, el de inserción).
+            then: (res: (v: unknown) => unknown) => Promise.resolve(result(state.glossary)).then(res),
+            order: async (col: keyof Glossary, o: { ascending: boolean }) => {
+              const sorted = [...state.glossary].sort((x, y) => String(x[col] ?? "").localeCompare(String(y[col] ?? "")));
+              return result(o.ascending ? sorted : sorted.reverse());
+            },
+          }),
+        };
       }
       if (table === "report_settings") {
         return {
@@ -233,6 +243,61 @@ describe("ensureTranslations", () => {
     const r = await ensureTranslations("i1", [finding("a", "nota")], { db, translator: real, now });
     expect(r.untranslatedCount).toBe(1);
     expect(state.translations).toEqual([]);
+  });
+
+  it("dos traducciones simultáneas (otras inspecciones) comparten una sola sincronización del glosario", async () => {
+    const { db } = fakeDb({ glossary: [term], setting: { key: "deepl_glossary", value: { id: "viejo", dirty: true }, updated_at: "t1" } });
+    let finish!: (id: string) => void;
+    const tr = translatorMock({ syncGlossary: vi.fn(() => new Promise<string>((r) => (finish = r))) });
+    const a = ensureTranslations("i1", [finding("a", "nota a")], { db, translator: tr, now });
+    const b = ensureTranslations("i2", [finding("b", "nota b")], { db, translator: tr, now });
+    await new Promise((r) => setTimeout(r, 10));
+    finish("gnew");
+    await Promise.all([a, b]);
+    expect(tr.syncGlossary).toHaveBeenCalledTimes(1);
+    expect(tr.translate).toHaveBeenNthCalledWith(1, ["nota a"], "gnew");
+    expect(tr.translate).toHaveBeenNthCalledWith(2, ["nota b"], "gnew");
+    // Terminada, la siguiente vuelve a consultar el estado (ya limpio: no sincroniza).
+    await ensureTranslations("i3", [finding("c", "nota c")], { db, translator: tr, now });
+    expect(tr.syncGlossary).toHaveBeenCalledTimes(1);
+  });
+
+  it("plazo total del paso de DeepL (~12 s): vencido, sale sin traducir y nunca falla", async () => {
+    expect(MACHINE_DEADLINE_MS).toBe(12_000);
+    const { db, state } = fakeDb({ glossary: [phrase], setting: { key: "deepl_glossary", value: { id: null, dirty: false }, updated_at: "t1" } });
+    const tr = translatorMock({ translate: vi.fn(() => new Promise<string[]>(() => {})) });
+    const started = Date.now();
+    const r = await ensureTranslations("i1", [finding("a", "Perdida de guardapolvo"), finding("b", "otra")], {
+      db, translator: tr, now, machineDeadlineMs: 20,
+    });
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(r.untranslatedCount).toBe(1);
+    expect(Object.keys(r.translations)).toEqual(["a"]);
+    expect(state.translations.map((t) => t.origin)).toEqual(["dictionary"]);
+  });
+
+  it("DeepL responde después del plazo: esta llamada sale sin traducir y lo que llega se guarda para la próxima", async () => {
+    const { db, state } = fakeDb({ glossary: [], setting: { key: "deepl_glossary", value: { id: null, dirty: false }, updated_at: "t1" } });
+    const tr = translatorMock({
+      translate: vi.fn((t: string[]) => new Promise<string[]>((res) => setTimeout(() => res(t.map((x) => `EN:${x}`)), 60))),
+    });
+    const r = await ensureTranslations("i1", [finding("b", "otra")], { db, translator: tr, now, machineDeadlineMs: 20 });
+    expect(r).toEqual({ translations: {}, untranslatedCount: 1 });
+    await new Promise((res) => setTimeout(res, 120));
+    // El resultado devuelto no cambia por detrás; la fila sí queda en BD.
+    expect(r.translations).toEqual({});
+    expect(state.translations).toMatchObject([{ finding_id: "b", origin: "deepl", text: "EN:otra", source_hash: noteHash("otra") }]);
+  });
+
+  it("frases duplicadas (con y sin acentos): gana la editada más recientemente", async () => {
+    const { db } = fakeDb({
+      glossary: [
+        { source_es: "Perdida de guardapolvo", target_en: "Old text", kind: "phrase", updated_at: "2026-12-01T00:00:00Z" },
+        { source_es: "Pérdida de guardapolvo", target_en: "Dust boot missing", kind: "phrase", updated_at: "2026-12-10T00:00:00Z" },
+      ],
+    });
+    const r = await ensureTranslations("i1", [finding("a", "perdida de guardapolvo")], { db, translator: null, now });
+    expect(r.translations.a?.text).toBe("Dust boot missing");
   });
 
   it("mismo texto en dos daños sin translator → cuenta dos sin traducir; con translator se traduce una vez", async () => {

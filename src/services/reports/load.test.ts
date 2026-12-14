@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/services/supabase/database.types";
+import { reportHash } from "@/lib/reports/hash";
 import { loadReportRaw } from "./load";
 
 type Call = { table: string; method: string; args: unknown[] };
@@ -81,7 +82,7 @@ describe("loadReportRaw", () => {
     expect(raw).not.toBeNull();
     expect(raw!.inspection).toEqual({
       id: "i1", projectId: "p1", inspectedAt: "2026-12-05T15:00:00Z", pilotName: "Ana",
-      droneModel: " dji matrice 4e ", bladeLengthM: 58.7, updatedAt: "2026-12-06T00:00:00Z",
+      droneModel: " dji matrice 4e ", bladeLengthM: 58.7,
     });
     expect(raw!.park).toEqual({ name: "Zopiloapan" });
     // Sin coordenadas en el activo: las de la inspección.
@@ -98,7 +99,7 @@ describe("loadReportRaw", () => {
     expect(f2).toEqual({
       id: "f2", captureId: "c1", mosaicId: null, typeLabelEs: "Fisura", typeLabelEn: "Crack", severity: 4,
       widthMm: 12.5, lengthMm: null, radiusM: 30, region: { type: "box", points: [[0.1, 0.2], [0.3, 0.4]] },
-      notes: "Grieta", updatedAt: "2026-12-03T00:00:00Z", blade: "C", face: "TE",
+      notes: "Grieta", blade: "C", face: "TE",
       capture: { previewPath: "o/c1/preview.jpg", originalPath: "o/c1/original.jpg", widthPx: 4000, heightPx: 3000 },
     });
     // Daño sobre reconstrucción: pala y cara del mosaico (aunque sea térmico); sin captura.
@@ -131,6 +132,26 @@ describe("loadReportRaw", () => {
     const { db, calls } = fakeDb({ ...base(), inspections: { ...inspection, drone_model: "  " } });
     expect((await loadReportRaw(db, "i1"))!.drone).toBeNull();
     expect(calls.some((c) => c.table === "drone_models")).toBe(false);
+  });
+
+  it("la huella ignora updated_at del daño y de la inspección («Marcar como revisado»); sí cambia con las notas o el mosaico", async () => {
+    const hashOf = async (data: ReturnType<typeof base>) => reportHash((await loadReportRaw(fakeDb(data).db, "i1"))!, "es", 0);
+    const before = await hashOf(base());
+
+    const touched = base();
+    touched.inspections = { ...inspection, updated_at: "2026-12-20T00:00:00Z" };
+    // «Marcar como revisado» del cliente: client_reviewed_at y updated_at del daño.
+    for (const f of touched.findings) Object.assign(f, { updated_at: "2026-12-20T00:00:00Z", client_reviewed_at: "2026-12-20T00:00:00Z" });
+    expect(await hashOf(touched)).toBe(before);
+
+    const edited = base();
+    edited.findings[0]!.notes = "Grieta mayor";
+    expect(await hashOf(edited)).not.toBe(before);
+
+    // El mosaico sí: el modelo elige la tira más reciente por su updated_at.
+    const remade = base();
+    remade.mosaics[0]!.updated_at = "2026-12-20T00:00:00Z";
+    expect(await hashOf(remade)).not.toBe(before);
   });
 
   it("escapa comodines de LIKE en el nombre del dron", async () => {

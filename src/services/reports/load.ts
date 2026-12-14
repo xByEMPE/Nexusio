@@ -30,13 +30,15 @@ const severity = (n: number) => Math.min(5, Math.max(1, Math.round(n))) as RawFi
  * está borrando. Solo entran
  * los daños `confirmed`; pala y cara salen de `blade_captures` (daño en foto) o del mosaico (daño en
  * reconstrucción). Mosaicos del reporte: `blade_strip` RGB. Listas ordenadas por id (huella estable).
+ * Sin `updated_at` de daños ni inspección: cambia sin tocar el contenido (p. ej. «Marcar como revisado») y
+ * movería la huella; el del mosaico sí entra (el modelo elige la tira más reciente con él).
  * `translations` va vacío: lo llena el orquestador.
  */
 export async function loadReportRaw(db: SupabaseClient<Database>, inspectionId: string): Promise<ReportRaw | null> {
   const { data: insp, error } = await db
     .from("inspections")
     .select(
-      "id, project_id, asset_id, kind, status, deleting_at, inspected_at, created_at, pilot_name, drone_model, blade_length_m, updated_at, asset_lat, asset_lon",
+      "id, project_id, asset_id, kind, status, deleting_at, inspected_at, created_at, pilot_name, drone_model, blade_length_m, asset_lat, asset_lon",
     )
     .eq("id", inspectionId)
     .maybeSingle();
@@ -51,7 +53,7 @@ export async function loadReportRaw(db: SupabaseClient<Database>, inspectionId: 
     db
       .from("findings")
       .select(
-        "id, capture_id, mosaic_id, severity, width_mm, length_mm, radius_m, region, notes, updated_at, finding_types(label_es, label_en), captures(preview_path, original_path, width_px, height_px, blade_captures(blade, face))",
+        "id, capture_id, mosaic_id, severity, width_mm, length_mm, radius_m, region, notes, finding_types(label_es, label_en), captures(preview_path, original_path, width_px, height_px, blade_captures(blade, face))",
       )
       .eq("inspection_id", inspectionId)
       .eq("status", "confirmed"),
@@ -99,7 +101,6 @@ export async function loadReportRaw(db: SupabaseClient<Database>, inspectionId: 
         radiusM: f.radius_m,
         region: toRegion(f.region),
         notes: f.notes,
-        updatedAt: f.updated_at,
         blade: (place?.blade ?? null) as BladeId | null,
         face: (place?.face ?? null) as Face | null,
         capture: cap
@@ -155,7 +156,6 @@ export async function loadReportRaw(db: SupabaseClient<Database>, inspectionId: 
       pilotName: insp.pilot_name,
       droneModel: insp.drone_model,
       bladeLengthM: insp.blade_length_m,
-      updatedAt: insp.updated_at,
     },
     park: { name: site?.name ?? "" },
     turbine: {

@@ -5,12 +5,30 @@ import type { Face, RawMosaic } from "@/lib/reports/types";
 const log = createLogger("api.request");
 const OPEN = { limitInputPixels: false, sequentialRead: true } as const;
 
+// Hilos de libvips por operación, una vez por proceso: las imágenes ya van en paralelo (y puede haber más de una
+// generación), así que más hilos solo suben el pico de CPU y memoria. Es la misma copia de sharp de next/image.
+sharp.concurrency(2);
+
+/*
+ * Parámetros de las imágenes del PDF (tamaño y calidad JPEG). Tras el primer despliegue a producción, cambiarlos
+ * exige subir REPORT_TEMPLATE_VERSION (src/lib/reports/version.ts): si no, los reportes guardados no se regeneran.
+ */
+/** «Imagen completa» (foto o franja del mosaico): lado mayor y calidad. */
+export const FULL_MAX_PX = 1280;
+export const FULL_QUALITY = 75;
+/** Recorte del daño: lado mayor y calidad (4:4:4 para que el contorno rojo no se corra). */
+export const CROP_MAX_PX = 1000;
+export const CROP_QUALITY = 85;
+
 function warn(fn: string, path: string | null, err: unknown) {
   log.warn("reports.image_failed", { fn, path, error: err instanceof Error ? err.message : String(err) });
 }
 
-/** null = no disponible. */
-export type ImageSource = (path: string) => Promise<Buffer | null>;
+/**
+ * null = no disponible. `kind` permite a la fuente dar más plazo a los mosaicos (archivos grandes) que a las
+ * fotos; las funciones de este módulo no lo usan.
+ */
+export type ImageSource = (path: string, kind?: "photo" | "mosaic") => Promise<Buffer | null>;
 
 const RED = "#E10600";
 
@@ -42,14 +60,14 @@ export function limit(concurrency: number): <T>(fn: () => Promise<T>) => Promise
     });
 }
 
-/** JPEG completo, lado mayor <= 1600, calidad 80. */
+/** JPEG completo, lado mayor <= FULL_MAX_PX, calidad FULL_QUALITY. */
 export async function fullImage(src: ImageSource, path: string | null): Promise<Buffer | null> {
   try {
     const buf = await read(src, path);
     if (!buf) return null;
     return await sharp(buf, OPEN)
-      .resize(1600, 1600, { fit: "inside", withoutEnlargement: true })
-      .jpeg({ quality: 80 })
+      .resize(FULL_MAX_PX, FULL_MAX_PX, { fit: "inside", withoutEnlargement: true })
+      .jpeg({ quality: FULL_QUALITY })
       .toBuffer();
   } catch (e) {
     warn("fullImage", path, e);
@@ -58,8 +76,8 @@ export async function fullImage(src: ImageSource, path: string | null): Promise<
 }
 
 /**
- * Recorte alrededor del daño con contorno rojo. `region` va normalizada 0..1 sobre la foto; se escala con
- * el tamaño de la imagen realmente leída (imgW/imgH solo si faltan sus metadatos).
+ * Recorte alrededor del daño con contorno rojo, lado mayor <= CROP_MAX_PX. `region` va normalizada 0..1 sobre la
+ * foto; se escala con el tamaño de la imagen realmente leída (imgW/imgH solo si faltan sus metadatos).
  */
 export async function damageCrop(
   src: ImageSource,
@@ -87,7 +105,7 @@ export async function damageCrop(
     const top = Math.min(Math.max(Math.round((y0 + y1) / 2 - h / 2), 0), H - h);
 
     const cropped = await sharp(buf, OPEN).extract({ left, top, width: w, height: h }).toBuffer();
-    const k = Math.min(1, 1200 / Math.max(w, h));
+    const k = Math.min(1, CROP_MAX_PX / Math.max(w, h));
     const base = k < 1 ? await sharp(cropped).resize(Math.round(w * k), Math.round(h * k)).toBuffer() : cropped;
     const ow = Math.round(w * k), oh = Math.round(h * k);
 
@@ -101,7 +119,10 @@ export async function damageCrop(
       shape = `<polygon points="${pts.map((p) => map(p).map((v) => v.toFixed(1)).join(",")).join(" ")}" fill="none" stroke="${RED}" stroke-width="4" stroke-linejoin="round"/>`;
     }
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${ow}" height="${oh}">${shape}</svg>`;
-    return await sharp(base).composite([{ input: Buffer.from(svg) }]).jpeg({ quality: 85, chromaSubsampling: "4:4:4" }).toBuffer();
+    return await sharp(base)
+      .composite([{ input: Buffer.from(svg) }])
+      .jpeg({ quality: CROP_QUALITY, chromaSubsampling: "4:4:4" })
+      .toBuffer();
   } catch (e) {
     warn("damageCrop", path, e);
     return null;

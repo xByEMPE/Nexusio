@@ -17,10 +17,10 @@ async function pixel(buf: Buffer, x: number, y: number): Promise<number[]> {
 const isRed = (p: number[]) => (p[0] ?? 0) > 180 && (p[1] ?? 255) < 90 && (p[2] ?? 255) < 90;
 
 describe("fullImage", () => {
-  it("reduce 4000x3000 a 1600x1200 JPEG", async () => {
+  it("reduce 4000x3000 a 1280x960 JPEG (lado mayor <= 1280)", async () => {
     const out = await fullImage(serve(await gray(4000, 3000)), "a.jpg");
     const m = await sharp(out!).metadata();
-    expect([m.width, m.height, m.format]).toEqual([1600, 1200, "jpeg"]);
+    expect([m.width, m.height, m.format]).toEqual([1280, 960, "jpeg"]);
   });
   it("devuelve null si no hay ruta, si src da null o si los bytes están corruptos", async () => {
     expect(await fullImage(serve(await gray(10, 10)), null)).toBeNull();
@@ -61,6 +61,14 @@ describe("damageCrop", () => {
     expect(out).not.toBeNull();
     const m = await sharp(out!).metadata();
     expect(m.width).toBe(602);
+  });
+  it("recorte grande: lado mayor <= 1000, conserva 4:4:4 (contorno rojo nítido)", async () => {
+    // Caja de 1200x900 px en 4000x3000 -> recorte 3x = 3600x2700 -> reducido a 1000x750.
+    const r = { type: "box" as const, points: [[0.1, 0.1], [0.4, 0.4]] as [number, number][] };
+    const out = await damageCrop(serve(await gray(4000, 3000)), "a.jpg", r, 4000, 3000);
+    const m = await sharp(out!).metadata();
+    expect([m.width, m.height]).toEqual([1000, 750]);
+    expect(m.chromaSubsampling).toBe("4:4:4");
   });
   it("recorta a los bordes en una caja pegada a la esquina", async () => {
     const r = { type: "box" as const, points: [[0, 0], [0.01, 0.01]] as [number, number][] };

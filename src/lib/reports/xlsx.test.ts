@@ -7,7 +7,7 @@ import { renderReportXlsx } from "./xlsx";
 function finding(id: string, blade: BladeId | null, over: Partial<RawFinding> = {}): RawFinding {
   return {
     id, captureId: `cap-${id}`, mosaicId: null, typeLabelEs: "Erosión", typeLabelEn: "Erosion", severity: 3,
-    widthMm: 40, lengthMm: 120, radiusM: 18.4, region: null, notes: "Nota", updatedAt: "2026-12-01T00:00:00Z",
+    widthMm: 40, lengthMm: 120, radiusM: 18.4, region: null, notes: "Nota",
     blade, face: "LE", capture: null, ...over,
   };
 }
@@ -16,7 +16,7 @@ function raw(findings: RawFinding[], parkName = "Parque Prueba"): ReportRaw {
   return {
     inspection: {
       id: "i1", projectId: "p1", inspectedAt: "2026-12-05T15:00:00Z", pilotName: null,
-      droneModel: "Matrice 4E", bladeLengthM: 40, updatedAt: "2026-12-06T00:00:00Z",
+      droneModel: "Matrice 4E", bladeLengthM: 40,
     },
     park: { name: parkName },
     turbine: { name: "45", code: null, lat: 16.5353021, lon: -94.9934819, manufacturer: "Gamesa", model: "G80", bladeLengthM: 39 },

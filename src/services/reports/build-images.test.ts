@@ -4,7 +4,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/services/supabase/database.types";
 import { buildReportModel } from "@/lib/reports/model";
 import type { BladeSection, DamageEntry, Face, RawFinding, RawMosaic, ReportRaw } from "@/lib/reports/types";
-import { buildReportImages, mediaSource, mosaicBand, stripMarkers } from "./build-images";
+import { buildReportImages, mediaSource, MEDIA_TIMEOUT_MS, MOSAIC_TIMEOUT_MS, mosaicBand, sharedSource, stripMarkers } from "./build-images";
+import { GENERATION_BUDGET_MS } from "./get-report";
 
 const gray = (w: number, h: number, c = 128) =>
   sharp({ create: { width: w, height: h, channels: 3, background: { r: c, g: c, b: c } } }).jpeg().toBuffer();
@@ -26,13 +27,13 @@ const mosaic = (p: Partial<RawMosaic> & { id: string }): RawMosaic => ({
 
 const finding = (p: Partial<RawFinding> & { id: string }): RawFinding => ({
   captureId: null, mosaicId: null, typeLabelEs: "Erosión", typeLabelEn: "Erosion", severity: 3,
-  widthMm: null, lengthMm: null, radiusM: 10, region: null, notes: null, updatedAt: "2026-12-01T00:00:00Z",
+  widthMm: null, lengthMm: null, radiusM: 10, region: null, notes: null,
   blade: "A", face: "LE", capture: null, ...p,
 });
 
 function raw(findings: RawFinding[], mosaics: RawMosaic[] = []): ReportRaw {
   return {
-    inspection: { id: "i1", projectId: "p1", inspectedAt: "2026-12-05T15:00:00Z", pilotName: null, droneModel: null, bladeLengthM: 40, updatedAt: "2026-12-06T00:00:00Z" },
+    inspection: { id: "i1", projectId: "p1", inspectedAt: "2026-12-05T15:00:00Z", pilotName: null, droneModel: null, bladeLengthM: 40 },
     park: { name: "P" },
     turbine: { name: "T", code: null, lat: null, lon: null, manufacturer: null, model: null, bladeLengthM: null },
     drone: null, findings, mosaics, translations: {},
@@ -75,6 +76,13 @@ describe("mosaicBand", () => {
     expect(isRed(await pixel(out!, 100, 100))).toBe(false);
   });
 
+  it("franja larga: lado mayor <= 1280 (como la imagen completa de una foto)", async () => {
+    // 1 mm/px -> ±2000 px: toda la tira 200x4000 -> 64x1280.
+    const out = await mosaicBand(async () => gray(200, 4000), mosaic({ id: "m1", mmPerPx: 1 }), region, 40);
+    const meta = await sharp(out!).metadata();
+    expect([meta.width, meta.height]).toEqual([64, 1280]);
+  });
+
   it("sin mm_per_px usa la calibración raíz-punta y la longitud de pala", async () => {
     // 4000 filas para 40 m → 100 px/m, igual que arriba.
     const m = mosaic({ id: "m1", rootRowPx: 0, tipRowPx: 4000 });
@@ -113,6 +121,29 @@ describe("buildReportImages", () => {
     expect(out.damages.f1!.crop).toBeInstanceOf(Buffer);
     expect(out.damages.f2!.full).toBeInstanceOf(Buffer);
     expect(out.damages.f2!.crop).toBeNull();
+    // Sin región no hay recorte que esperar: no cuenta como imagen fallida.
+    expect(out.missing).toBe(0);
+    // Las fotos se piden como «photo» (plazo corto).
+    expect(src.mock.calls.every((c) => (c as unknown[])[1] === "photo")).toBe(true);
+  });
+
+  it("missing cuenta solo las imágenes que debían salir y fallaron (no las que no tienen fuente)", async () => {
+    const ok = await gray(1200, 900);
+    const src = vi.fn(async (path: string) => (path.includes("roto") ? Buffer.from("no soy una imagen") : path.includes("falta") ? null : ok));
+    const model = buildReportModel(raw([
+      // Foto corrupta con región: completa y recorte fallan (2).
+      finding({ id: "f1", captureId: "c1", capture: cap("c1", "o/roto/preview.jpg"), region: box }),
+      // Foto que no está en Storage, sin región: solo la completa (1).
+      finding({ id: "f2", captureId: "c2", capture: cap("c2", "o/falta/preview.jpg"), region: null }),
+      // Foto bien: 0.
+      finding({ id: "f3", captureId: "c3", capture: cap("c3", "o/c3/preview.jpg"), region: box }),
+      // Daño sobre un mosaico que no está en el reporte, o sin región: sin fuente (0).
+      finding({ id: "f4", mosaicId: "otro", region: box }),
+      finding({ id: "f5", mosaicId: null, captureId: null, capture: null, region: box }),
+    ]), opts);
+    const out = await buildReportImages(model, src);
+    expect(out.damages.f3!.full).toBeInstanceOf(Buffer);
+    expect(out.missing).toBe(3);
   });
 
   it("Storage sin imágenes: todo null pero con logo; sin portada en disco → cover null (Review Focus 3)", async () => {
@@ -123,6 +154,8 @@ describe("buildReportImages", () => {
     expect(out.strips).toEqual({ ps: null });
     expect(out.cover).toBeNull();
     expect(out.logo.subarray(1, 4).toString()).toBe("PNG");
+    // Completa + recorte del daño y la tira: 3 imágenes que debían salir.
+    expect(out.missing).toBe(3);
   });
 
   it("tiras con marcadores y daños sobre reconstrucción: franja + recorte del mosaico", async () => {
@@ -143,9 +176,45 @@ describe("buildReportImages", () => {
     expect(out.damages.fm!.crop).toBeInstanceOf(Buffer);
     expect(out.damages.fd).toEqual({ full: null, crop: null }); // DZI: sin franja ni recorte
     expect(out.damages.fx).toEqual({ full: null, crop: null }); // mosaico desconocido
-    // El mosaico de la tira y el del daño se descargan una sola vez cada uno.
+    // El mosaico de la tira y el del daño se descargan una sola vez cada uno, como «mosaic» (plazo largo).
     expect(src.mock.calls.filter(([p]) => p === "m/ps.jpg")).toHaveLength(1);
     expect(src.mock.calls.filter(([p]) => p === "m/le.jpg")).toHaveLength(1);
+    expect(src.mock.calls.filter(([p]) => p.startsWith("m/")).every((c) => (c as unknown[])[1] === "mosaic")).toBe(true);
+    // Solo falla la tira DZI sin teselas; los daños sobre DZI o mosaico desconocido no tienen fuente.
+    expect(out.missing).toBe(1);
+  });
+});
+
+describe("sharedSource", () => {
+  it("una descarga por ruta mientras haya consumidores; al terminar el último suelta el buffer", async () => {
+    const src = vi.fn(async (_p: string) => Buffer.from("x"));
+    const s = sharedSource(src);
+    s.claim("m.jpg");
+    s.claim("m.jpg");
+    await s.use("m.jpg", () => s.src("m.jpg"));
+    await s.use("m.jpg", async () => {
+      await s.src("m.jpg");
+      await s.src("m.jpg");
+    });
+    expect(src).toHaveBeenCalledTimes(1);
+    // Sin consumidores pendientes ya no se guarda: otra petición vuelve a descargar.
+    await s.src("m.jpg");
+    expect(src).toHaveBeenCalledTimes(2);
+  });
+
+  it("rutas sin consumidor anotado (teselas DZI) no se guardan; un consumidor que falla también libera", async () => {
+    const src = vi.fn(async (_p: string) => Buffer.from("x"));
+    const s = sharedSource(src);
+    await s.src("t/0_0.jpg");
+    await s.src("t/0_0.jpg");
+    expect(src).toHaveBeenCalledTimes(2);
+    s.claim("m.jpg");
+    await expect(s.use("m.jpg", async () => {
+      await s.src("m.jpg");
+      throw new Error("sharp");
+    })).rejects.toThrow("sharp");
+    await s.src("m.jpg");
+    expect(src.mock.calls.filter(([p]) => p === "m.jpg")).toHaveLength(2);
   });
 });
 
@@ -159,6 +228,16 @@ describe("mediaSource", () => {
     const buf = await mediaSource(d.client)("o/p/i/captures/c/preview.jpg");
     expect(d.from).toHaveBeenCalledWith("inspection-media");
     expect(buf?.toString()).toBe("abc");
+  });
+  it("mosaicos con plazo más largo que las fotos (archivos grandes), ambos dentro del plazo de generación", async () => {
+    expect(MEDIA_TIMEOUT_MS).toBe(15_000);
+    expect(MOSAIC_TIMEOUT_MS).toBe(45_000);
+    expect(MOSAIC_TIMEOUT_MS).toBeLessThan(GENERATION_BUDGET_MS);
+    const slow = vi.fn(() => new Promise<{ data: Blob; error: null }>((r) => setTimeout(() => r({ data: new Blob([Buffer.from("m")]), error: null }), 60)));
+    const client = { storage: { from: () => ({ download: slow }) } } as unknown as SupabaseClient<Database>;
+    const media = mediaSource(client, { timeoutMs: 20, mosaicTimeoutMs: 1000 });
+    expect(await media("o/p/i/c/preview.jpg", "photo")).toBeNull();
+    expect((await media("o/p/i/m/strip.jpg", "mosaic"))?.toString()).toBe("m");
   });
   it("error de Storage → null", async () => {
     const d = db({ data: null, error: new Error("Object not found") });

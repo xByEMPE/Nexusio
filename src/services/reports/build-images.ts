@@ -7,14 +7,14 @@ import type { ReportImages } from "@/lib/reports/pdf/types";
 import type { BladeSection, DamageEntry, Face, RawFinding, RawMosaic, ReportModel } from "@/lib/reports/types";
 import { MEDIA_BUCKET } from "@/services/inspections/deletion";
 import type { Database } from "@/services/supabase/database.types";
-import { damageCrop, fullImage, limit, stripWithMarkers, type ImageSource } from "./images";
+import { damageCrop, FULL_MAX_PX, FULL_QUALITY, fullImage, limit, stripWithMarkers, type ImageSource } from "./images";
 import { withTimeout } from "./timeout";
 
 const log = createLogger("api.request");
 const OPEN = { limitInputPixels: false, sequentialRead: true } as const;
 const RED = "#E10600";
-/** Descargas y procesamiento de imágenes en paralelo como máximo. */
-const CONCURRENCY = 6;
+/** Descargas y procesamiento de imágenes en paralelo como máximo (acota el pico de memoria de una generación). */
+const CONCURRENCY = 3;
 /** Media franja de reconstrucción alrededor de un daño, en metros de radio (spec §7.4). */
 const BAND_M = 2;
 
@@ -24,17 +24,32 @@ const COVER = path.join(process.cwd(), "public", "images", "reports", "portada.j
 type Region = NonNullable<RawFinding["region"]>;
 type Marker = { number: number; radiusM: number | null; face: Face | null };
 
-/** Plazo por descarga de una imagen de Storage. */
+/** Plazo por descarga de una foto (o vista previa) de Storage. */
 export const MEDIA_TIMEOUT_MS = 15_000;
+/** Plazo por descarga de un mosaico (archivo grande); menor que el plazo de generación de 90 s. */
+export const MOSAIC_TIMEOUT_MS = 45_000;
+
+/** Lo que entrega buildReportImages: las imágenes del PDF y cuántas fallaron. */
+export type BuiltImages = ReportImages & {
+  /**
+   * Imágenes que debían salir y no salieron (descarga o proceso fallidos). No cuenta lo que no tiene fuente: sin
+   * región no hay recorte; un daño sobre un mosaico DZI o que no está en el reporte no lleva imágenes.
+   */
+  missing: number;
+};
 
 /**
  * Lee del bucket privado `inspection-media` (fotos, vistas previas, mosaicos y teselas DZI viven todos ahí)
- * con el cliente de SERVICIO. Cualquier error (404, red) o una descarga que pase de `timeoutMs` → null: el
- * reporte muestra «Imagen no disponible». La señal corta la petición HTTP; la carrera garantiza el plazo.
+ * con el cliente de SERVICIO. Cualquier error (404, red) o una descarga que pase del plazo → null: el reporte
+ * muestra «Imagen no disponible». Plazo: `mosaicTimeoutMs` para `kind = "mosaic"`, si no `timeoutMs`. La señal
+ * corta la petición HTTP; la carrera garantiza el plazo.
  */
-export function mediaSource(db: SupabaseClient<Database>, opts: { timeoutMs?: number } = {}): ImageSource {
-  const ms = opts.timeoutMs ?? MEDIA_TIMEOUT_MS;
-  return (p) => {
+export function mediaSource(
+  db: SupabaseClient<Database>,
+  opts: { timeoutMs?: number; mosaicTimeoutMs?: number } = {},
+): ImageSource {
+  return (p, kind) => {
+    const ms = kind === "mosaic" ? (opts.mosaicTimeoutMs ?? MOSAIC_TIMEOUT_MS) : (opts.timeoutMs ?? MEDIA_TIMEOUT_MS);
     const fetchOne = async (): Promise<Buffer | null> => {
       try {
         const { data, error } = await db.storage.from(MEDIA_BUCKET).download(p, {}, { signal: AbortSignal.timeout(ms) });
@@ -65,7 +80,8 @@ export function stripMarkers(section: Pick<BladeSection, "damages">, face: Face)
 
 /**
  * «Imagen completa» de un daño sobre reconstrucción: franja del mosaico de ±2 m de radio alrededor del
- * daño (todo el ancho de la pala), con su contorno en rojo; lado mayor <= 1600, JPEG 80. Escala: `mm_per_px`,
+ * daño (todo el ancho de la pala), con su contorno en rojo; lado mayor y calidad como la imagen completa de una
+ * foto (FULL_MAX_PX, FULL_QUALITY). Escala: `mm_per_px`,
  * si no la calibración raíz-punta con la longitud de pala, si no el 5 % del largo. Solo mosaicos `image`
  * (un DZI → null). Nunca lanza.
  */
@@ -103,7 +119,7 @@ export async function mosaicBand(
       : { left: start, top: 0, width: end - start, height: H };
 
     const cut = await sharp(buf, OPEN).extract(box).toBuffer();
-    const s = Math.min(1, 1600 / Math.max(box.width, box.height));
+    const s = Math.min(1, FULL_MAX_PX / Math.max(box.width, box.height));
     const ow = Math.max(1, Math.round(box.width * s)), oh = Math.max(1, Math.round(box.height * s));
     const base = s < 1 ? await sharp(cut).resize(ow, oh).toBuffer() : cut;
 
@@ -118,11 +134,49 @@ export async function mosaicBand(
       shape = `<polygon points="${pts.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" ")}" fill="none" stroke="${RED}" stroke-width="4" stroke-linejoin="round"/>`;
     }
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${ow}" height="${oh}">${shape}</svg>`;
-    return await sharp(base).composite([{ input: Buffer.from(svg) }]).jpeg({ quality: 80 }).toBuffer();
+    return await sharp(base).composite([{ input: Buffer.from(svg) }]).jpeg({ quality: FULL_QUALITY }).toBuffer();
   } catch (e) {
     log.warn("reports.image_failed", { fn: "mosaicBand", path: mosaic.path, error: e instanceof Error ? e.message : String(e) });
     return null;
   }
+}
+
+/**
+ * Fuente compartida de los mosaicos: cada ruta se descarga una sola vez mientras tenga consumidores pendientes (la
+ * tira y los daños sobre ese mosaico) y el buffer se suelta al terminar el último, en vez de guardarlo hasta el
+ * final de la generación. `claim` anota un consumidor antes de empezar; `use` lo ejecuta y lo da por terminado
+ * (también si falla). Una ruta sin consumidor anotado (XML y teselas DZI) no se guarda.
+ */
+export function sharedSource(src: ImageSource) {
+  const cache = new Map<string, Promise<Buffer | null>>();
+  const users = new Map<string, number>();
+  return {
+    claim(path: string) {
+      users.set(path, (users.get(path) ?? 0) + 1);
+    },
+    async use<T>(path: string, fn: () => Promise<T>): Promise<T> {
+      try {
+        return await fn();
+      } finally {
+        const left = (users.get(path) ?? 1) - 1;
+        if (left > 0) users.set(path, left);
+        else {
+          users.delete(path);
+          cache.delete(path);
+        }
+      }
+    },
+    src: ((p: string) => {
+      let hit = cache.get(p);
+      if (!hit) {
+        hit = Promise.resolve()
+          .then(() => src(p))
+          .catch(() => null);
+        if (users.has(p)) cache.set(p, hit);
+      }
+      return hit;
+    }) as ImageSource,
+  };
 }
 
 /** Fuente que descarga cada ruta una sola vez (la promesa se comparte entre quienes la piden). */
@@ -152,44 +206,68 @@ async function readOptional(file: string): Promise<Buffer | null> {
  * Imágenes ya procesadas del PDF. Por daño en foto: la vista previa (o el original si no hay) completa y el
  * recorte de la región (sin región, sin recorte). Por daño en reconstrucción: la franja de ±2 m y el recorte
  * sobre el mosaico (`mosaics` = los del reporte; si el mosaico no está o es DZI, sin imágenes). Tiras de
- * cada pala con sus marcadores. Todo lo que falle queda en null y el reporte se genera igual; el logo sí es
- * obligatorio. Hasta 6 descargas/procesos a la vez.
+ * cada pala con sus marcadores. Todo lo que falle queda en null, se cuenta en `missing` y el reporte se genera
+ * igual; el logo sí es obligatorio. Hasta 3 descargas/procesos a la vez.
  */
 export async function buildReportImages(
   model: ReportModel,
   src: ImageSource,
   mosaics: RawMosaic[] = [],
-): Promise<ReportImages> {
+): Promise<BuiltImages> {
   const run = limit(CONCURRENCY);
-  // Los mosaicos se comparten entre la tira y los daños marcados en ella: se descargan una vez.
-  const mosaicSrc = memoSource(src);
+  // Los mosaicos se comparten entre la tira y los daños marcados en ella: se descargan una vez y se sueltan al
+  // terminar su último consumidor.
+  const shared = sharedSource((p) => src(p, "mosaic"));
   const mosaicById = new Map<string, RawMosaic>(mosaics.map((m) => [m.id, m]));
   for (const b of model.blades) for (const st of b.strips) mosaicById.set(st.mosaic.id, st.mosaic);
+  let missing = 0;
+  /** Una imagen que debía salir y es null cuenta como fallida. */
+  const wanted = (img: Buffer | null) => {
+    if (!img) missing++;
+    return img;
+  };
+
+  /** Mosaico con el que se dibujan las imágenes de un daño en reconstrucción (null: sin fuente, sin imágenes). */
+  const bandMosaic = (d: DamageEntry): RawMosaic | null => {
+    const f = d.finding;
+    if (f.capture) return null;
+    const m = f.mosaicId ? mosaicById.get(f.mosaicId) : undefined;
+    return m && m.format === "image" && f.region ? m : null;
+  };
 
   const damageImages = async (d: DamageEntry): Promise<{ full: Buffer | null; crop: Buffer | null }> => {
     const f = d.finding;
     if (f.capture) {
       const p = f.capture.previewPath ?? f.capture.originalPath;
-      const one = memoSource(src);
+      const one = memoSource((path) => src(path, "photo"));
       const [full, crop] = await Promise.all([
         fullImage(one, p),
         f.region ? damageCrop(one, p, f.region, f.capture.widthPx, f.capture.heightPx) : Promise.resolve(null),
       ]);
-      return { full, crop };
+      return { full: wanted(full), crop: f.region ? wanted(crop) : null };
     }
-    const m = f.mosaicId ? mosaicById.get(f.mosaicId) : undefined;
-    if (!m || m.format !== "image" || !f.region) return { full: null, crop: null };
-    const [full, crop] = await Promise.all([
-      mosaicBand(mosaicSrc, m, f.region, model.bladeLengthM),
-      damageCrop(mosaicSrc, m.path, f.region, m.widthPx ?? 0, m.heightPx ?? 0),
-    ]);
-    return { full, crop };
+    const m = bandMosaic(d);
+    if (!m || !f.region) return { full: null, crop: null };
+    const region = f.region;
+    const [full, crop] = await shared.use(m.path, () =>
+      Promise.all([
+        mosaicBand(shared.src, m, region, model.bladeLengthM),
+        damageCrop(shared.src, m.path, region, m.widthPx ?? 0, m.heightPx ?? 0),
+      ]),
+    );
+    return { full: wanted(full), crop: wanted(crop) };
   };
 
   const entries = model.blades.flatMap((b) => b.damages);
   const strips = model.blades.flatMap((b) =>
     b.strips.map((st) => ({ id: st.mosaic.id, mosaic: st.mosaic, markers: stripMarkers(b, st.face) })),
   );
+  // Consumidores de cada mosaico, anotados antes de empezar: así el buffer vive hasta que termina el último.
+  for (const d of entries) {
+    const m = bandMosaic(d);
+    if (m) shared.claim(m.path);
+  }
+  for (const st of strips) shared.claim(st.mosaic.path);
 
   const [logo, cover, damageList, stripList] = await Promise.all([
     readFile(LOGO),
@@ -197,7 +275,9 @@ export async function buildReportImages(
     Promise.all(entries.map((d) => run(() => damageImages(d)).then((img) => [d.findingId, img] as const))),
     Promise.all(
       strips.map((st) =>
-        run(() => stripWithMarkers(mosaicSrc, st.mosaic, st.markers, model.bladeLengthM)).then((img) => [st.id, img] as const),
+        run(() =>
+          shared.use(st.mosaic.path, () => stripWithMarkers(shared.src, st.mosaic, st.markers, model.bladeLengthM)),
+        ).then((img) => [st.id, wanted(img)] as const),
       ),
     ),
   ]);
@@ -207,5 +287,6 @@ export async function buildReportImages(
     cover,
     damages: Object.fromEntries(damageList),
     strips: Object.fromEntries(stripList),
+    missing,
   };
 }

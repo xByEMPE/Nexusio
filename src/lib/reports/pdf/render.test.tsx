@@ -27,7 +27,6 @@ function finding(id: string, blade: BladeId | null, over: Partial<RawFinding> = 
     radiusM: 18.4,
     region: { type: "box", points: [[0.4, 0.4], [0.5, 0.5]] },
     notes: "Erosión en el borde de ataque",
-    updatedAt: "2026-12-01T00:00:00Z",
     blade,
     face: "LE",
     capture: { previewPath: `p/${id}.jpg`, originalPath: `o/${id}.jpg`, widthPx: 1600, heightPx: 1200 },
@@ -46,7 +45,7 @@ function raw(findings: RawFinding[], mosaics: RawMosaic[] = []): ReportRaw {
   return {
     inspection: {
       id: "i1", projectId: "p1", inspectedAt: "2026-12-05T15:00:00Z", pilotName: null,
-      droneModel: "Matrice 4E", bladeLengthM: 40, updatedAt: "2026-12-06T00:00:00Z",
+      droneModel: "Matrice 4E", bladeLengthM: 40,
     },
     park: { name: "Parque Prueba" },
     turbine: {

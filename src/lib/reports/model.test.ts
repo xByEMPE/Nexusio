@@ -15,7 +15,6 @@ function finding(p: Partial<RawFinding> & { id: string }): RawFinding {
     radiusM: 5,
     region: null,
     notes: null,
-    updatedAt: "2026-12-01T00:00:00Z",
     blade: "A",
     face: "LE",
     capture: null,
@@ -34,7 +33,7 @@ function raw(over: Partial<ReportRaw> = {}): ReportRaw {
   return {
     inspection: {
       id: "i1", projectId: "p1", inspectedAt: "2026-12-05T15:00:00Z", pilotName: null,
-      droneModel: null, bladeLengthM: null, updatedAt: "2026-12-06T00:00:00Z",
+      droneModel: null, bladeLengthM: null,
     },
     park: { name: "Parque X" },
     turbine: { name: "T-01", code: null, lat: 16.5353021, lon: -94.9934819, manufacturer: null, model: null, bladeLengthM: null },

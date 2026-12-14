@@ -5,16 +5,36 @@ import { noteHash } from "@/lib/reports/hash";
 import { planTranslations } from "@/lib/reports/translate";
 import type { RawFinding, ReportRaw } from "@/lib/reports/types";
 import type { Translator } from "./deepl";
+import { withTimeout } from "./timeout";
 
 const log = createLogger("api.request");
 const SETTING_KEY = "deepl_glossary";
 
-type Deps = { db: SupabaseClient<Database>; translator: Translator | null; now: Date };
+/**
+ * Plazo total del paso de DeepL (sincronizar el glosario + traducir), por debajo de lo que el cliente puede esperar
+ * el reporte. Vencido, esos comentarios salen sin traducir; lo que DeepL entregue tarde se guarda para la próxima.
+ */
+export const MACHINE_DEADLINE_MS = 12_000;
+
+type Deps = {
+  db: SupabaseClient<Database>;
+  translator: Translator | null;
+  now: Date;
+  /** Por defecto MACHINE_DEADLINE_MS (inyectable en pruebas). */
+  machineDeadlineMs?: number;
+};
 type Translations = ReportRaw["translations"];
+type Entry = { id: string; text: string };
+
+const errorInfo = (e: unknown) => ({
+  status: (e as { status?: number }).status ?? null,
+  message: e instanceof Error ? e.message : String(e),
+});
 
 /**
  * Deja en `finding_translations` la traducción al inglés vigente de cada comentario (diccionario propio y, si hay
- * clave, DeepL) y devuelve el mapa vigente. Nunca lanza por fallos del traductor: esos comentarios quedan sin traducir.
+ * clave, DeepL) y devuelve el mapa vigente. Nunca lanza por fallos ni demoras del traductor: esos comentarios
+ * quedan sin traducir.
  */
 export async function ensureTranslations(
   _inspectionId: string,
@@ -44,9 +64,11 @@ export async function ensureTranslations(
     }
   }
 
+  // Más reciente primero: entre frases duplicadas (con y sin acentos) gana la última editada, siempre la misma.
   const { data: glossary, error: glErr } = await db
     .from("translation_glossary")
-    .select("source_es, target_en, kind");
+    .select("source_es, target_en, kind")
+    .order("updated_at", { ascending: false });
   if (glErr) throw glErr;
   const phrases = (glossary ?? []).filter((g) => g.kind === "phrase");
   const terms = (glossary ?? []).filter((g) => g.kind === "term").map((g) => ({ source_es: g.source_es, target_en: g.target_en }));
@@ -62,47 +84,85 @@ export async function ensureTranslations(
     updated_at: stamp,
   });
 
-  async function save(entries: { id: string; text: string }[], origin: "dictionary" | "deepl") {
+  async function upsert(entries: Entry[], origin: "dictionary" | "deepl") {
     if (entries.length === 0) return;
     const { error } = await db
       .from("finding_translations")
       .upsert(entries.map((e) => toRow(e.id, e.text, origin)), { onConflict: "finding_id,language" });
     if (error) throw error;
+  }
+  async function save(entries: Entry[], origin: "dictionary" | "deepl") {
+    await upsert(entries, origin);
     for (const e of entries) translations[e.id] = { text: e.text, sourceHash: hashOf.get(e.id)! };
   }
 
   await save(plan.fromDictionary, "dictionary");
 
   if (plan.toMachine.length > 0 && translator) {
-    try {
-      let glossaryId: string | null = null;
+    const count = plan.toMachine.length;
+    const deadlineMs = deps.machineDeadlineMs ?? MACHINE_DEADLINE_MS;
+    let late = false;
+    const machine = machineTranslate(db, translator, terms, plan.toMachine).catch((e) => {
+      log.warn("reports.translation_failed", { ...errorInfo(e), count });
+      return null;
+    });
+    const entries = await withTimeout(machine, deadlineMs, () => {
+      late = true;
+      log.warn("reports.translation_deadline", { ms: deadlineMs, count });
+      return null;
+    });
+    if (entries) {
       try {
-        glossaryId = await syncGlossaryIfNeeded(db, translator, terms);
+        await save(entries, "deepl");
       } catch (e) {
-        // Sin glosario se traduce igual; `dirty` y el id viejo quedan como estaban para reintentar luego.
-        log.warn("reports.glossary_sync_failed", {
-          status: (e as { status?: number }).status ?? null,
-          message: e instanceof Error ? e.message : String(e),
-        });
+        log.warn("reports.translation_failed", { ...errorInfo(e), count });
       }
-      const unique = [...new Set(plan.toMachine.map((m) => m.text))];
-      const out = await translator.translate(unique, glossaryId);
-      const byText = new Map(unique.map((t, i) => [t, out[i]]));
-      await save(
-        plan.toMachine.map((m) => ({ id: m.id, text: byText.get(m.text)! })),
-        "deepl",
-      );
-    } catch (e) {
-      log.warn("reports.translation_failed", {
-        status: (e as { status?: number }).status ?? null,
-        message: e instanceof Error ? e.message : String(e),
-        count: plan.toMachine.length,
-      });
+    } else if (late) {
+      // Esta descarga sale sin traducir (el mapa devuelto no se toca); lo que llegue tarde queda para la próxima.
+      void machine
+        .then((got) => (got ? upsert(got, "deepl") : undefined))
+        .catch((e) => log.warn("reports.translation_late_save_failed", { ...errorInfo(e), count }));
     }
   }
 
   const untranslatedCount = withNotes.filter((f) => !translations[f.id]).length;
   return { translations, untranslatedCount };
+}
+
+/** Glosario (si hace falta) y traducción con DeepL de los textos distintos; lanza si DeepL falla. */
+async function machineTranslate(
+  db: SupabaseClient<Database>,
+  translator: Translator,
+  terms: { source_es: string; target_en: string }[],
+  toMachine: Entry[],
+): Promise<Entry[]> {
+  let glossaryId: string | null = null;
+  try {
+    glossaryId = await syncGlossaryOnce(db, translator, terms);
+  } catch (e) {
+    // Sin glosario se traduce igual; `dirty` y el id viejo quedan como estaban para reintentar luego.
+    log.warn("reports.glossary_sync_failed", errorInfo(e));
+  }
+  const unique = [...new Set(toMachine.map((m) => m.text))];
+  const out = await translator.translate(unique, glossaryId);
+  const byText = new Map(unique.map((t, i) => [t, out[i]]));
+  return toMachine.map((m) => ({ id: m.id, text: byText.get(m.text)! }));
+}
+
+/** Sincronización del glosario en curso en este proceso: traducciones simultáneas (otras inspecciones) la comparten. */
+let glossarySync: Promise<string | null> | null = null;
+
+function syncGlossaryOnce(
+  db: SupabaseClient<Database>,
+  translator: Translator,
+  terms: { source_es: string; target_en: string }[],
+): Promise<string | null> {
+  if (!glossarySync) {
+    glossarySync = syncGlossaryIfNeeded(db, translator, terms).finally(() => {
+      glossarySync = null;
+    });
+  }
+  return glossarySync;
 }
 
 /** Sincroniza el glosario de DeepL si está pendiente; devuelve su id (o null si no hay términos). */

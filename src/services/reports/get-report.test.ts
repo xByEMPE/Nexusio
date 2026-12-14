@@ -5,16 +5,25 @@ import { reportHash } from "@/lib/reports/hash";
 import { renderReportPdf } from "@/lib/reports/pdf/render";
 import type { ReportImages } from "@/lib/reports/pdf/types";
 import type { RawFinding, ReportModel, ReportRaw } from "@/lib/reports/types";
-import { buildReportImages, mediaSource } from "./build-images";
+import { buildReportImages, mediaSource, type BuiltImages } from "./build-images";
 import type { Translator } from "./deepl";
-import { GENERATION_BUDGET_MS, getReport, LOCK_STALE_MS, ReportBusy, ReportNotFound, type ReportDeps } from "./get-report";
+import {
+  GENERATION_BUDGET_MS,
+  getReport,
+  LOCK_STALE_MS,
+  QUEUE_WAIT_MS,
+  ReportBusy,
+  ReportNotFound,
+  type ReportDeps,
+} from "./get-report";
+import { createLimiter } from "./limiter";
 import { TimeoutError } from "./timeout";
 
 type Row = Record<string, unknown>;
 
 /**
  * BD falsa en memoria con la forma del cliente Supabase que usan getReport y ensureTranslations
- * (select/update/upsert con eq/in/is/lt, maybeSingle y await directo).
+ * (select/update/upsert con eq/in/is/lt/order, maybeSingle y await directo).
  */
 function fakeDb(init: { reports?: Row[]; translations?: Row[] } = {}) {
   const tables: { inspection_reports: Row[]; finding_translations: Row[]; translation_glossary: Row[] } = {
@@ -32,12 +41,17 @@ function fakeDb(init: { reports?: Row[]; translations?: Row[] } = {}) {
     let patch: Row | Row[] = {};
     let opts: { onConflict?: string; ignoreDuplicates?: boolean } = {};
     let returning = false;
+    let orderBy: { col: string; asc: boolean } | null = null;
     const filters: ((r: Row) => boolean)[] = [];
 
     const exec = () => {
       const match = rows.filter((r) => filters.every((f) => f(r)));
       if (op === "select") {
         reads[table] = (reads[table] ?? 0) + 1;
+        if (orderBy) {
+          const { col, asc } = orderBy;
+          match.sort((x, y) => String(x[col] ?? "").localeCompare(String(y[col] ?? "")) * (asc ? 1 : -1));
+        }
         return { data: match.map((r) => ({ ...r })), error: null };
       }
       if (op === "update") {
@@ -53,7 +67,7 @@ function fakeDb(init: { reports?: Row[]; translations?: Row[] } = {}) {
           rows.push({
             id: `row-${++seq}`, data_hash: null, storage_path: null, report_code: null, size_bytes: null,
             generated_at: null, generated_by: null, generating_since: null, last_translate_attempt_at: null,
-            untranslated_count: 0, ...p,
+            untranslated_count: 0, missing_images: 0, ...p,
           });
         } else {
           rows.push({ ...p });
@@ -94,6 +108,10 @@ function fakeDb(init: { reports?: Row[]; translations?: Row[] } = {}) {
         filters.push((r) => typeof r[c] === "string" && Date.parse(r[c] as string) < Date.parse(v));
         return b;
       },
+      order(c: string, o: { ascending?: boolean } = {}) {
+        orderBy = { col: c, asc: o.ascending !== false };
+        return b;
+      },
       maybeSingle: async () => {
         const res = exec();
         return { data: (res.data as Row[] | null)?.[0] ?? null, error: null };
@@ -130,7 +148,7 @@ const finding = (p: Partial<RawFinding> & { id: string }): RawFinding => ({
   captureId: "c1", mosaicId: null, typeLabelEs: "Erosión", typeLabelEn: "Erosion", severity: 3,
   widthMm: 10, lengthMm: 20, radiusM: 5,
   region: { type: "box", points: [[0.4, 0.4], [0.5, 0.5]] },
-  notes: null, updatedAt: "2026-12-01T00:00:00Z", blade: "A", face: "LE",
+  notes: null, blade: "A", face: "LE",
   capture: { previewPath: "o/p/i1/captures/c1/preview.jpg", originalPath: "o/p/i1/captures/c1/original.jpg", widthPx: 4000, heightPx: 3000 },
   ...p,
 });
@@ -138,7 +156,7 @@ const finding = (p: Partial<RawFinding> & { id: string }): RawFinding => ({
 const raw = (over: Partial<ReportRaw> = {}): ReportRaw => ({
   inspection: {
     id: "i1", projectId: "p1", inspectedAt: "2026-12-05T15:00:00Z", pilotName: null, droneModel: null,
-    bladeLengthM: 60, updatedAt: "2026-12-06T00:00:00Z",
+    bladeLengthM: 60,
   },
   park: { name: "Parque X" },
   turbine: { name: "T 01", code: null, lat: 16.5, lon: -94.9, manufacturer: null, model: null, bladeLengthM: null },
@@ -154,7 +172,7 @@ const SITE = "https://nexus.test";
 /** Huella esperada: el `siteUrl` de los enlaces entra en ella. */
 const hashOf = (r: ReportRaw, lang: "es" | "en", untranslated: number) => reportHash(r, lang, untranslated, { siteUrl: SITE });
 const PDF_PATH = "p1/i1/reporte-es.pdf";
-const IMAGES: ReportImages = { cover: null, logo: Buffer.from("logo"), damages: {}, strips: {} };
+const IMAGES: BuiltImages = { cover: null, logo: Buffer.from("logo"), damages: {}, strips: {}, missing: 0 };
 
 function setup(opts: { raw?: ReportRaw | null; db?: ReturnType<typeof fakeDb>; storage?: ReturnType<typeof fakeStorage>; translator?: Translator | null } = {}) {
   const db = opts.db ?? fakeDb();
@@ -171,7 +189,7 @@ function setup(opts: { raw?: ReportRaw | null; db?: ReturnType<typeof fakeDb>; s
     models.push(model);
     return Buffer.from(`XLSX-${++n}`);
   });
-  const buildImages = vi.fn(async () => IMAGES);
+  const buildImages = vi.fn(async (): Promise<BuiltImages> => IMAGES);
   const sleep = vi.fn(async () => {});
   const deps: ReportDeps = {
     db: db.db,
@@ -182,8 +200,11 @@ function setup(opts: { raw?: ReportRaw | null; db?: ReturnType<typeof fakeDb>; s
     now: () => clock,
     render: { pdf: pdf as unknown as ReportDeps["render"]["pdf"], xlsx },
     buildImages,
-    loadRaw: async () => (current ? structuredClone(current) : null),
+    // Cada inspección pedida recibe los mismos datos con su propio id.
+    loadRaw: async (_db, id) => (current ? { ...structuredClone(current), inspection: { ...current.inspection, id } } : null),
     sleep,
+    // Cola propia por prueba (la del proceso es compartida).
+    limiter: createLimiter(1),
   };
   return {
     db, storage, deps, pdf, xlsx, buildImages, sleep, models,
@@ -510,11 +531,17 @@ describe("getReport", () => {
       expect(out.file.toString()).toBe("PDF-1"); // el primer intento no produjo archivo
     });
 
-    it("la subida falla: también libera generating_since", async () => {
+    it("la subida falla: entrega el archivo generado, no toca la fila y libera el candado; la siguiente regenera", async () => {
       const s = setup();
       s.storage.upload.mockRejectedValueOnce(new Error("storage caído"));
-      await expect(getReport(input(), s.deps)).rejects.toThrow("storage caído");
-      expect(s.db.report()!.generating_since).toBeNull();
+      const out = await getReport(input(), s.deps);
+      expect(out.file.toString()).toBe("PDF-1");
+      expect(out.dataHash).toBe(hashOf(raw(), "es", 0));
+      expect(s.db.report()).toMatchObject({ generating_since: null, data_hash: null, storage_path: null });
+      const again = await getReport(input(), s.deps);
+      expect(again.file.toString()).toBe("PDF-2");
+      expect(s.storage.uploads).toHaveLength(1);
+      expect(s.db.report()!.data_hash).toBe(again.dataHash);
     });
 
     it("si liberar el candado también falla, se propaga el error original", async () => {
@@ -550,9 +577,10 @@ describe("getReport", () => {
   });
 
   describe("plazos", () => {
-    it("el plazo de generación es menor que la caducidad del candado", () => {
+    it("el plazo de generación es menor que la caducidad del candado; la cola espera 25 s", () => {
       expect(GENERATION_BUDGET_MS).toBe(90_000);
       expect(GENERATION_BUDGET_MS).toBeLessThan(LOCK_STALE_MS);
+      expect(QUEUE_WAIT_MS).toBe(25_000);
     });
 
     it("una descarga de imagen que se cuelga: la generación termina con la imagen en null", async () => {
@@ -609,6 +637,135 @@ describe("getReport", () => {
       const out = await getReport(input(), s.deps);
       expect(out.file.toString()).toBe("PDF-mio");
       expect(s.db.report()).toMatchObject({ generating_since: "2099-01-01T00:00:00.000Z", data_hash: null });
+    });
+  });
+
+  describe("imágenes fallidas (missing_images)", () => {
+    it("una imagen que falla deja missing_images > 0; un daño sin fuente de imagen no cuenta", async () => {
+      const s = setup({
+        raw: raw({ findings: [finding({ id: "f1" }), finding({ id: "f2", captureId: null, capture: null, mosaicId: null })] }),
+      });
+      await getReport(input(), { ...s.deps, media: async () => null, buildImages: buildReportImages });
+      // Completa y recorte de f1; f2 no tiene foto ni mosaico.
+      expect(s.db.report()!.missing_images).toBe(2);
+    });
+
+    it("todas las imágenes bien → missing_images 0", async () => {
+      const s = setup();
+      await getReport(input(), s.deps);
+      expect(s.db.report()!.missing_images).toBe(0);
+    });
+
+    it("con imágenes fallidas el guardado sirve antes de 15 min y se regenera después", async () => {
+      const s = setup();
+      s.buildImages.mockResolvedValue({ ...IMAGES, missing: 1 });
+      await getReport(input(), s.deps);
+      expect(s.db.report()).toMatchObject({ missing_images: 1, generated_at: T0.toISOString() });
+
+      s.setNow(new Date(T0.getTime() + 10 * 60_000));
+      expect((await getReport(input(), s.deps)).file.toString()).toBe("PDF-1");
+      expect(s.pdf).toHaveBeenCalledTimes(1);
+
+      s.buildImages.mockResolvedValue(IMAGES);
+      const t16 = new Date(T0.getTime() + 16 * 60_000);
+      s.setNow(t16);
+      expect((await getReport(input(), s.deps)).file.toString()).toBe("PDF-2");
+      expect(s.db.report()).toMatchObject({ missing_images: 0, generated_at: t16.toISOString() });
+
+      // Sin imágenes fallidas vuelve a servirse siempre el guardado.
+      s.setNow(new Date(T0.getTime() + 120 * 60_000));
+      expect((await getReport(input(), s.deps)).file.toString()).toBe("PDF-2");
+      expect(s.pdf).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe("cola de generación del proceso (REPORTS_MAX_CONCURRENT)", () => {
+    const deferred = () => {
+      let resolve!: () => void;
+      const promise = new Promise<void>((r) => (resolve = r));
+      return { promise, resolve };
+    };
+    const tick = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+    it("una segunda generación de otra inspección espera a que termine la primera", async () => {
+      const s = setup();
+      const gate = deferred();
+      const events: string[] = [];
+      let calls = 0;
+      s.pdf.mockImplementation(async () => {
+        const n = ++calls;
+        events.push(`start-${n}`);
+        if (n === 1) await gate.promise;
+        events.push(`end-${n}`);
+        return Buffer.from(`PDF-${n}`);
+      });
+      const a = getReport(input({ inspectionId: "i1" }), s.deps);
+      const b = getReport(input({ inspectionId: "i2" }), s.deps);
+      await tick(30);
+      expect(events).toEqual(["start-1"]);
+      gate.resolve();
+      const [ra, rb] = await Promise.all([a, b]);
+      expect(events).toEqual(["start-1", "end-1", "start-2", "end-2"]);
+      expect([ra.file.toString(), rb.file.toString()]).toEqual(["PDF-1", "PDF-2"]);
+      expect(s.storage.uploads.map((u) => u.path)).toEqual(["p1/i1/reporte-es.pdf", "p1/i2/reporte-es.pdf"]);
+    });
+
+    it("la espera en la cola pasa del límite: ReportBusy, sin crear la fila ni tomar el candado de esa inspección", async () => {
+      const s = setup();
+      const gate = deferred();
+      s.pdf.mockImplementationOnce(async () => {
+        await gate.promise;
+        return Buffer.from("PDF-1");
+      });
+      const a = getReport(input({ inspectionId: "i1" }), s.deps);
+      await expect(getReport(input({ inspectionId: "i2" }), { ...s.deps, timeouts: { queueMs: 20 } })).rejects.toBeInstanceOf(ReportBusy);
+      expect(s.db.tables.inspection_reports.filter((r) => r.inspection_id === "i2")).toEqual([]);
+      gate.resolve();
+      expect((await a).file.toString()).toBe("PDF-1");
+      expect(s.pdf).toHaveBeenCalledTimes(1);
+    });
+
+    it("el hueco se libera cuando termina el trabajo, no cuando vence el plazo de 90 s", async () => {
+      const s = setup();
+      const events: string[] = [];
+      let calls = 0;
+      s.pdf.mockImplementation(async () => {
+        const n = ++calls;
+        events.push(`start-${n}`);
+        if (n === 1) await tick(150);
+        events.push(`end-${n}`);
+        return Buffer.from(`PDF-${n}`);
+      });
+      await expect(getReport(input({ inspectionId: "i1" }), { ...s.deps, timeouts: { generationMs: 20 } })).rejects.toBeInstanceOf(TimeoutError);
+      // El plazo venció pero el render sigue en marcha: la otra inspección espera su hueco.
+      const b = getReport(input({ inspectionId: "i2" }), s.deps);
+      await tick(40);
+      expect(events).toEqual(["start-1"]);
+      expect((await b).file.toString()).toBe("PDF-2");
+      expect(events).toEqual(["start-1", "end-1", "start-2", "end-2"]);
+    });
+
+    it("una generación que falla libera el hueco al momento", async () => {
+      const s = setup();
+      s.pdf.mockRejectedValueOnce(new Error("render roto"));
+      await expect(getReport(input({ inspectionId: "i1" }), s.deps)).rejects.toThrow("render roto");
+      const out = await getReport(input({ inspectionId: "i2" }), { ...s.deps, timeouts: { queueMs: 10 } });
+      expect(out.file.toString()).toBe("PDF-1");
+    });
+
+    it("un reporte guardado se entrega sin pasar por la cola", async () => {
+      const s = setup();
+      await getReport(input({ inspectionId: "i1" }), s.deps);
+      const gate = deferred();
+      s.pdf.mockImplementationOnce(async () => {
+        await gate.promise;
+        return Buffer.from("PDF-lento");
+      });
+      const slow = getReport(input({ inspectionId: "i2" }), s.deps);
+      const cachedHit = await getReport(input({ inspectionId: "i1" }), { ...s.deps, timeouts: { queueMs: 10 } });
+      expect(cachedHit.file.toString()).toBe("PDF-1");
+      gate.resolve();
+      await slow;
     });
   });
 

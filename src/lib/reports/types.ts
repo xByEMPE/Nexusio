@@ -28,7 +28,6 @@ export type RawFinding = {
   /** Coordenadas normalizadas 0..1 sobre el ancho y el alto de la foto (no px). */
   region: { type: "box" | "polygon"; points: [number, number][] } | null;
   notes: string | null;
-  updatedAt: string;
   blade: BladeId | null;
   face: Face | null;
   capture: { previewPath: string | null; originalPath: string; widthPx: number; heightPx: number } | null;
@@ -57,7 +56,6 @@ export type ReportRaw = {
     pilotName: string | null;
     droneModel: string | null;
     bladeLengthM: number | null;
-    updatedAt: string;
   };
   park: { name: string };
   turbine: {

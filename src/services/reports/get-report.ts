@@ -2,22 +2,23 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { createLogger } from "@/lib/observability/logger";
 import { noteHash, reportHash } from "@/lib/reports/hash";
 import { buildReportModel } from "@/lib/reports/model";
-import { renderReportPdf, type ReportImages } from "@/lib/reports/pdf/render";
+import { renderReportPdf } from "@/lib/reports/pdf/render";
 import type { RawFinding, RawMosaic, ReportFormat, ReportLanguage, ReportModel, ReportRaw } from "@/lib/reports/types";
 import { renderReportXlsx } from "@/lib/reports/xlsx";
 import { SITE } from "@/lib/seo";
 import type { Database } from "@/services/supabase/database.types";
-import { buildReportImages, mediaSource } from "./build-images";
+import { buildReportImages, mediaSource, type BuiltImages } from "./build-images";
 import { deeplFromEnv, type Translator } from "./deepl";
 import type { ImageSource } from "./images";
+import { createLimiter, maxConcurrentFromEnv, type Limiter } from "./limiter";
 import { loadReportRaw } from "./load";
+import { REPORTS_BUCKET, reportPath } from "./paths";
 import { withTimeout, TimeoutError } from "./timeout";
 import { ensureTranslations } from "./translations";
 
 const log = createLogger("api.request");
 
-/** Bucket privado de los reportes generados (solo el service role lo lee y escribe). */
-export const REPORTS_BUCKET = "inspection-reports";
+export { REPORTS_BUCKET, reportPath };
 
 export const CONTENT_TYPES: Record<ReportFormat, string> = {
   pdf: "application/pdf",
@@ -26,6 +27,13 @@ export const CONTENT_TYPES: Record<ReportFormat, string> = {
 
 /** Reintento de traducción de comentarios pendientes: como máximo cada 15 min. */
 const RETRY_TRANSLATE_MS = 15 * 60_000;
+/** Un reporte con imágenes fallidas (quizá pasajeras) se regenera pasado este plazo; mismo ritmo que la traducción. */
+const RETRY_MISSING_IMAGES_MS = RETRY_TRANSLATE_MS;
+/**
+ * Espera máxima por un hueco de generación del proceso (REPORTS_MAX_CONCURRENT); pasada, «se está generando»
+ * (503). Corre antes del candado y del plazo de 90 s.
+ */
+export const QUEUE_WAIT_MS = 25_000;
 /** Un candado de generación más viejo que esto se da por abandonado. */
 export const LOCK_STALE_MS = 120_000;
 /**
@@ -71,13 +79,15 @@ export type ReportDeps = {
   siteUrl: string;
   now: () => Date;
   render: { pdf: typeof renderReportPdf; xlsx: typeof renderReportXlsx };
-  buildImages: (model: ReportModel, src: ImageSource, mosaics?: RawMosaic[]) => Promise<ReportImages>;
+  buildImages: (model: ReportModel, src: ImageSource, mosaics?: RawMosaic[]) => Promise<BuiltImages>;
   /** Por defecto `loadReportRaw` (inyectable en pruebas). */
   loadRaw?: (db: SupabaseClient<Database>, inspectionId: string) => Promise<ReportRaw | null>;
   /** Por defecto `setTimeout` (inyectable en pruebas). */
   sleep?: (ms: number) => Promise<void>;
-  /** Plazos (por defecto DOWNLOAD_TIMEOUT_MS y GENERATION_BUDGET_MS); inyectables en pruebas. */
-  timeouts?: { downloadMs?: number; generationMs?: number };
+  /** Plazos (por defecto DOWNLOAD_TIMEOUT_MS, GENERATION_BUDGET_MS y QUEUE_WAIT_MS); inyectables en pruebas. */
+  timeouts?: { downloadMs?: number; generationMs?: number; queueMs?: number };
+  /** Huecos de generación; por defecto los del proceso (REPORTS_MAX_CONCURRENT, 1 si no se define). */
+  limiter?: Limiter;
 };
 
 export type ReportInput = { inspectionId: string; lang: ReportLanguage; format: ReportFormat; userId: string };
@@ -98,8 +108,10 @@ type Row = {
   storage_path: string | null;
   untranslated_count: number;
   last_translate_attempt_at: string | null;
+  missing_images: number;
+  generated_at: string | null;
 };
-const ROW_COLUMNS = "id, data_hash, storage_path, untranslated_count, last_translate_attempt_at";
+const ROW_COLUMNS = "id, data_hash, storage_path, untranslated_count, last_translate_attempt_at, missing_images, generated_at";
 
 /** Mayúsculas y sin espacios; sin caracteres que rompan un nombre de archivo. */
 const codePart = (s: string) => s.toUpperCase().replace(/\s+/g, "").replace(/[\\/:*?"<>|]/g, "-");
@@ -109,12 +121,14 @@ export function reportCode(park: string, turbine: string, hash: string): string 
   return [codePart(park), codePart(turbine), hash.slice(0, 6).toUpperCase()].filter(Boolean).join("-");
 }
 
-export function reportPath(projectId: string, inspectionId: string, lang: ReportLanguage, format: ReportFormat): string {
-  return `${projectId}/${inspectionId}/reporte-${lang}.${format}`;
-}
-
 /** Procesos en curso por (inspección, idioma, formato): la segunda petición espera la misma promesa. */
 const inflight = new Map<string, Promise<ReportResult>>();
+
+/**
+ * Huecos de generación del proceso (imágenes + render + subida): acota CPU y memoria cuando varias inspecciones
+ * se piden a la vez. Las peticiones del mismo reporte no cuentan aparte (comparten `inflight`).
+ */
+const generationSlots = createLimiter(maxConcurrentFromEnv());
 
 type Translated = Awaited<ReturnType<typeof ensureTranslations>>;
 /**
@@ -197,10 +211,12 @@ async function tryLock(db: SupabaseClient<Database>, id: string, now: Date): Pro
 
 /**
  * Entrega el reporte de una inspección aprobada: el guardado si su huella (datos + `siteUrl`) coincide y baja
- * a tiempo; si no lo genera (candado en memoria y en BD, plazo de 90 s), lo sube reemplazando al anterior y
- * actualiza la fila. En inglés, con comentarios pendientes, completa traducciones cuando no hay fila o cambió
- * la huella (con DeepL solo si no hubo intento en los últimos 15 min; si no, solo diccionario) o cuando toca
- * el reintento de 15 min; si no, usa las traducciones vigentes guardadas sin llamar a DeepL.
+ * a tiempo (con imágenes fallidas, solo durante 15 min); si no lo genera (hueco del proceso con espera de 25 s,
+ * candado en memoria y en BD, plazo de 90 s), lo sube reemplazando al anterior y actualiza la fila; si la subida
+ * falla, entrega el archivo sin tocar la fila. En inglés, con comentarios pendientes, completa traducciones
+ * cuando no hay fila o cambió la huella (con DeepL solo si no hubo intento en los últimos 15 min; si no, solo
+ * diccionario) o cuando toca el reintento de 15 min; si no, usa las traducciones vigentes guardadas sin llamar a
+ * DeepL.
  */
 export async function getReport(input: ReportInput, deps: ReportDeps): Promise<ReportResult> {
   const { inspectionId, lang, format } = input;
@@ -211,6 +227,8 @@ export async function getReport(input: ReportInput, deps: ReportDeps): Promise<R
   const hashExtra = { siteUrl };
   const downloadMs = deps.timeouts?.downloadMs ?? DOWNLOAD_TIMEOUT_MS;
   const budgetMs = deps.timeouts?.generationMs ?? GENERATION_BUDGET_MS;
+  const queueMs = deps.timeouts?.queueMs ?? QUEUE_WAIT_MS;
+  const limiter = deps.limiter ?? generationSlots;
 
   const base = await (deps.loadRaw ?? loadReportRaw)(db, inspectionId);
   if (!base) throw new ReportNotFound();
@@ -280,9 +298,16 @@ export async function getReport(input: ReportInput, deps: ReportDeps): Promise<R
     projectId,
   });
 
-  /** Archivo guardado con esta misma huella, si sigue en Storage y baja a tiempo (si no, se regenera). */
+  /**
+   * Archivo guardado con esta misma huella, si sigue en Storage y baja a tiempo (si no, se regenera). Si se generó
+   * con imágenes fallidas, sirve solo durante 15 min: después se regenera por si el fallo fue pasajero.
+   */
   const cached = async (r: Row | null): Promise<Buffer | null> => {
     if (!r || r.data_hash !== hash) return null;
+    if (r.missing_images > 0) {
+      const at = r.generated_at ? Date.parse(r.generated_at) : Number.NaN;
+      if (!(at > deps.now().getTime() - RETRY_MISSING_IMAGES_MS)) return null;
+    }
     const p = r.storage_path ?? path;
     return withTimeout(
       deps.storage.download(p).catch(() => null),
@@ -298,12 +323,32 @@ export async function getReport(input: ReportInput, deps: ReportDeps): Promise<R
   if (hit && row) return result(hit, row.id);
 
   const generate = async (): Promise<ReportResult> => {
+    // Hueco del proceso ANTES de la fila, el candado y el plazo de 90 s: la espera en cola no consume el plazo
+    // ni retiene el candado de BD. Se suelta cuando termina el trabajo real (no al vencer el plazo).
+    const release = await limiter.acquire(queueMs);
+    if (!release) {
+      log.warn("reports.queue_timeout", { inspectionId, lang, format, ms: queueMs });
+      throw new ReportBusy();
+    }
+    let running: Promise<unknown> | null = null;
+    try {
+      return await generateLocked((p) => (running = p));
+    } finally {
+      const settled = running as Promise<unknown> | null;
+      if (settled) settled.then(release, release);
+      else release();
+    }
+  };
+
+  /** Generación con el hueco ya tomado; `track` recibe el trabajo en curso (imágenes, render y subida). */
+  const generateLocked = async (track: (p: Promise<unknown>) => void): Promise<ReportResult> => {
     const id = await ensureRow();
 
     const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
     let stamp = await tryLock(db, id, deps.now());
     for (let i = 0; !stamp && i < MAX_POLLS; i++) {
-      // Otro proceso lo está generando: se espera a que deje el archivo con esta huella.
+      // Otro proceso (otra instancia) lo está generando: se espera, con el hueco tomado, a que deje el archivo
+      // con esta huella. Es raro (solo la primera generación simultánea en dos instancias).
       await sleep(POLL_MS);
       const file = await cached(await readRowById(db, id));
       if (file) return result(file, id);
@@ -319,21 +364,36 @@ export async function getReport(input: ReportInput, deps: ReportDeps): Promise<R
 
       const started = Date.now();
       let expired = false;
-      const work = async (): Promise<Buffer> => {
+      const work = async (): Promise<{ out: Buffer; stored: boolean; missing: number }> => {
         const model = buildReportModel(raw, { lang, siteUrl, generatedAt: deps.now(), reportCode: code });
-        const out =
-          format === "pdf"
-            ? await deps.render.pdf(model, await deps.buildImages(model, deps.media, raw.mosaics))
-            : await deps.render.xlsx(model);
+        let out: Buffer;
+        let missing = 0;
+        if (format === "pdf") {
+          const images = await deps.buildImages(model, deps.media, raw.mosaics);
+          missing = images.missing;
+          out = await deps.render.pdf(model, images);
+        } else {
+          out = await deps.render.xlsx(model);
+        }
         // Vencido el plazo el candado ya se liberó: no se sube nada (otro proceso puede estar generando).
         if (expired) throw new TimeoutError("Generación del reporte", budgetMs);
-        await deps.storage.upload(path, out, contentType);
-        return out;
+        try {
+          await deps.storage.upload(path, out, contentType);
+        } catch (e) {
+          // El archivo ya está hecho: se entrega igual y la próxima descarga lo vuelve a generar.
+          log.warn("reports.cache_upload_failed", { inspectionId, lang, format, message: messageOf(e) });
+          return { out, stored: false, missing };
+        }
+        return { out, stored: true, missing };
       };
-      const file = await withTimeout(work(), budgetMs, () => {
+      const job = work();
+      track(job);
+      const { out: file, stored, missing } = await withTimeout(job, budgetMs, () => {
         expired = true;
         throw new TimeoutError("Generación del reporte", budgetMs);
       });
+      // Sin archivo en Storage la fila no cambia (el finally libera el candado).
+      if (!stored) return result(file, id);
 
       // Solo con su propio candado: si caducó y lo tomó otro proceso, no se toca la fila (la actualiza él).
       const { data: updated, error } = await db
@@ -347,6 +407,7 @@ export async function getReport(input: ReportInput, deps: ReportDeps): Promise<R
           generated_by: input.userId,
           generating_since: null,
           untranslated_count: untranslated,
+          missing_images: missing,
         })
         .eq("id", id)
         .eq("generating_since", stamp)
@@ -356,7 +417,9 @@ export async function getReport(input: ReportInput, deps: ReportDeps): Promise<R
       if (!updated || updated.length === 0) {
         log.warn("reports.lock_lost", { inspectionId, lang, format });
       }
-      log.info("reports.generated", { inspectionId, lang, format, bytes: file.length, ms: Date.now() - started, untranslated });
+      log.info("reports.generated", {
+        inspectionId, lang, format, bytes: file.length, ms: Date.now() - started, untranslated, missingImages: missing,
+      });
       return result(file, id);
     } finally {
       if (!done) {
