@@ -11,6 +11,7 @@ import { PageFrame } from "./sections/PageFrame";
 import { Recommendations } from "./sections/Recommendations";
 import { Summary } from "./sections/Summary";
 import type { ReportImages } from "./types";
+import { sanitizeModel } from "./format";
 
 const NO_IMAGES = { full: null, crop: null };
 
@@ -18,7 +19,8 @@ const NO_IMAGES = { full: null, crop: null };
  * Portada; resumen; glosario; introducción + equipo; por sección (pala A/B/C y «sin pala»): una página con
  * tiras PS/SS y tabla (la tabla continúa si no cabe), luego una ficha por daño; recomendaciones.
  */
-export function ReportDocument({ model, images }: { model: ReportModel; images: ReportImages }) {
+export function ReportDocument({ model: input, images }: { model: ReportModel; images: ReportImages }) {
+  const model = sanitizeModel(input);
   const t = REPORT_TEXT[model.lang];
   const frame = { model, t, logo: images.logo };
   return (

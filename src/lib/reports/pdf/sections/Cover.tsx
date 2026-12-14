@@ -44,6 +44,7 @@ function NeutralBand() {
 
 export function Cover({ model, t, logo, cover }: SectionProps & { logo: Buffer; cover: Buffer | null }) {
   const c = t.cover;
+  const coverSrc = imageSource(cover);
   return (
     <Page size="A4" style={{ fontFamily: FONT_FAMILY, color: COLORS.text, fontSize: 9 }}>
       <View
@@ -59,8 +60,8 @@ export function Cover({ model, t, logo, cover }: SectionProps & { logo: Buffer; 
         <Text style={{ fontSize: 8, color: COLORS.muted, letterSpacing: 0.6 }}>{model.reportCode}</Text>
       </View>
 
-      {cover ? (
-        <Image src={imageSource(cover)} style={{ width: PAGE.width, height: IMAGE_HEIGHT, objectFit: "cover" }} />
+      {coverSrc ? (
+        <Image src={coverSrc} style={{ width: PAGE.width, height: IMAGE_HEIGHT, objectFit: "cover" }} />
       ) : (
         <NeutralBand />
       )}

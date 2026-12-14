@@ -25,6 +25,11 @@ const nextConfig: NextConfig = {
   reactStrictMode: true,
   // Paquetes con binarios/nativos: no se empaquetan, se cargan desde node_modules.
   serverExternalPackages: ["sharp", "@react-pdf/renderer"],
+  // Archivos leídos con fs en tiempo de ejecución por la ruta del reporte (no los detecta el trazado).
+  // Las claves son globs de picomatch sobre la ruta: los corchetes del segmento dinámico van escapados.
+  outputFileTracingIncludes: {
+    "/api/reportes/\\[inspectionId\\]": ["./public/fonts/reportes/**", "./public/images/email/nexus-logo.png"],
+  },
   poweredByHeader: false,
   // Oculta el indicador "N" de Next.js en desarrollo (no existe en producción).
   devIndicators: false,

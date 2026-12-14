@@ -36,10 +36,11 @@ const footer = {
 };
 
 export function Brand({ logo, size, color }: { logo: Buffer; size: number; color: string }) {
+  const src = imageSource(logo);
   return (
     <View style={{ flexDirection: "row", alignItems: "center" }}>
-      <Image src={imageSource(logo)} style={{ width: size, height: size }} />
-      <Text style={{ marginLeft: size * 0.4, fontSize: size * 0.5, fontWeight: 600, letterSpacing: size * 0.14, color }}>
+      {src ? <Image src={src} style={{ width: size, height: size, marginRight: size * 0.4 }} /> : null}
+      <Text style={{ fontSize: size * 0.5, fontWeight: 600, letterSpacing: size * 0.14, color }}>
         NEXUS
       </Text>
     </View>

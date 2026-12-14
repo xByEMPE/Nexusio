@@ -1,12 +1,15 @@
 import { Text, View } from "@react-pdf/renderer";
 import { SEVERITY_COLORS, fill } from "../../i18n";
 import type { BladeSection } from "../../types";
-import { DASH, comment, dimensions, radius, sectionTitle } from "../format";
+import { DASH, comment, dimensions, estimateLines, radius, sectionTitle } from "../format";
 import { Picture } from "../Picture";
 import { COLORS, onSeverity, s } from "../theme";
 import type { ReportImages, SectionProps } from "../types";
 
 const STRIP_HEIGHT = 96;
+/** Caracteres por línea estimados en la columna de comentario y alto máximo de una fila que no se parte. */
+const COMMENT_CHARS_PER_LINE = 36;
+const ATOMIC_ROW_LINES = 12;
 
 const COLS = {
   number: { width: 24 },
@@ -82,7 +85,12 @@ export function Blade({
             <Text style={[s.cell, COLS.comment]}>{l.comment}</Text>
           </View>
           {section.damages.map((d, i) => (
-            <View key={d.findingId} style={[s.tr, i % 2 === 1 ? s.trAlt : {}]} wrap={false}>
+            // Filas normales no se parten; una fila muy alta (comentario largo) sí, o se encimaría.
+            <View
+              key={d.findingId}
+              style={[s.tr, i % 2 === 1 ? s.trAlt : {}]}
+              wrap={estimateLines(comment(d, t), COMMENT_CHARS_PER_LINE) > ATOMIC_ROW_LINES}
+            >
               <Text style={[s.cell, COLS.number, s.bold, { color: COLORS.ink }]}>{d.number}</Text>
               <Text style={[s.cell, COLS.section]}>{d.face ?? DASH}</Text>
               <Text style={[s.cell, COLS.type]}>{d.typeLabel}</Text>

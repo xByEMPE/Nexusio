@@ -1,22 +1,29 @@
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { Font, StyleSheet } from "@react-pdf/renderer";
+import { longWordParts } from "./format";
 
 export const FONT_FAMILY = "Geist";
 
 let fontsRegistered = false;
 
-/** Geist (OFL, `public/fonts/reportes/`) embebida; sin fuentes remotas ni guiones de corte. */
+/**
+ * Geist (OFL, `public/fonts/reportes/`) embebida; sin fuentes remotas. Sin guiones de corte salvo en
+ * tokens largos sin espacios (ver `longWordParts`). Si falta un archivo lanza un error con su ruta y no
+ * marca el registro, para reintentar en la siguiente llamada.
+ */
 export function registerReportFonts(): void {
   if (fontsRegistered) return;
   const dir = path.join(process.cwd(), "public", "fonts", "reportes");
-  Font.register({
-    family: FONT_FAMILY,
-    fonts: [
-      { src: path.join(dir, "Geist-Regular.ttf"), fontWeight: 400 },
-      { src: path.join(dir, "Geist-SemiBold.ttf"), fontWeight: 600 },
-    ],
-  });
-  Font.registerHyphenationCallback((word) => [word]);
+  const fonts = [
+    { src: path.join(dir, "Geist-Regular.ttf"), fontWeight: 400 },
+    { src: path.join(dir, "Geist-SemiBold.ttf"), fontWeight: 600 },
+  ];
+  for (const f of fonts) {
+    if (!existsSync(f.src)) throw new Error(`Fuente del reporte no encontrada: ${f.src}`);
+  }
+  Font.register({ family: FONT_FAMILY, fonts });
+  Font.registerHyphenationCallback(longWordParts);
   fontsRegistered = true;
 }
 

@@ -164,6 +164,57 @@ describe("renderReportPdf", () => {
     expect(await pageCount(buf)).toBe(4 + (1 + 1) + 1);
   }, 60_000);
 
+  it("comentario de 3000 caracteres: la ficha ocupa una sola página (la tabla conserva el texto completo)", async () => {
+    const long = "Fisura en la unión adhesiva con desprendimiento. ".repeat(60);
+    // Severidad 1 → es la última ficha; si se partiera, quedaría una página sin enlace entre dos con enlace.
+    const r = raw([finding("a1", "A", { severity: 5 }), finding("a2", "A", { severity: 1, notes: long })]);
+    const model = buildReportModel(r, opts("es"));
+    const buf = await renderReportPdf(model, imagesFor(r, { cover: null }));
+    const annots = (await PDFDocument.load(buf)).getPages().map((p) => p.node.Annots()?.size() ?? 0);
+    expect(annots.slice(-3)).toEqual([1, 1, 0]);
+    expect(annots.filter((n) => n > 0)).toHaveLength(2);
+  }, 60_000);
+
+  it("comentario de 3000 caracteres: páginas = 4 + páginas de tabla + 1 por daño + 1", async () => {
+    // La tabla conserva el texto completo (≈80 líneas) y sigue en otra página; las fichas no se parten.
+    const long = "palabra ".repeat(375);
+    const r = raw([finding("a0", "A", { severity: 5 }), finding("a1", "A", { severity: 1, notes: long })]);
+    const model = buildReportModel(r, opts("es"));
+    const buf = await renderReportPdf(model, imagesFor(r, { cover: null }));
+    const annots = (await PDFDocument.load(buf)).getPages().map((p) => p.node.Annots()?.size() ?? 0);
+    const firstSheet = annots.findIndex((n) => n > 0);
+    const tablePages = firstSheet - 4;
+    expect(tablePages).toBeGreaterThanOrEqual(2);
+    expect(annots.length).toBe(4 + tablePages + 2 + 1);
+    expect(annots.slice(firstSheet)).toEqual([1, 1, 0]);
+  }, 60_000);
+
+  it("token de 300 caracteres y 40 saltos de línea: genera", async () => {
+    const token = "ABCDEFGHIJ".repeat(30);
+    const r = raw([
+      finding("t1", "A", { notes: token, typeLabelEs: token }),
+      finding("t2", "B", { notes: Array.from({ length: 41 }, (_, i) => `línea ${i}`).join("\r\n") }),
+    ]);
+    r.park = { name: `Parque ${token}` };
+    r.turbine = { ...r.turbine, name: token, model: token };
+    const model = buildReportModel(r, opts("es"));
+    const buf = await renderReportPdf(model, imagesFor(r));
+    expect(buf.subarray(0, 4).toString("latin1")).toBe("%PDF");
+    const annots = (await PDFDocument.load(buf)).getPages().map((p) => p.node.Annots()?.size() ?? 0);
+    expect(annots.filter((n) => n > 0)).toHaveLength(2);
+    expect(annots.at(-1)).toBe(0);
+  }, 60_000);
+
+  it("buffers que no son JPEG/PNG: marcador, sin lanzar", async () => {
+    const r = raw([finding("a1", "A")], [mosaic("mA-ps", "A", "PS")]);
+    const junk = Buffer.from("<html>error 404</html>");
+    const model = buildReportModel(r, opts("es"));
+    const buf = await renderReportPdf(model, {
+      cover: junk, logo: LOGO, damages: { a1: { full: junk, crop: junk } }, strips: { "mA-ps": junk },
+    });
+    expect(await pageCount(buf)).toBe(4 + (1 + 1) + 1);
+  }, 60_000);
+
   it("EN y ES producen buffers distintos", async () => {
     const r = threeBlades();
     const [es, en] = await Promise.all([

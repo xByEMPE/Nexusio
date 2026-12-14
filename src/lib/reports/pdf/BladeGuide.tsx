@@ -1,5 +1,5 @@
 import { Circle, G, Line, Path, Svg, Text, View } from "@react-pdf/renderer";
-import { COLORS, s } from "./theme";
+import { COLORS, PAGE, s } from "./theme";
 
 /** Caja de la silueta (unidades del viewBox). */
 export const W = 500;
@@ -48,7 +48,7 @@ export function BladeGuide({
   const ticks = [0, 0.25, 0.5, 0.75, 1];
   return (
     <View wrap={false}>
-      <Svg width="100%" height={H * (515 / W)} viewBox={`0 0 ${W} ${H}`}>
+      <Svg width="100%" height={H * ((PAGE.width - 2 * PAGE.marginX) / W)} viewBox={`0 0 ${W} ${H}`}>
         <Path d={SILHOUETTE} fill={COLORS.panelStrong} stroke={COLORS.accentMuted} strokeWidth={1} />
         <Line
           x1={ROOT_X}

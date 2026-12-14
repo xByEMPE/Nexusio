@@ -28,6 +28,11 @@ function formatDate(value: Date | string): string {
   return `${get("day")}/${get("month")}/${get("year")}`;
 }
 
+/** Longitud válida (> 0) o null. */
+function positive(v: number | null): number | null {
+  return v !== null && v > 0 ? v : null;
+}
+
 function compareDamages(a: RawFinding, b: RawFinding): number {
   if (a.severity !== b.severity) return b.severity - a.severity;
   if (a.radiusM !== b.radiusM) {
@@ -141,7 +146,7 @@ export function buildReportModel(
     turbine: raw.turbine,
     coords: lat === null || lon === null ? null : `${lat.toFixed(6)}, ${lon.toFixed(6)}`,
     bladesInspected,
-    bladeLengthM: raw.turbine.bladeLengthM ?? raw.inspection.bladeLengthM,
+    bladeLengthM: positive(raw.turbine.bladeLengthM) ?? positive(raw.inspection.bladeLengthM),
     drone: raw.drone,
     totals: { all: raw.findings.length, bySeverity, byBlade },
     blades,

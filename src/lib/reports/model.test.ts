@@ -207,6 +207,14 @@ describe("buildReportModel", () => {
     expect(buildReportModel(r, opts).bladeLengthM).toBeNull();
   });
 
+  it("longitud de pala ≤ 0 cuenta como faltante", () => {
+    const r = raw();
+    const zero = { ...r, turbine: { ...r.turbine, bladeLengthM: 0 }, inspection: { ...r.inspection, bladeLengthM: 38 } };
+    expect(buildReportModel(zero, opts).bladeLengthM).toBe(38);
+    const neg = { ...r, turbine: { ...r.turbine, bladeLengthM: -5 }, inspection: { ...r.inspection, bladeLengthM: 0 } };
+    expect(buildReportModel(neg, opts).bladeLengthM).toBeNull();
+  });
+
   it("coords null si falta lat o lon", () => {
     const r = raw();
     expect(buildReportModel({ ...r, turbine: { ...r.turbine, lat: null } }, opts).coords).toBeNull();
