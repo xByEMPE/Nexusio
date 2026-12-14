@@ -206,6 +206,17 @@ const es = {
     root: "RAÍZ",
     tip: "PUNTA",
   },
+  xlsx: {
+    summarySheet: "Resumen",
+    damagesSheet: "Daños",
+    category: "Categoría",
+    radiusM: "Radio (m)",
+    longitudinalMm: "Longitudinal (mm)",
+    transverseMm: "Transversal (mm)",
+    image: "Imagen",
+    latitude: "Latitud",
+    longitude: "Longitud",
+  },
   recommendations: {
     title: "6. Recomendaciones de inspección",
     intro:
@@ -416,6 +427,17 @@ const en: ReportText = {
     radiusGuide: "Radius: {radius}",
     root: "ROOT",
     tip: "TIP",
+  },
+  xlsx: {
+    summarySheet: "Summary",
+    damagesSheet: "Damages",
+    category: "Category",
+    radiusM: "Radius (m)",
+    longitudinalMm: "Longitudinal (mm)",
+    transverseMm: "Transverse (mm)",
+    image: "Image",
+    latitude: "Latitude",
+    longitude: "Longitude",
   },
   recommendations: {
     title: "6. Inspection recommendations",
