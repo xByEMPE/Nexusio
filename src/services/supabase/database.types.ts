@@ -207,6 +207,52 @@ isOneToOne: false
                   Relationships: [
                     
                   ]
+                },"drone_models": {
+                  Row: {
+                    "aperture": string | null,"focal": string | null,"id": string,"manufacturer": string | null,"name": string,"notes_en": string | null,"notes_es": string | null,"resolution_mp": number | null,"sensor": string | null,"shutter": string | null,"updated_at": string,"updated_by": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "aperture"?: string | null,"focal"?: string | null,"id"?: string,"manufacturer"?: string | null,"name": string,"notes_en"?: string | null,"notes_es"?: string | null,"resolution_mp"?: number | null,"sensor"?: string | null,"shutter"?: string | null,"updated_at"?: string,"updated_by"?: string | null
+                  }
+                  Update: {
+                    "aperture"?: string | null,"focal"?: string | null,"id"?: string,"manufacturer"?: string | null,"name"?: string,"notes_en"?: string | null,"notes_es"?: string | null,"resolution_mp"?: number | null,"sensor"?: string | null,"shutter"?: string | null,"updated_at"?: string,"updated_by"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "drone_models_updated_by_fkey"
+      columns: ["updated_by"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"finding_translations": {
+                  Row: {
+                    "finding_id": string,"language": string,"origin": string,"source_hash": string,"text": string,"updated_at": string,"updated_by": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "finding_id": string,"language": string,"origin": string,"source_hash": string,"text": string,"updated_at"?: string,"updated_by"?: string | null
+                  }
+                  Update: {
+                    "finding_id"?: string,"language"?: string,"origin"?: string,"source_hash"?: string,"text"?: string,"updated_at"?: string,"updated_by"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "finding_translations_finding_id_fkey"
+      columns: ["finding_id"]
+isOneToOne: false
+      referencedRelation: "findings"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "finding_translations_updated_by_fkey"
+      columns: ["updated_by"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
+                  ]
                 },"finding_types": {
                   Row: {
                     "code": string,"domain": Database["public"]['Enums']["inspection_kind"],"id": string,"is_active": boolean,"label_en": string,"label_es": string
@@ -280,6 +326,26 @@ isOneToOne: false
       columns: ["type_id"]
 isOneToOne: false
       referencedRelation: "finding_types"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"inspection_reports": {
+                  Row: {
+                    "data_hash": string | null,"format": string,"generated_at": string | null,"generated_by": string | null,"generating_since": string | null,"id": string,"inspection_id": string,"language": string,"last_translate_attempt_at": string | null,"project_id": string,"report_code": string | null,"size_bytes": number | null,"storage_path": string | null,"untranslated_count": number
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "data_hash"?: string | null,"format": string,"generated_at"?: string | null,"generated_by"?: string | null,"generating_since"?: string | null,"id"?: string,"inspection_id": string,"language": string,"last_translate_attempt_at"?: string | null,"project_id": string,"report_code"?: string | null,"size_bytes"?: number | null,"storage_path"?: string | null,"untranslated_count"?: number
+                  }
+                  Update: {
+                    "data_hash"?: string | null,"format"?: string,"generated_at"?: string | null,"generated_by"?: string | null,"generating_since"?: string | null,"id"?: string,"inspection_id"?: string,"language"?: string,"last_translate_attempt_at"?: string | null,"project_id"?: string,"report_code"?: string | null,"size_bytes"?: number | null,"storage_path"?: string | null,"untranslated_count"?: number
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "inspection_reports_inspection_id_fkey"
+      columns: ["inspection_id"]
+isOneToOne: false
+      referencedRelation: "inspections"
       referencedColumns: ["id"]
     }
                   ]
@@ -687,6 +753,40 @@ isOneToOne: false
       referencedColumns: ["id"]
     }
                   ]
+                },"report_downloads": {
+                  Row: {
+                    "data_hash": string | null,"downloaded_at": string,"format": string | null,"id": number,"inspection_id": string | null,"language": string | null,"project_id": string | null,"report_id": string | null,"user_id": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "data_hash"?: string | null,"downloaded_at"?: string,"format"?: string | null,"id"?: never,"inspection_id"?: string | null,"language"?: string | null,"project_id"?: string | null,"report_id"?: string | null,"user_id"?: string | null
+                  }
+                  Update: {
+                    "data_hash"?: string | null,"downloaded_at"?: string,"format"?: string | null,"id"?: never,"inspection_id"?: string | null,"language"?: string | null,"project_id"?: string | null,"report_id"?: string | null,"user_id"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "report_downloads_report_id_fkey"
+      columns: ["report_id"]
+isOneToOne: false
+      referencedRelation: "inspection_reports"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"report_settings": {
+                  Row: {
+                    "key": string,"updated_at": string,"value": NonNullable<Json>
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "key": string,"updated_at"?: string,"value": NonNullable<Json>
+                  }
+                  Update: {
+                    "key"?: string,"updated_at"?: string,"value"?: NonNullable<Json>
+                  }
+                  Relationships: [
+                    
+                  ]
                 },"sites": {
                   Row: {
                     "city": string | null,"created_at": string,"id": string,"kind": Database["public"]['Enums']["site_kind"],"lat": number | null,"lon": number | null,"name": string,"notes": string | null,"organization_id": string,"state": string | null,"updated_at": string
@@ -730,6 +830,26 @@ isOneToOne: true
       columns: ["project_id"]
 isOneToOne: false
       referencedRelation: "projects"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"translation_glossary": {
+                  Row: {
+                    "id": string,"kind": string,"notes": string | null,"source_es": string,"target_en": string,"updated_at": string,"updated_by": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "id"?: string,"kind"?: string,"notes"?: string | null,"source_es": string,"target_en": string,"updated_at"?: string,"updated_by"?: string | null
+                  }
+                  Update: {
+                    "id"?: string,"kind"?: string,"notes"?: string | null,"source_es"?: string,"target_en"?: string,"updated_at"?: string,"updated_by"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "translation_glossary_updated_by_fkey"
+      columns: ["updated_by"]
+isOneToOne: false
+      referencedRelation: "profiles"
       referencedColumns: ["id"]
     }
                   ]
@@ -830,6 +950,9 @@ isOneToOne: true
                            },
 "reopen_inspection_upload":
 { Args: { "p_inspection": string }; Returns: undefined
+                           },
+"report_access":
+{ Args: { "p_inspection": string }; Returns: boolean
                            },
 "set_turbine_required_blades":
 { Args: { "p_project": string,"p_asset": string,"p_blades": string[] }; Returns: undefined
