@@ -12,7 +12,8 @@ const SETTING_KEY = "deepl_glossary";
 
 /**
  * Plazo total del paso de DeepL (sincronizar el glosario + traducir), por debajo de lo que el cliente puede esperar
- * el reporte. Vencido, esos comentarios salen sin traducir; lo que DeepL entregue tarde se guarda para la próxima.
+ * el reporte. Vencido, esos comentarios salen sin traducir; lo que DeepL entregue tarde se guarda para la próxima si
+ * nada lo cambió mientras tanto (traducción manual o vigente, comentario editado).
  */
 export const MACHINE_DEADLINE_MS = 12_000;
 
@@ -118,15 +119,44 @@ export async function ensureTranslations(
         log.warn("reports.translation_failed", { ...errorInfo(e), count });
       }
     } else if (late) {
-      // Esta descarga sale sin traducir (el mapa devuelto no se toca); lo que llegue tarde queda para la próxima.
+      // Esta descarga sale sin traducir (el mapa devuelto no se toca); lo que llegue tarde queda para la próxima,
+      // salvo lo que cambió mientras tanto.
       void machine
-        .then((got) => (got ? upsert(got, "deepl") : undefined))
+        .then(async (got) => (got ? upsert(await stillPending(db, got, hashOf), "deepl") : undefined))
         .catch((e) => log.warn("reports.translation_late_save_failed", { ...errorInfo(e), count }));
     }
   }
 
   const untranslatedCount = withNotes.filter((f) => !translations[f.id]).length;
   return { translations, untranslatedCount };
+}
+
+/**
+ * De lo que DeepL entregó después del plazo, lo que aún se puede guardar: relee las traducciones y los comentarios
+ * y descarta el daño cuya traducción ahora es manual o ya está vigente (llegó por otra vía), o cuyo comentario
+ * cambió o se borró (el texto tardío es de otra versión). `hashOf`: huella del comentario que se tradujo. Queda una
+ * ventana mínima entre esta lectura y la escritura; lanza si la lectura falla (no se escribe nada).
+ */
+async function stillPending(db: SupabaseClient<Database>, late: Entry[], hashOf: Map<string, string>): Promise<Entry[]> {
+  const ids = late.map((e) => e.id);
+  const [rowsRes, notesRes] = await Promise.all([
+    db.from("finding_translations").select("finding_id, source_hash, origin").in("finding_id", ids).eq("language", "en"),
+    db.from("findings").select("id, notes").in("id", ids),
+  ]);
+  if (rowsRes.error) throw rowsRes.error;
+  if (notesRes.error) throw notesRes.error;
+  const noteNow = new Map<string, string>();
+  for (const f of notesRes.data ?? []) {
+    const notes = f.notes?.trim();
+    if (notes) noteNow.set(f.id, noteHash(notes));
+  }
+  const rowNow = new Map((rowsRes.data ?? []).map((r) => [r.finding_id, r]));
+  return late.filter((e) => {
+    const hash = noteNow.get(e.id);
+    if (!hash || hash !== hashOf.get(e.id)) return false;
+    const row = rowNow.get(e.id);
+    return !row || (row.origin !== "manual" && row.source_hash !== hash);
+  });
 }
 
 /** Glosario (si hace falta) y traducción con DeepL de los textos distintos; lanza si DeepL falla. */

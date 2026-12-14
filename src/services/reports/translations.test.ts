@@ -12,9 +12,17 @@ type Setting = { key: string; value: { id: string | null; dirty: boolean }; upda
 type Glossary = { source_es: string; target_en: string; kind: "term" | "phrase"; updated_at?: string };
 
 /** BD falsa en memoria con la forma del cliente Supabase que usa ensureTranslations. */
-function fakeDb(init: { translations?: TRow[]; glossary?: Glossary[]; setting?: Setting | null; onGlossaryRead?: () => void }) {
+function fakeDb(init: {
+  translations?: TRow[];
+  glossary?: Glossary[];
+  setting?: Setting | null;
+  onGlossaryRead?: () => void;
+  /** Comentarios actuales de los daños (los relee el guardado tardío de DeepL). */
+  findings?: { id: string; notes: string | null }[];
+}) {
   const state = {
     translations: [...(init.translations ?? [])],
+    findings: [...(init.findings ?? [])],
     glossary: init.glossary ?? [],
     setting: init.setting === undefined ? null : init.setting,
     upserts: [] as TRow[][],
@@ -42,6 +50,16 @@ function fakeDb(init: { translations?: TRow[]; glossary?: Glossary[]; setting?: 
             }
             return { error: null };
           },
+        };
+      }
+      if (table === "findings") {
+        return {
+          select: () => ({
+            in: async (_c: string, ids: string[]) => ({
+              data: state.findings.filter((f) => ids.includes(f.id)).map((f) => ({ ...f })),
+              error: null,
+            }),
+          }),
         };
       }
       if (table === "translation_glossary") {
@@ -277,7 +295,10 @@ describe("ensureTranslations", () => {
   });
 
   it("DeepL responde después del plazo: esta llamada sale sin traducir y lo que llega se guarda para la próxima", async () => {
-    const { db, state } = fakeDb({ glossary: [], setting: { key: "deepl_glossary", value: { id: null, dirty: false }, updated_at: "t1" } });
+    const { db, state } = fakeDb({
+      glossary: [], setting: { key: "deepl_glossary", value: { id: null, dirty: false }, updated_at: "t1" },
+      findings: [{ id: "b", notes: "otra" }],
+    });
     const tr = translatorMock({
       translate: vi.fn((t: string[]) => new Promise<string[]>((res) => setTimeout(() => res(t.map((x) => `EN:${x}`)), 60))),
     });
@@ -287,6 +308,92 @@ describe("ensureTranslations", () => {
     // El resultado devuelto no cambia por detrás; la fila sí queda en BD.
     expect(r.translations).toEqual({});
     expect(state.translations).toMatchObject([{ finding_id: "b", origin: "deepl", text: "EN:otra", source_hash: noteHash("otra") }]);
+  });
+
+  describe("guardado tardío de DeepL: no pisa lo que cambió mientras tanto", () => {
+    const setting: Setting = { key: "deepl_glossary", value: { id: null, dirty: false }, updated_at: "t1" };
+    const tick = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    /** Traductor que entrega cuando la prueba lo diga (después del plazo de 20 ms). */
+    function lateTranslator() {
+      let deliver!: () => void;
+      const tr = translatorMock({
+        translate: vi.fn((texts: string[]) => new Promise<string[]>((res) => (deliver = () => res(texts.map((t) => `EN:${t}`))))),
+      });
+      return { tr, deliver: () => deliver() };
+    }
+
+    it("una traducción manual guardada durante la espera sobrevive", async () => {
+      const { db, state } = fakeDb({ glossary: [], setting, findings: [{ id: "b", notes: "otra" }] });
+      const { tr, deliver } = lateTranslator();
+      const r = await ensureTranslations("i1", [finding("b", "otra")], { db, translator: tr, now, machineDeadlineMs: 20 });
+      expect(r.untranslatedCount).toBe(1);
+      const manual = { finding_id: "b", language: "en", source_hash: noteHash("otra"), text: "MANUAL", origin: "manual" };
+      state.translations.push(manual);
+      deliver();
+      await tick(30);
+      expect(state.translations).toEqual([manual]);
+      expect(state.upserts).toEqual([]);
+    });
+
+    it("comentario editado durante la espera: el texto tardío (de la versión anterior) no se escribe", async () => {
+      const { db, state } = fakeDb({ glossary: [], setting, findings: [{ id: "b", notes: "otra" }] });
+      const { tr, deliver } = lateTranslator();
+      await ensureTranslations("i1", [finding("b", "otra")], { db, translator: tr, now, machineDeadlineMs: 20 });
+      state.findings[0]!.notes = "otra, ya corregida";
+      deliver();
+      await tick(30);
+      expect(state.translations).toEqual([]);
+      expect(state.upserts).toEqual([]);
+    });
+
+    it("en un lote: solo se escribe lo que sigue pendiente; una fila ya vigente, una manual o un comentario borrado no se tocan", async () => {
+      const stale = { finding_id: "a", language: "en", source_hash: "viejo", text: "OLD", origin: "deepl" };
+      const { db, state } = fakeDb({
+        glossary: [], setting, translations: [stale],
+        findings: [{ id: "a", notes: "nota a" }, { id: "b", notes: "nota b" }, { id: "c", notes: "nota c" }, { id: "d", notes: "nota d" }],
+      });
+      const { tr, deliver } = lateTranslator();
+      await ensureTranslations("i1", [finding("a", "nota a"), finding("b", "nota b"), finding("c", "nota c"), finding("d", "nota d")], {
+        db, translator: tr, now, machineDeadlineMs: 20,
+      });
+      // Mientras DeepL tarda: b ya tiene traducción vigente por otra vía, c una manual (de un comentario viejo) y
+      // el comentario de d se borró.
+      const fresh = { finding_id: "b", language: "en", source_hash: noteHash("nota b"), text: "B por otra vía", origin: "deepl" };
+      const manual = { finding_id: "c", language: "en", source_hash: "viejo", text: "C MANUAL", origin: "manual" };
+      state.translations.push(fresh, manual);
+      state.findings[3]!.notes = null;
+      deliver();
+      await tick(30);
+      // a (fila vieja de DeepL, comentario igual) sí se reemplaza.
+      expect(state.upserts).toHaveLength(1);
+      expect(state.upserts[0]!.map((r) => r.finding_id)).toEqual(["a"]);
+      expect(state.translations).toEqual([
+        { finding_id: "a", language: "en", source_hash: noteHash("nota a"), text: "EN:nota a", origin: "deepl", updated_at: now.toISOString() },
+        fresh,
+        manual,
+      ]);
+    });
+
+    it("si la relectura falla, no escribe nada y lo registra", async () => {
+      const { db, state } = fakeDb({ glossary: [], setting, findings: [{ id: "b", notes: "otra" }] });
+      const broken = {
+        from: (t: string) =>
+          t === "findings"
+            ? { select: () => ({ in: async () => ({ data: null, error: { message: "red caída" } }) }) }
+            : (db as unknown as { from: (t: string) => unknown }).from(t),
+      } as unknown as SupabaseClient<Database>;
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const { tr, deliver } = lateTranslator();
+        await ensureTranslations("i1", [finding("b", "otra")], { db: broken, translator: tr, now, machineDeadlineMs: 20 });
+        deliver();
+        await tick(30);
+        expect(state.upserts).toEqual([]);
+        expect(logged.mock.calls.some(([l]) => String(l).includes("reports.translation_late_save_failed"))).toBe(true);
+      } finally {
+        logged.mockRestore();
+      }
+    });
   });
 
   it("frases duplicadas (con y sin acentos): gana la editada más recientemente", async () => {
