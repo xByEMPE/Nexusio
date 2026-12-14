@@ -1,15 +1,13 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/services/supabase/database.types";
 import type { BladeId, DroneSpec, Face, RawFinding, RawMosaic, ReportRaw } from "@/lib/reports/types";
+import { normalizeDroneName } from "@/lib/reports/drone-name";
 import { oneOrNull } from "@/services/inspections/viewer-data";
 
 type Region = NonNullable<RawFinding["region"]>;
 
 const byId = <T extends { id: string }>(a: T, b: T) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 const BLADES: BladeId[] = ["A", "B", "C"];
-
-/** Comodines de LIKE escapados: el nombre se compara literal (solo sin distinguir mayúsculas). */
-const escapeLike = (s: string) => s.replace(/[\\%_]/g, "\\$&");
 
 /** Región tal como se guardó (normalizada 0..1 sobre la foto o el mosaico); null si no tiene la forma esperada. */
 function toRegion(value: unknown): Region | null {
@@ -87,7 +85,7 @@ export async function loadReportRaw(db: SupabaseClient<Database>, inspectionId: 
       ? db
           .from("drone_models")
           .select("name, manufacturer, sensor, resolution_mp, aperture, shutter, focal, notes_es, notes_en")
-          .ilike("name", escapeLike(droneName))
+          .eq("name_key", normalizeDroneName(droneName))
           .order("name")
           .limit(1)
       : Promise.resolve({ data: [], error: null }),

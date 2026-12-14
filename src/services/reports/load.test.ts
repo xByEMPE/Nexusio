@@ -108,7 +108,7 @@ describe("loadReportRaw", () => {
       name: "DJI Matrice 4E", manufacturer: "DJI", sensor: "CMOS", resolutionMp: 20, aperture: "f/2.8",
       shutter: "Mecánico", focal: null, notesEs: null, notesEn: null,
     });
-    expect(calls).toContainEqual({ table: "drone_models", method: "ilike", args: ["name", "dji matrice 4e"] });
+    expect(calls).toContainEqual({ table: "drone_models", method: "eq", args: ["name_key", "matrice 4e"] });
     expect(calls).toContainEqual({ table: "findings", method: "eq", args: ["status", "confirmed"] });
 
     expect(raw!.findings.map((f) => f.id)).toEqual(["f1", "f2", "f3"]);
@@ -209,9 +209,10 @@ describe("loadReportRaw", () => {
     expect(await hashOf(remade)).not.toBe(before);
   });
 
-  it("escapa comodines de LIKE en el nombre del dron", async () => {
+  it("busca el dron por name_key sin tratar comodines como patrón", async () => {
     const { db, calls } = fakeDb({ ...base(), inspections: { ...inspection, drone_model: "M_4%E\\" } });
     await loadReportRaw(db, "i1");
-    expect(calls).toContainEqual({ table: "drone_models", method: "ilike", args: ["name", "M\\_4\\%E\\\\"] });
+    expect(calls).toContainEqual({ table: "drone_models", method: "eq", args: ["name_key", "m_4%e\\"] });
+    expect(calls.some((c) => c.table === "drone_models" && c.method === "ilike")).toBe(false);
   });
 });
