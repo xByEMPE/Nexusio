@@ -1,0 +1,490 @@
+import { describe, expect, it, vi } from "vitest";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Database } from "@/services/supabase/database.types";
+import { reportHash } from "@/lib/reports/hash";
+import { renderReportPdf } from "@/lib/reports/pdf/render";
+import type { ReportImages } from "@/lib/reports/pdf/types";
+import type { RawFinding, ReportModel, ReportRaw } from "@/lib/reports/types";
+import { buildReportImages } from "./build-images";
+import type { Translator } from "./deepl";
+import { getReport, ReportBusy, ReportNotFound, type ReportDeps } from "./get-report";
+
+type Row = Record<string, unknown>;
+
+/**
+ * BD falsa en memoria con la forma del cliente Supabase que usan getReport y ensureTranslations
+ * (select/update/upsert con eq/in/is/lt, maybeSingle y await directo).
+ */
+function fakeDb(init: { reports?: Row[]; translations?: Row[] } = {}) {
+  const tables: { inspection_reports: Row[]; finding_translations: Row[]; translation_glossary: Row[] } = {
+    inspection_reports: [...(init.reports ?? [])],
+    finding_translations: [...(init.translations ?? [])],
+    translation_glossary: [],
+  };
+  const reads: Record<string, number> = {};
+  let seq = 0;
+
+  function builder(table: string) {
+    const rows = (tables as Record<string, Row[] | undefined>)[table];
+    if (!rows) throw new Error(`tabla inesperada ${table}`);
+    let op: "select" | "update" | "upsert" = "select";
+    let patch: Row | Row[] = {};
+    let opts: { onConflict?: string; ignoreDuplicates?: boolean } = {};
+    let returning = false;
+    const filters: ((r: Row) => boolean)[] = [];
+
+    const exec = () => {
+      const match = rows.filter((r) => filters.every((f) => f(r)));
+      if (op === "select") {
+        reads[table] = (reads[table] ?? 0) + 1;
+        return { data: match.map((r) => ({ ...r })), error: null };
+      }
+      if (op === "update") {
+        for (const r of match) Object.assign(r, patch);
+        return { data: returning ? match.map((r) => ({ ...r })) : null, error: null };
+      }
+      const cols = (opts.onConflict ?? "id").split(",");
+      for (const p of Array.isArray(patch) ? patch : [patch]) {
+        const existing = rows.find((r) => cols.every((c) => r[c] === p[c]));
+        if (existing) {
+          if (!opts.ignoreDuplicates) Object.assign(existing, p);
+        } else if (table === "inspection_reports") {
+          rows.push({
+            id: `row-${++seq}`, data_hash: null, storage_path: null, report_code: null, size_bytes: null,
+            generated_at: null, generated_by: null, generating_since: null, last_translate_attempt_at: null,
+            untranslated_count: 0, ...p,
+          });
+        } else {
+          rows.push({ ...p });
+        }
+      }
+      return { data: null, error: null };
+    };
+
+    const b = {
+      select() {
+        if (op !== "select") returning = true;
+        return b;
+      },
+      update(p: Row) {
+        op = "update";
+        patch = p;
+        return b;
+      },
+      upsert(p: Row | Row[], o: typeof opts = {}) {
+        op = "upsert";
+        patch = p;
+        opts = o;
+        return b;
+      },
+      eq(c: string, v: unknown) {
+        filters.push((r) => r[c] === v);
+        return b;
+      },
+      in(c: string, vs: unknown[]) {
+        filters.push((r) => vs.includes(r[c]));
+        return b;
+      },
+      is(c: string, v: null) {
+        filters.push((r) => (r[c] ?? null) === v);
+        return b;
+      },
+      lt(c: string, v: string) {
+        filters.push((r) => typeof r[c] === "string" && Date.parse(r[c] as string) < Date.parse(v));
+        return b;
+      },
+      maybeSingle: async () => {
+        const res = exec();
+        return { data: (res.data as Row[] | null)?.[0] ?? null, error: null };
+      },
+      then<T>(res: (v: { data: unknown; error: null }) => T, rej?: (e: unknown) => T) {
+        return Promise.resolve().then(exec).then(res, rej);
+      },
+    };
+    return b;
+  }
+
+  const db = { from: (t: string) => builder(t) } as unknown as SupabaseClient<Database>;
+  return { db, tables, reads, report: () => tables.inspection_reports[0] as Row | undefined };
+}
+
+function fakeStorage(files: Record<string, Buffer> = {}) {
+  const store = new Map(Object.entries(files));
+  const uploads: { path: string; size: number; contentType: string }[] = [];
+  return {
+    store,
+    uploads,
+    download: vi.fn(async (path: string) => {
+      const b = store.get(path);
+      return b ? Buffer.from(b) : null;
+    }),
+    upload: vi.fn(async (path: string, buf: Buffer, contentType: string) => {
+      uploads.push({ path, size: buf.length, contentType });
+      store.set(path, Buffer.from(buf));
+    }),
+  };
+}
+
+const finding = (p: Partial<RawFinding> & { id: string }): RawFinding => ({
+  captureId: "c1", mosaicId: null, typeLabelEs: "Erosión", typeLabelEn: "Erosion", severity: 3,
+  widthMm: 10, lengthMm: 20, radiusM: 5,
+  region: { type: "box", points: [[0.4, 0.4], [0.5, 0.5]] },
+  notes: null, updatedAt: "2026-12-01T00:00:00Z", blade: "A", face: "LE",
+  capture: { previewPath: "o/p/i1/captures/c1/preview.jpg", originalPath: "o/p/i1/captures/c1/original.jpg", widthPx: 4000, heightPx: 3000 },
+  ...p,
+});
+
+const raw = (over: Partial<ReportRaw> = {}): ReportRaw => ({
+  inspection: {
+    id: "i1", projectId: "p1", inspectedAt: "2026-12-05T15:00:00Z", pilotName: null, droneModel: null,
+    bladeLengthM: 60, updatedAt: "2026-12-06T00:00:00Z",
+  },
+  park: { name: "Parque X" },
+  turbine: { name: "T 01", code: null, lat: 16.5, lon: -94.9, manufacturer: null, model: null, bladeLengthM: null },
+  drone: null,
+  findings: [finding({ id: "f1", notes: "Erosión leve" })],
+  mosaics: [],
+  translations: {},
+  ...over,
+});
+
+const T0 = new Date("2026-12-14T18:00:00Z");
+const PDF_PATH = "p1/i1/reporte-es.pdf";
+const IMAGES: ReportImages = { cover: null, logo: Buffer.from("logo"), damages: {}, strips: {} };
+
+function setup(opts: { raw?: ReportRaw | null; db?: ReturnType<typeof fakeDb>; storage?: ReturnType<typeof fakeStorage>; translator?: Translator | null } = {}) {
+  const db = opts.db ?? fakeDb();
+  const storage = opts.storage ?? fakeStorage();
+  let current: ReportRaw | null = opts.raw === undefined ? raw() : opts.raw;
+  let clock = T0;
+  let n = 0;
+  const models: ReportModel[] = [];
+  const pdf = vi.fn(async (model: ReportModel, _images: ReportImages) => {
+    models.push(model);
+    return Buffer.from(`PDF-${++n}`);
+  });
+  const xlsx = vi.fn(async (model: ReportModel) => {
+    models.push(model);
+    return Buffer.from(`XLSX-${++n}`);
+  });
+  const buildImages = vi.fn(async () => IMAGES);
+  const sleep = vi.fn(async () => {});
+  const deps: ReportDeps = {
+    db: db.db,
+    storage,
+    media: async () => null,
+    translator: opts.translator ?? null,
+    siteUrl: "https://nexus.test",
+    now: () => clock,
+    render: { pdf: pdf as unknown as ReportDeps["render"]["pdf"], xlsx },
+    buildImages,
+    loadRaw: async () => (current ? structuredClone(current) : null),
+    sleep,
+  };
+  return {
+    db, storage, deps, pdf, xlsx, buildImages, sleep, models,
+    setRaw: (r: ReportRaw | null) => (current = r),
+    setNow: (d: Date) => (clock = d),
+  };
+}
+
+const input = (over: Partial<Parameters<typeof getReport>[0]> = {}) => ({
+  inspectionId: "i1", lang: "es" as const, format: "pdf" as const, userId: "u1", ...over,
+});
+
+describe("getReport", () => {
+  it("primera llamada: genera, sube a la ruta fija y guarda la fila", async () => {
+    const s = setup();
+    const out = await getReport(input(), s.deps);
+
+    const hash = reportHash(raw(), "es", 0);
+    const code = `PARQUEX-T01-${hash.slice(0, 6).toUpperCase()}`;
+    expect(out.file.toString()).toBe("PDF-1");
+    expect(out.contentType).toBe("application/pdf");
+    expect(out.filename).toBe(`Reporte_${code}_ES.pdf`);
+    expect(out.dataHash).toBe(hash);
+    expect(out.projectId).toBe("p1");
+    expect(s.storage.uploads).toEqual([{ path: PDF_PATH, size: 5, contentType: "application/pdf" }]);
+    expect(s.db.report()).toMatchObject({
+      id: out.reportId, inspection_id: "i1", project_id: "p1", language: "es", format: "pdf",
+      data_hash: hash, storage_path: PDF_PATH, report_code: code, size_bytes: 5,
+      generated_at: T0.toISOString(), generated_by: "u1", generating_since: null, untranslated_count: 0,
+    });
+    expect(s.models[0]!.reportCode).toBe(code);
+    expect(s.buildImages).toHaveBeenCalledTimes(1);
+  });
+
+  it("segunda llamada con los mismos datos: no llama a render y entrega el guardado", async () => {
+    const s = setup();
+    await getReport(input(), s.deps);
+    const again = await getReport(input({ userId: "u2" }), s.deps);
+    expect(s.pdf).toHaveBeenCalledTimes(1);
+    expect(again.file.toString()).toBe("PDF-1");
+    expect(s.storage.uploads).toHaveLength(1);
+    expect(s.db.report()!.generated_by).toBe("u1");
+  });
+
+  it("cambiar notes: regenera y reemplaza la misma ruta", async () => {
+    const s = setup();
+    const first = await getReport(input(), s.deps);
+    s.setRaw(raw({ findings: [finding({ id: "f1", notes: "Erosión moderada" })] }));
+    const second = await getReport(input(), s.deps);
+    expect(s.pdf).toHaveBeenCalledTimes(2);
+    expect(second.file.toString()).toBe("PDF-2");
+    expect(second.dataHash).not.toBe(first.dataHash);
+    expect(s.storage.uploads.map((u) => u.path)).toEqual([PDF_PATH, PDF_PATH]);
+    expect(s.db.tables.inspection_reports).toHaveLength(1);
+    expect(s.db.report()!.data_hash).toBe(second.dataHash);
+  });
+
+  it("dos llamadas simultáneas: render una sola vez y ambas reciben el mismo archivo (Review Focus 5)", async () => {
+    const s = setup();
+    const [a, b] = await Promise.all([getReport(input(), s.deps), getReport(input({ userId: "u2" }), s.deps)]);
+    expect(s.pdf).toHaveBeenCalledTimes(1);
+    expect(a.file.toString()).toBe("PDF-1");
+    expect(b.file.equals(a.file)).toBe(true);
+    expect(s.storage.uploads).toHaveLength(1);
+    // La segunda esperó la promesa en memoria, no el sondeo del candado en BD.
+    expect(s.sleep).not.toHaveBeenCalled();
+  });
+
+  it("el archivo guardado ya no se puede descargar: regenera", async () => {
+    const s = setup();
+    await getReport(input(), s.deps);
+    s.storage.store.clear();
+    const out = await getReport(input(), s.deps);
+    expect(s.pdf).toHaveBeenCalledTimes(2);
+    expect(out.file.toString()).toBe("PDF-2");
+  });
+
+  it("xlsx: usa renderReportXlsx sin imágenes y guarda .xlsx con su tipo", async () => {
+    const s = setup();
+    const out = await getReport(input({ format: "xlsx" }), s.deps);
+    expect(s.xlsx).toHaveBeenCalledTimes(1);
+    expect(s.pdf).not.toHaveBeenCalled();
+    expect(s.buildImages).not.toHaveBeenCalled();
+    expect(out.contentType).toBe("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    expect(out.filename).toMatch(/^Reporte_PARQUEX-T01-[0-9A-F]{6}_ES\.xlsx$/);
+    expect(s.storage.uploads[0]).toMatchObject({ path: "p1/i1/reporte-es.xlsx" });
+  });
+
+  it("SITE_URL con diagonales al final: el enlace nunca lleva //r/dano", async () => {
+    const s = setup();
+    await getReport(input(), { ...s.deps, siteUrl: "https://nexus.test//" });
+    expect(s.models[0]!.blades[0]!.damages[0]!.link).toBe("https://nexus.test/r/dano/f1");
+  });
+
+  it("loadReportRaw null → ReportNotFound sin tocar Storage", async () => {
+    const s = setup({ raw: null });
+    await expect(getReport(input(), s.deps)).rejects.toBeInstanceOf(ReportNotFound);
+    expect(s.storage.uploads).toEqual([]);
+    expect(s.db.tables.inspection_reports).toEqual([]);
+  });
+
+  describe("inglés y reintento de traducción", () => {
+    const enRaw = () => raw({ findings: [finding({ id: "f1", notes: "nota sin diccionario" })] });
+
+    it("sin translator: guarda untranslated_count; a los 10 min no reintenta y a los 16 min sí", async () => {
+      const s = setup({ raw: enRaw() });
+      const first = await getReport(input({ lang: "en" }), s.deps);
+      expect(s.db.report()).toMatchObject({ untranslated_count: 1, last_translate_attempt_at: T0.toISOString() });
+      expect(first.dataHash).toBe(reportHash(enRaw(), "en", 1));
+      expect(s.models[0]!.blades[0]!.damages[0]!.commentUntranslated).toBe(true);
+      const glossaryReads = s.db.reads.translation_glossary ?? 0;
+      expect(glossaryReads).toBe(1);
+
+      s.setNow(new Date(T0.getTime() + 10 * 60_000));
+      const at10 = await getReport(input({ lang: "en" }), s.deps);
+      expect(s.db.reads.translation_glossary).toBe(glossaryReads);
+      expect(s.db.report()!.last_translate_attempt_at).toBe(T0.toISOString());
+      expect(at10.file.toString()).toBe("PDF-1");
+
+      const t16 = new Date(T0.getTime() + 16 * 60_000);
+      s.setNow(t16);
+      const at16 = await getReport(input({ lang: "en" }), s.deps);
+      expect(s.db.reads.translation_glossary).toBe(glossaryReads + 1);
+      expect(s.db.report()!.last_translate_attempt_at).toBe(t16.toISOString());
+      // Sigue sin traducción: misma huella, se entrega el guardado.
+      expect(at16.file.toString()).toBe("PDF-1");
+      expect(s.pdf).toHaveBeenCalledTimes(1);
+    });
+
+    it("DeepL caído y luego disponible: a los 10 min no se llama; a los 16 min traduce y regenera", async () => {
+      let up = false;
+      const translator: Translator = {
+        translate: vi.fn(async (texts: string[]) => {
+          if (!up) throw new Error("DeepL caído");
+          return texts.map((t) => `EN:${t}`);
+        }),
+        syncGlossary: vi.fn(async () => "g"),
+      };
+      const s = setup({ raw: enRaw(), translator });
+      await getReport(input({ lang: "en" }), s.deps);
+      expect(translator.translate).toHaveBeenCalledTimes(1);
+      expect(s.db.report()!.untranslated_count).toBe(1);
+
+      up = true;
+      s.setNow(new Date(T0.getTime() + 10 * 60_000));
+      await getReport(input({ lang: "en" }), s.deps);
+      expect(translator.translate).toHaveBeenCalledTimes(1);
+      expect(s.pdf).toHaveBeenCalledTimes(1);
+
+      s.setNow(new Date(T0.getTime() + 16 * 60_000));
+      const out = await getReport(input({ lang: "en" }), s.deps);
+      expect(translator.translate).toHaveBeenCalledTimes(2);
+      expect(s.pdf).toHaveBeenCalledTimes(2);
+      expect(out.file.toString()).toBe("PDF-2");
+      expect(s.db.report()!.untranslated_count).toBe(0);
+      expect(s.models[1]!.blades[0]!.damages[0]!.comment).toBe("EN:nota sin diccionario");
+    });
+
+    it("traducciones vigentes en BD: se usan sin llamar a DeepL cuando nada cambió", async () => {
+      const translator: Translator = { translate: vi.fn(async (t: string[]) => t.map((x) => `EN:${x}`)), syncGlossary: vi.fn(async () => "g") };
+      const s = setup({ raw: enRaw(), translator });
+      await getReport(input({ lang: "en" }), s.deps);
+      expect(translator.translate).toHaveBeenCalledTimes(1);
+      s.setNow(new Date(T0.getTime() + 60 * 60_000));
+      const again = await getReport(input({ lang: "en" }), s.deps);
+      expect(translator.translate).toHaveBeenCalledTimes(1);
+      expect(again.file.toString()).toBe("PDF-1");
+      expect(s.db.report()!.last_translate_attempt_at).toBe(T0.toISOString());
+    });
+
+    it("una traducción manual nueva cambia la huella EN: regenera sin llamar a DeepL", async () => {
+      const translator: Translator = { translate: vi.fn(async (t: string[]) => t.map((x) => `EN:${x}`)), syncGlossary: vi.fn(async () => "g") };
+      const s = setup({ raw: enRaw(), translator });
+      await getReport(input({ lang: "en" }), s.deps);
+      const row = s.db.tables.finding_translations[0]!;
+      row.text = "Manual text";
+      row.origin = "manual";
+      const out = await getReport(input({ lang: "en" }), s.deps);
+      expect(translator.translate).toHaveBeenCalledTimes(1);
+      expect(out.file.toString()).toBe("PDF-2");
+      expect(s.models[1]!.blades[0]!.damages[0]!.comment).toBe("Manual text");
+    });
+
+    it("el español no depende de las traducciones", async () => {
+      const s = setup({ raw: enRaw() });
+      const out = await getReport(input(), s.deps);
+      expect(out.dataHash).toBe(reportHash(enRaw(), "es", 0));
+      expect(s.db.reads.finding_translations ?? 0).toBe(0);
+      expect(s.db.report()!.last_translate_attempt_at).toBeNull();
+    });
+  });
+
+  describe("candado en BD", () => {
+    const fresh = (over: Row = {}): Row => ({
+      id: "row-x", inspection_id: "i1", project_id: "p1", language: "es", format: "pdf", data_hash: null,
+      storage_path: null, report_code: null, size_bytes: null, generated_at: null, generated_by: null,
+      generating_since: new Date(T0.getTime() - 5_000).toISOString(), last_translate_attempt_at: null,
+      untranslated_count: 0, ...over,
+    });
+
+    it("otro proceso genera: espera en intervalos de 1 s y entrega su archivo sin render", async () => {
+      const db = fakeDb({ reports: [fresh()] });
+      const s = setup({ db });
+      const hash = reportHash(raw(), "es", 0);
+      s.sleep.mockImplementation(async () => {
+        if (s.sleep.mock.calls.length === 3) {
+          Object.assign(db.report()!, { data_hash: hash, storage_path: PDF_PATH, generating_since: null });
+          s.storage.store.set(PDF_PATH, Buffer.from("PDF-otro"));
+        }
+      });
+      const out = await getReport(input(), s.deps);
+      expect(out.file.toString()).toBe("PDF-otro");
+      expect(s.pdf).not.toHaveBeenCalled();
+      expect(s.sleep).toHaveBeenCalledTimes(3);
+      expect(s.sleep).toHaveBeenCalledWith(1000);
+    });
+
+    it("candado vigente que nunca se libera: 60 esperas y ReportBusy, sin render", async () => {
+      const db = fakeDb({ reports: [fresh()] });
+      const s = setup({ db });
+      await expect(getReport(input(), s.deps)).rejects.toBeInstanceOf(ReportBusy);
+      expect(s.sleep).toHaveBeenCalledTimes(60);
+      expect(s.pdf).not.toHaveBeenCalled();
+      expect(db.report()!.generating_since).toBe(new Date(T0.getTime() - 5_000).toISOString());
+    });
+
+    it("candado caducado (> 120 s): lo toma y genera", async () => {
+      const db = fakeDb({ reports: [fresh({ generating_since: new Date(T0.getTime() - 121_000).toISOString() })] });
+      const s = setup({ db });
+      const out = await getReport(input(), s.deps);
+      expect(out.file.toString()).toBe("PDF-1");
+      expect(s.sleep).not.toHaveBeenCalled();
+      expect(db.report()!.generating_since).toBeNull();
+    });
+
+    it("render falla: libera generating_since (finally) y el candado en memoria; el siguiente intento genera", async () => {
+      const s = setup();
+      s.pdf.mockRejectedValueOnce(new Error("render roto"));
+      await expect(getReport(input(), s.deps)).rejects.toThrow("render roto");
+      expect(s.db.report()!.generating_since).toBeNull();
+      expect(s.db.report()!.data_hash).toBeNull();
+      expect(s.storage.uploads).toEqual([]);
+      const out = await getReport(input(), s.deps);
+      expect(s.pdf).toHaveBeenCalledTimes(2);
+      expect(out.file.toString()).toBe("PDF-1"); // el primer intento no produjo archivo
+    });
+
+    it("la subida falla: también libera generating_since", async () => {
+      const s = setup();
+      s.storage.upload.mockRejectedValueOnce(new Error("storage caído"));
+      await expect(getReport(input(), s.deps)).rejects.toThrow("storage caído");
+      expect(s.db.report()!.generating_since).toBeNull();
+    });
+
+    it("si liberar el candado también falla, se propaga el error original", async () => {
+      const s = setup();
+      s.pdf.mockRejectedValueOnce(new Error("render roto"));
+      const real = s.db.db;
+      const db = {
+        from(t: string) {
+          const b = real.from(t as "inspection_reports") as unknown as { update: (p: Row) => unknown };
+          const update = b.update.bind(b);
+          b.update = (p: Row) => {
+            if (Object.keys(p).length === 1 && p.generating_since === null) {
+              const broken = { eq: () => broken, then: (_: unknown, rej: (e: unknown) => void) => rej(new Error("red caída")) };
+              return broken;
+            }
+            return update(p);
+          };
+          return b;
+        },
+      } as unknown as SupabaseClient<Database>;
+      await expect(getReport(input(), { ...s.deps, db })).rejects.toThrow("render roto");
+    });
+
+    it("no libera un candado que ya tomó otro proceso", async () => {
+      const s = setup();
+      s.pdf.mockImplementationOnce(async () => {
+        s.db.report()!.generating_since = "2099-01-01T00:00:00.000Z";
+        throw new Error("render roto");
+      });
+      await expect(getReport(input(), s.deps)).rejects.toThrow("render roto");
+      expect(s.db.report()!.generating_since).toBe("2099-01-01T00:00:00.000Z");
+    });
+  });
+
+  it("imágenes no disponibles en Storage (media null): el PDF se genera igual (Review Focus 3)", async () => {
+    const s = setup();
+    let seen: ReportImages | null = null;
+    const deps: ReportDeps = {
+      ...s.deps,
+      media: vi.fn(async () => null),
+      buildImages: buildReportImages,
+      render: {
+        ...s.deps.render,
+        pdf: async (model, images) => {
+          seen = images;
+          return renderReportPdf(model, images);
+        },
+      },
+    };
+    const out = await getReport(input(), deps);
+    expect(deps.media).toHaveBeenCalled();
+    expect(seen!.damages.f1).toEqual({ full: null, crop: null });
+    expect(out.file.subarray(0, 5).toString()).toBe("%PDF-");
+    expect(s.storage.uploads).toHaveLength(1);
+  }, 30_000);
+});

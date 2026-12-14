@@ -1,0 +1,139 @@
+import { describe, expect, it } from "vitest";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Database } from "@/services/supabase/database.types";
+import { loadReportRaw } from "./load";
+
+type Call = { table: string; method: string; args: unknown[] };
+
+/** Cliente falso: cada tabla devuelve lo que se le dé (la forma de PostgREST); registra filtros y llamadas. */
+function fakeDb(data: Record<string, unknown>) {
+  const calls: Call[] = [];
+  const db = {
+    from(table: string) {
+      const result = () => {
+        const d = data[table];
+        return { data: d === undefined ? null : structuredClone(d), error: null };
+      };
+      const b: Record<string, unknown> = {};
+      for (const method of ["select", "eq", "in", "ilike", "order", "limit"]) {
+        b[method] = (...args: unknown[]) => {
+          calls.push({ table, method, args });
+          return b;
+        };
+      }
+      b.maybeSingle = async () => {
+        const r = result();
+        return { data: Array.isArray(r.data) ? (r.data[0] ?? null) : r.data, error: null };
+      };
+      b.then = (res: (v: unknown) => unknown, rej?: (e: unknown) => unknown) => Promise.resolve(result()).then(res, rej);
+      return b;
+    },
+  };
+  return { db: db as unknown as SupabaseClient<Database>, calls };
+}
+
+const inspection = {
+  id: "i1", project_id: "p1", asset_id: "a1", status: "approved", deleting_at: null,
+  inspected_at: "2026-12-05T15:00:00Z", created_at: "2026-12-01T00:00:00Z", pilot_name: "Ana",
+  drone_model: " dji matrice 4e ", blade_length_m: 58.7, updated_at: "2026-12-06T00:00:00Z",
+  asset_lat: 16.1, asset_lon: -94.1,
+};
+
+const base = () => ({
+  inspections: inspection,
+  assets: { name: "45", code: "WTG-45", lat: null, lon: null, site_id: "s1" },
+  sites: { name: "Zopiloapan" },
+  wind_turbine_specs: { manufacturer: "Gamesa", model: "G114", blade_length_m: 56 },
+  drone_models: [{
+    name: "DJI Matrice 4E", manufacturer: "DJI", sensor: "CMOS", resolution_mp: 20, aperture: "f/2.8",
+    shutter: "Mecánico", focal: null, notes_es: null, notes_en: null,
+  }],
+  mosaics: [
+    { id: "m2", kind: "blade_strip", spectrum: "rgb", blade: "A", face: "PS", format: "image", path: "o/m2.jpg", width_px: 200, height_px: 4000, root_row_px: 10, tip_row_px: 3990, root_at_top: true, mm_per_px: 5, updated_at: "2026-12-02T00:00:00Z" },
+    { id: "m1", kind: "blade_strip", spectrum: "thermal", blade: "B", face: "LE", format: "dzi", path: "o/m1.dzi", width_px: 100, height_px: 9000, root_row_px: null, tip_row_px: null, root_at_top: null, mm_per_px: null, updated_at: "2026-12-02T00:00:00Z" },
+  ],
+  findings: [
+    {
+      id: "f2", capture_id: "c1", mosaic_id: null, severity: 4, width_mm: 12.5, length_mm: null, radius_m: 30,
+      region: { type: "box", points: [[0.1, 0.2], [0.3, 0.4]] }, notes: "Grieta", updated_at: "2026-12-03T00:00:00Z",
+      finding_types: { label_es: "Fisura", label_en: "Crack" },
+      captures: { preview_path: "o/c1/preview.jpg", original_path: "o/c1/original.jpg", width_px: 4000, height_px: 3000, blade_captures: { blade: "C", face: "TE" } },
+    },
+    {
+      id: "f1", capture_id: null, mosaic_id: "m1", severity: 2, width_mm: null, length_mm: null, radius_m: null,
+      region: { type: "polygon", points: [[0.1, 0.1], [0.2, 0.1], [0.2, 0.2]] }, notes: null, updated_at: "2026-12-03T00:00:00Z",
+      finding_types: [{ label_es: "Erosión", label_en: "Erosion" }],
+      captures: null,
+    },
+    {
+      id: "f3", capture_id: "c9", mosaic_id: null, severity: 1, width_mm: null, length_mm: null, radius_m: null,
+      region: { nope: true }, notes: null, updated_at: "2026-12-03T00:00:00Z",
+      finding_types: null,
+      captures: { preview_path: null, original_path: "o/c9/original.jpg", width_px: 10, height_px: 10, blade_captures: null },
+    },
+  ],
+});
+
+describe("loadReportRaw", () => {
+  it("arma ReportRaw: parque, máquina, ficha, dron (sin mayúsculas), daños ordenados y mosaicos RGB", async () => {
+    const { db, calls } = fakeDb(base());
+    const raw = await loadReportRaw(db, "i1");
+    expect(raw).not.toBeNull();
+    expect(raw!.inspection).toEqual({
+      id: "i1", projectId: "p1", inspectedAt: "2026-12-05T15:00:00Z", pilotName: "Ana",
+      droneModel: " dji matrice 4e ", bladeLengthM: 58.7, updatedAt: "2026-12-06T00:00:00Z",
+    });
+    expect(raw!.park).toEqual({ name: "Zopiloapan" });
+    // Sin coordenadas en el activo: las de la inspección.
+    expect(raw!.turbine).toEqual({ name: "45", code: "WTG-45", lat: 16.1, lon: -94.1, manufacturer: "Gamesa", model: "G114", bladeLengthM: 56 });
+    expect(raw!.drone).toEqual({
+      name: "DJI Matrice 4E", manufacturer: "DJI", sensor: "CMOS", resolutionMp: 20, aperture: "f/2.8",
+      shutter: "Mecánico", focal: null, notesEs: null, notesEn: null,
+    });
+    expect(calls).toContainEqual({ table: "drone_models", method: "ilike", args: ["name", "dji matrice 4e"] });
+    expect(calls).toContainEqual({ table: "findings", method: "eq", args: ["status", "confirmed"] });
+
+    expect(raw!.findings.map((f) => f.id)).toEqual(["f1", "f2", "f3"]);
+    const [f1, f2, f3] = raw!.findings;
+    expect(f2).toEqual({
+      id: "f2", captureId: "c1", mosaicId: null, typeLabelEs: "Fisura", typeLabelEn: "Crack", severity: 4,
+      widthMm: 12.5, lengthMm: null, radiusM: 30, region: { type: "box", points: [[0.1, 0.2], [0.3, 0.4]] },
+      notes: "Grieta", updatedAt: "2026-12-03T00:00:00Z", blade: "C", face: "TE",
+      capture: { previewPath: "o/c1/preview.jpg", originalPath: "o/c1/original.jpg", widthPx: 4000, heightPx: 3000 },
+    });
+    // Daño sobre reconstrucción: pala y cara del mosaico (aunque sea térmico); sin captura.
+    expect(f1).toMatchObject({ blade: "B", face: "LE", capture: null, mosaicId: "m1", typeLabelEn: "Erosion" });
+    // Región inválida → null; sin blade_captures → pala/cara null.
+    expect(f3).toMatchObject({ region: null, blade: null, face: null, typeLabelEs: "", capture: { previewPath: null } });
+
+    expect(raw!.mosaics).toEqual([{
+      id: "m2", blade: "A", face: "PS", format: "image", path: "o/m2.jpg", widthPx: 200, heightPx: 4000,
+      rootRowPx: 10, tipRowPx: 3990, rootAtTop: true, mmPerPx: 5, updatedAt: "2026-12-02T00:00:00Z",
+    }]);
+    expect(raw!.translations).toEqual({});
+  });
+
+  it("inspección no aprobada, en borrado o inexistente → null", async () => {
+    expect(await loadReportRaw(fakeDb({ ...base(), inspections: { ...inspection, status: "in_review" } }).db, "i1")).toBeNull();
+    expect(await loadReportRaw(fakeDb({ ...base(), inspections: { ...inspection, deleting_at: "2026-12-07T00:00:00Z" } }).db, "i1")).toBeNull();
+    expect(await loadReportRaw(fakeDb({ ...base(), inspections: null }).db, "i1")).toBeNull();
+  });
+
+  it("sin fecha de inspección usa created_at; dron fuera del catálogo → solo el nombre; sin dron → null", async () => {
+    const r1 = await loadReportRaw(fakeDb({ ...base(), inspections: { ...inspection, inspected_at: null }, drone_models: [] }).db, "i1");
+    expect(r1!.inspection.inspectedAt).toBe("2026-12-01T00:00:00Z");
+    expect(r1!.drone).toEqual({
+      name: "dji matrice 4e", manufacturer: null, sensor: null, resolutionMp: null, aperture: null, shutter: null,
+      focal: null, notesEs: null, notesEn: null,
+    });
+    const { db, calls } = fakeDb({ ...base(), inspections: { ...inspection, drone_model: "  " } });
+    expect((await loadReportRaw(db, "i1"))!.drone).toBeNull();
+    expect(calls.some((c) => c.table === "drone_models")).toBe(false);
+  });
+
+  it("escapa comodines de LIKE en el nombre del dron", async () => {
+    const { db, calls } = fakeDb({ ...base(), inspections: { ...inspection, drone_model: "M_4%E\\" } });
+    await loadReportRaw(db, "i1");
+    expect(calls).toContainEqual({ table: "drone_models", method: "ilike", args: ["name", "M\\_4\\%E\\\\"] });
+  });
+});

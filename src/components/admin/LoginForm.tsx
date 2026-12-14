@@ -9,8 +9,11 @@ import { PasswordInput } from "@/components/ui/PasswordInput";
 import { resolveLoginDestination } from "@/app/admin/login/actions";
 import { getBrowserClient } from "@/services/supabase/browser";
 
-/** Inicio de sesión con correo y contraseña de Supabase Auth. */
-export function LoginForm({ area }: { area: "admin" | "portal" }) {
+/**
+ * Inicio de sesión con correo y contraseña de Supabase Auth. `next` (ruta interna ya validada con
+ * `safeNext` por la página) reemplaza al destino por rol, p. ej. para volver a un enlace del reporte.
+ */
+export function LoginForm({ area, next }: { area: "admin" | "portal"; next?: string }) {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -38,7 +41,7 @@ export function LoginForm({ area }: { area: "admin" | "portal" }) {
       setError("Esta cuenta no tiene acceso.");
       return;
     }
-    router.replace(dest.path);
+    router.replace(next ?? dest.path);
     router.refresh();
   };
 

@@ -28,7 +28,12 @@ const nextConfig: NextConfig = {
   // Archivos leídos con fs en tiempo de ejecución por la ruta del reporte (no los detecta el trazado).
   // Las claves son globs de picomatch sobre la ruta: los corchetes del segmento dinámico van escapados.
   outputFileTracingIncludes: {
-    "/api/reportes/\\[inspectionId\\]": ["./public/fonts/reportes/**", "./public/images/email/nexus-logo.png"],
+    "/api/reportes/\\[inspectionId\\]": [
+      "./public/fonts/reportes/**",
+      "./public/images/email/nexus-logo.png",
+      // Portada opcional (si no existe, la portada sale con fondo sólido de marca).
+      "./public/images/reports/**",
+    ],
   },
   poweredByHeader: false,
   // Oculta el indicador "N" de Next.js en desarrollo (no existe en producción).

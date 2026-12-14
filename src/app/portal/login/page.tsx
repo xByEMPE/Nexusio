@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { NexusMark, Wordmark } from "@/components/brand/NexusMark";
 import { LoginForm } from "@/components/admin/LoginForm";
 import { isAdminEmail } from "@/lib/admin-auth";
+import { safeNext } from "@/lib/auth/safe-next";
 import { getViewer, homePathFor } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled, inspectionsEnabled } from "@/lib/inspections/flag";
 
@@ -15,15 +16,21 @@ const ERRORS: Record<string, string> = {
   config: "El portal no está configurado: faltan las variables de Supabase.",
 };
 
-export default async function PortalLoginPage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
+export default async function PortalLoginPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ error?: string; next?: string | string[] }>;
+}) {
   assertInspectionsEnabled();
-  const { error } = await searchParams;
+  const { error, next } = await searchParams;
+  // Vuelta tras entrar (p. ej. «Ver imagen completa» de un reporte): solo rutas internas.
+  const nextPath = safeNext(typeof next === "string" ? next : null, "") || undefined;
 
   // Si ya hay sesión con acceso, directo a su destino (salvo ?error=forbidden: evita bucles).
   const viewer = await getViewer();
   if (viewer && error !== "forbidden") {
     const path = homePathFor({ ...viewer, isAdminEmail: isAdminEmail(viewer.user.email) }, inspectionsEnabled());
-    if (path) redirect(path);
+    if (path) redirect(nextPath ?? path);
   }
 
   return (
@@ -41,7 +48,7 @@ export default async function PortalLoginPage({ searchParams }: { searchParams: 
               {ERRORS[error]}
             </p>
           )}
-          <LoginForm area="portal" />
+          <LoginForm area="portal" next={nextPath} />
         </div>
       </div>
     </main>
