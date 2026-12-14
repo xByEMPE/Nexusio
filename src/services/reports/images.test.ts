@@ -125,6 +125,39 @@ describe("stripWithMarkers", () => {
     // raíz abajo -> tras rotar 90 queda a la izquierda; radio 10/50 -> x=360
     expect(isRed(await pixel(flipped!, 360 + 10, 45))).toBe(true);
   });
+  it("orientación: raíz arriba -> izquierda, raíz abajo -> izquierda (contenido, no solo marcadores)", async () => {
+    // Tira vertical 300x6000: franja negra en la raíz (primeras 600 filas arriba), resto gris claro.
+    const rootTop = await sharp({ create: { width: 300, height: 6000, channels: 3, background: { r: 220, g: 220, b: 220 } } })
+      .composite([{ input: { create: { width: 300, height: 600, channels: 3, background: { r: 0, g: 0, b: 0 } } }, left: 0, top: 0 }])
+      .jpeg()
+      .toBuffer();
+    const a = await stripWithMarkers(serve(rootTop), mosaic({ widthPx: 300, heightPx: 6000, rootAtTop: true }), [], 50);
+    const ma = await sharp(a!).metadata();
+    expect([ma.width, ma.height]).toEqual([1800, 90]);
+    expect((await pixel(a!, 40, 45))[0] ?? 255).toBeLessThan(60);
+    expect((await pixel(a!, 1760, 45))[0] ?? 0).toBeGreaterThan(180);
+    const rootBottom = await sharp(rootTop).rotate(180).toBuffer();
+    const b = await stripWithMarkers(serve(rootBottom), mosaic({ widthPx: 300, heightPx: 6000, rootAtTop: false }), [], 50);
+    expect((await pixel(b!, 40, 45))[0] ?? 255).toBeLessThan(60);
+    expect((await pixel(b!, 1760, 45))[0] ?? 0).toBeGreaterThan(180);
+  });
+  it("tira vertical grande (40 MP): reduce antes de girar, sin decodificarla entera en memoria", async () => {
+    // Girar a resolución completa decodifica toda la tira (~3 bytes/px: ~120 MB aquí, ~700 MB en una tira real de
+    // 80 m) y la copia; reducida primero, el JPEG se decodifica a escala. Se mide el pico de RSS del proceso.
+    const big = await gray(1000, 40000, 200);
+    await new Promise((r) => setTimeout(r, 20));
+    const base = process.memoryUsage().rss;
+    let peak = base;
+    const timer = setInterval(() => { peak = Math.max(peak, process.memoryUsage().rss); }, 2);
+    const out = await stripWithMarkers(serve(big), mosaic({ widthPx: 1000, heightPx: 40000, rootAtTop: true, rootRowPx: 0, tipRowPx: 40000 }),
+      [{ number: 1, radiusM: 25, face: "PS" }], 50);
+    peak = Math.max(peak, process.memoryUsage().rss);
+    clearInterval(timer);
+    const md = await sharp(out!).metadata();
+    expect([md.width, md.height]).toEqual([1800, 45]);
+    expect(isRed(await pixel(out!, 900 + 8, 22))).toBe(true);
+    expect((peak - base) / 1048576).toBeLessThan(64);
+  });
   it("sin bladeLengthM no hay marcador; entrada mala -> null", async () => {
     const src = serve(await gray(2000, 200, 200));
     const out = await stripWithMarkers(src, mosaic({}), [{ number: 1, radiusM: 5, face: null }], null);

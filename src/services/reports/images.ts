@@ -135,11 +135,17 @@ export async function stripWithMarkers(
     const vertical = m0.height > m0.width;
     const rootAtTop = mosaic.rootAtTop !== false;
 
-    let pipeline = sharp(raw, OPEN);
-    if (vertical) pipeline = pipeline.rotate(rootAtTop ? 270 : 90);
-    const oriented = await pipeline
-      .resize(1800, undefined, { fit: "inside", withoutEnlargement: true })
+    // Reducir ANTES de girar: girar a resolución completa decodifica la tira entera en memoria (~3 bytes/px, cientos
+    // de MB en una tira de 80 m); reducida primero, el JPEG se decodifica a escala. Lado mayor 1800 = ancho final.
+    const small = await sharp(raw, OPEN)
+      .resize(1800, 1800, { fit: "inside", withoutEnlargement: true })
+      .raw()
       .toBuffer({ resolveWithObject: true });
+    let pipeline = sharp(small.data, {
+      raw: { width: small.info.width, height: small.info.height, channels: small.info.channels },
+    });
+    if (vertical) pipeline = pipeline.rotate(rootAtTop ? 270 : 90);
+    const oriented = await pipeline.png().toBuffer({ resolveWithObject: true });
     const W = oriented.info.width, H = oriented.info.height;
 
     // Largo del eje de la tira en las unidades de fila del mosaico.
