@@ -14,7 +14,9 @@ import {
   QUEUE_WAIT_MS,
   ReportBusy,
   ReportNotFound,
+  UPLOAD_TIMEOUT_MAX_MS,
   UPLOAD_TIMEOUT_MS,
+  uploadTimeoutMs,
   type ReportDeps,
 } from "./get-report";
 import { createLimiter } from "./limiter";
@@ -134,6 +136,9 @@ function fakeStorage(files: Record<string, Buffer> = {}) {
   return {
     store,
     uploads,
+    remove: vi.fn(async (path: string) => {
+      store.delete(path);
+    }),
     download: vi.fn(async (path: string) => {
       const b = store.get(path);
       return b ? Buffer.from(b) : null;
@@ -173,7 +178,11 @@ const T0 = new Date("2026-12-14T18:00:00Z");
 const SITE = "https://nexus.test";
 /** Huella esperada: el `siteUrl` de los enlaces entra en ella. */
 const hashOf = (r: ReportRaw, lang: "es" | "en", untranslated: number) => reportHash(r, lang, untranslated, { siteUrl: SITE });
-const PDF_PATH = "p1/i1/reporte-es.pdf";
+/** Ruta de una versión del reporte: una por huella (16 hex), nunca una ruta fija. */
+const pathOf = (hash: string, inspection = "i1", lang = "es", format = "pdf") =>
+  `p1/${inspection}/reporte-${lang}-${hash.slice(0, 16)}.${format}`;
+const PDF_PATH = pathOf(hashOf(raw(), "es", 0));
+const tick = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const IMAGES: BuiltImages = { cover: null, logo: Buffer.from("logo"), damages: {}, strips: {}, missing: 0 };
 
 function setup(opts: { raw?: ReportRaw | null; db?: ReturnType<typeof fakeDb>; storage?: ReturnType<typeof fakeStorage>; translator?: Translator | null } = {}) {
@@ -220,7 +229,7 @@ const input = (over: Partial<Parameters<typeof getReport>[0]> = {}) => ({
 });
 
 describe("getReport", () => {
-  it("primera llamada: genera, sube a la ruta fija y guarda la fila", async () => {
+  it("primera llamada: genera, sube a la ruta de su huella y guarda la fila", async () => {
     const s = setup();
     const out = await getReport(input(), s.deps);
 
@@ -251,7 +260,7 @@ describe("getReport", () => {
     expect(s.db.report()!.generated_by).toBe("u1");
   });
 
-  it("cambiar notes: regenera y reemplaza la misma ruta", async () => {
+  it("cambiar notes: regenera en la ruta de la nueva huella, apunta la fila a ella y borra la anterior", async () => {
     const s = setup();
     const first = await getReport(input(), s.deps);
     s.setRaw(raw({ findings: [finding({ id: "f1", notes: "Erosión moderada" })] }));
@@ -259,9 +268,71 @@ describe("getReport", () => {
     expect(s.pdf).toHaveBeenCalledTimes(2);
     expect(second.file.toString()).toBe("PDF-2");
     expect(second.dataHash).not.toBe(first.dataHash);
-    expect(s.storage.uploads.map((u) => u.path)).toEqual([PDF_PATH, PDF_PATH]);
+    expect(s.storage.uploads.map((u) => u.path)).toEqual([pathOf(first.dataHash), pathOf(second.dataHash)]);
     expect(s.db.tables.inspection_reports).toHaveLength(1);
-    expect(s.db.report()!.data_hash).toBe(second.dataHash);
+    expect(s.db.report()).toMatchObject({ data_hash: second.dataHash, storage_path: pathOf(second.dataHash) });
+    await tick(0);
+    expect(s.storage.remove).toHaveBeenCalledWith(pathOf(first.dataHash));
+    expect([...s.storage.store.keys()]).toEqual([pathOf(second.dataHash)]);
+  });
+
+  it("una subida tardía de una generación vieja no cambia lo que se entrega", async () => {
+    const s = setup();
+    // G1: su subida no termina a tiempo (cuenta como fallida), pero llega al servidor después.
+    let land!: () => void;
+    s.storage.upload.mockImplementationOnce(
+      (path: string, buf: Buffer) => new Promise<void>((res) => (land = () => (s.storage.store.set(path, Buffer.from(buf)), res()))),
+    );
+    const g1 = await getReport(input(), { ...s.deps, timeouts: { uploadMs: 20 } });
+    expect(g1.file.toString()).toBe("PDF-1");
+    // G2, con datos nuevos, sube y actualiza la fila.
+    s.setRaw(raw({ findings: [finding({ id: "f1", notes: "Erosión moderada" })] }));
+    const g2 = await getReport(input(), s.deps);
+    expect(g2.file.toString()).toBe("PDF-2");
+    // Llega la subida de G1: queda huérfana en su propia ruta.
+    land();
+    await tick(0);
+    const again = await getReport(input(), s.deps);
+    expect(again.file.toString()).toBe("PDF-2");
+    expect(s.pdf).toHaveBeenCalledTimes(2);
+    expect(s.storage.store.get(pathOf(g1.dataHash))?.toString()).toBe("PDF-1");
+    expect(s.db.report()!.storage_path).toBe(pathOf(g2.dataHash));
+  });
+
+  it("borrar el archivo anterior falla: la descarga sigue bien y se registra", async () => {
+    const s = setup();
+    await getReport(input(), s.deps);
+    s.storage.remove.mockRejectedValueOnce(new Error("storage caído"));
+    s.setRaw(raw({ findings: [finding({ id: "f1", notes: "Erosión moderada" })] }));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const out = await getReport(input(), s.deps);
+      expect(out.file.toString()).toBe("PDF-2");
+      await tick(0);
+      expect(logged.mock.calls.some(([l]) => String(l).includes("reports.previous_remove_failed"))).toBe(true);
+    } finally {
+      logged.mockRestore();
+    }
+    expect(s.db.report()!.storage_path).toBe(pathOf(hashOf(raw({ findings: [finding({ id: "f1", notes: "Erosión moderada" })] }), "es", 0)));
+  });
+
+  it("lo guardado se lee de la ruta de la fila, nunca de una recalculada; sin ruta en la fila no hay guardado", async () => {
+    const hash = hashOf(raw(), "es", 0);
+    const row = (storage_path: string | null): Row => ({
+      id: "row-x", inspection_id: "i1", project_id: "p1", language: "es", format: "pdf", data_hash: hash, storage_path,
+      report_code: null, size_bytes: null, generated_at: T0.toISOString(), generated_by: "u0", generating_since: null,
+      last_translate_attempt_at: null, untranslated_count: 0, missing_images: 0,
+    });
+    // Archivos en cualquier ruta que se pudiera recalcular (la fija de antes y la de la huella).
+    const decoys = { "p1/i1/reporte-es.pdf": Buffer.from("PDF-fija"), [PDF_PATH]: Buffer.from("PDF-huella") };
+
+    const a = setup({ db: fakeDb({ reports: [row("otra/ruta.pdf")] }), storage: fakeStorage({ ...decoys, "otra/ruta.pdf": Buffer.from("PDF-fila") }) });
+    expect((await getReport(input(), a.deps)).file.toString()).toBe("PDF-fila");
+    expect(a.storage.download).toHaveBeenCalledWith("otra/ruta.pdf");
+
+    const b = setup({ db: fakeDb({ reports: [row(null)] }), storage: fakeStorage(decoys) });
+    expect((await getReport(input(), b.deps)).file.toString()).toBe("PDF-1");
+    expect(b.storage.download).not.toHaveBeenCalled();
   });
 
   it("dos llamadas simultáneas: render una sola vez y ambas reciben el mismo archivo (Review Focus 5)", async () => {
@@ -292,7 +363,7 @@ describe("getReport", () => {
     expect(s.buildImages).not.toHaveBeenCalled();
     expect(out.contentType).toBe("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     expect(out.filename).toMatch(/^Reporte_PARQUEX-T01-[0-9A-F]{6}_ES\.xlsx$/);
-    expect(s.storage.uploads[0]).toMatchObject({ path: "p1/i1/reporte-es.xlsx" });
+    expect(s.storage.uploads[0]).toMatchObject({ path: pathOf(out.dataHash, "i1", "es", "xlsx") });
   });
 
   it("SITE_URL con diagonales al final: el enlace nunca lleva //r/dano", async () => {
@@ -584,7 +655,36 @@ describe("getReport", () => {
       expect(GENERATION_BUDGET_MS).toBeLessThan(LOCK_STALE_MS);
       expect(QUEUE_WAIT_MS).toBe(25_000);
       expect(UPLOAD_TIMEOUT_MS).toBe(30_000);
-      expect(UPLOAD_TIMEOUT_MS).toBeLessThan(GENERATION_BUDGET_MS);
+      expect(UPLOAD_TIMEOUT_MAX_MS).toBe(60_000);
+      expect(UPLOAD_TIMEOUT_MAX_MS).toBeLessThan(GENERATION_BUDGET_MS);
+    });
+
+    it("plazo de subida según el tamaño: 30 s + 2 s por MB, como mucho 60 s", () => {
+      const MB = 1024 * 1024;
+      expect(uploadTimeoutMs(0)).toBe(30_000);
+      expect(uploadTimeoutMs(1 * MB)).toBe(32_000);
+      expect(uploadTimeoutMs(5 * MB)).toBe(40_000);
+      expect(uploadTimeoutMs(15 * MB)).toBe(60_000);
+      expect(uploadTimeoutMs(100 * MB)).toBe(60_000);
+    });
+
+    it("un PDF grande (10 MB) espera su subida 50 s, no 30 s", async () => {
+      vi.useFakeTimers();
+      try {
+        const s = setup();
+        s.pdf.mockResolvedValueOnce(Buffer.alloc(10 * 1024 * 1024, 1));
+        s.storage.upload.mockImplementationOnce(() => new Promise<void>(() => {}));
+        let settled = false;
+        const p = getReport(input(), s.deps).finally(() => (settled = true));
+        await vi.advanceTimersByTimeAsync(31_000);
+        expect(settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(19_500);
+        expect(settled).toBe(true);
+        expect((await p).file.length).toBe(10 * 1024 * 1024);
+        expect(s.db.report()).toMatchObject({ data_hash: null, storage_path: null });
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("la subida se cuelga: entrega el archivo a tiempo, no toca la fila y suelta el hueco", async () => {
@@ -715,6 +815,10 @@ describe("getReport", () => {
       s.setNow(t16);
       expect((await getReport(input(), s.deps)).file.toString()).toBe("PDF-2");
       expect(s.db.report()).toMatchObject({ missing_images: 0, generated_at: t16.toISOString() });
+      // Misma huella, misma ruta: se reemplaza en su lugar y no hay archivo anterior que borrar.
+      expect(s.storage.uploads.map((u) => u.path)).toEqual([PDF_PATH, PDF_PATH]);
+      await tick(0);
+      expect(s.storage.remove).not.toHaveBeenCalled();
 
       // Sin imágenes fallidas vuelve a servirse siempre el guardado.
       s.setNow(new Date(T0.getTime() + 120 * 60_000));
@@ -729,7 +833,6 @@ describe("getReport", () => {
       const promise = new Promise<void>((r) => (resolve = r));
       return { promise, resolve };
     };
-    const tick = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
     it("una segunda generación de otra inspección espera a que termine la primera", async () => {
       const s = setup();
@@ -751,7 +854,7 @@ describe("getReport", () => {
       const [ra, rb] = await Promise.all([a, b]);
       expect(events).toEqual(["start-1", "end-1", "start-2", "end-2"]);
       expect([ra.file.toString(), rb.file.toString()]).toEqual(["PDF-1", "PDF-2"]);
-      expect(s.storage.uploads.map((u) => u.path)).toEqual(["p1/i1/reporte-es.pdf", "p1/i2/reporte-es.pdf"]);
+      expect(s.storage.uploads.map((u) => u.path)).toEqual([pathOf(ra.dataHash, "i1"), pathOf(rb.dataHash, "i2")]);
     });
 
     it("la espera en la cola pasa del límite: ReportBusy, sin crear la fila ni tomar el candado de esa inspección", async () => {
@@ -808,7 +911,7 @@ describe("getReport", () => {
       await tick(10);
       const x = await getReport(input({ inspectionId: "i2", format: "xlsx" }), { ...s.deps, timeouts: { queueMs: 10 } });
       expect(x.contentType).toMatch(/spreadsheetml/);
-      expect(s.storage.uploads.map((u) => u.path)).toEqual(["p1/i2/reporte-es.xlsx"]);
+      expect(s.storage.uploads.map((u) => u.path)).toEqual([pathOf(x.dataHash, "i2", "es", "xlsx")]);
       expect(s.db.tables.inspection_reports.find((r) => r.inspection_id === "i2")).toMatchObject({ generating_since: null, data_hash: x.dataHash });
       gate.resolve();
       expect((await slow).file.toString()).toBe("PDF-lento");

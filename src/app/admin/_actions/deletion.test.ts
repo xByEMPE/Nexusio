@@ -67,9 +67,11 @@ describe("borrado activo (por defecto)", () => {
     expect(r).toEqual({ ok: true, done: true });
     expect(m.runDeletionStep).toHaveBeenCalledTimes(1);
   });
-  it("el paso recibe removeReports: borra las 4 rutas de reporte de la inspección con la llave de servicio", async () => {
+  it("el paso recibe removeReports: borra con la llave de servicio todo lo que hay bajo la carpeta de la inspección", async () => {
+    const names = ["reporte-en-00112233aabbccdd.xlsx", "reporte-es-0123456789abcdef.pdf", "reporte-es-fedcba9876543210.pdf"];
+    const list = vi.fn(async () => ({ data: names.map((name) => ({ name, id: `id-${name}` })), error: null }));
     const remove = vi.fn(async () => ({ data: [], error: null }));
-    const storageFrom = vi.fn(() => ({ remove }));
+    const storageFrom = vi.fn(() => ({ list, remove }));
     const lookup = vi.fn(() => ({
       select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { project_id: "p1" }, error: null }) }) }),
     }));
@@ -79,9 +81,8 @@ describe("borrado activo (por defecto)", () => {
     await deps.removeReports!(ID);
     expect(lookup).toHaveBeenCalledWith("inspections");
     expect(storageFrom).toHaveBeenCalledWith("inspection-reports");
-    expect(remove).toHaveBeenCalledWith(
-      ["es", "en"].flatMap((l) => ["pdf", "xlsx"].map((f) => `p1/${ID}/reporte-${l}.${f}`)).sort(),
-    );
+    expect(list).toHaveBeenCalledWith(`p1/${ID}`, expect.objectContaining({ limit: 100, offset: 0 }));
+    expect(remove).toHaveBeenCalledWith(names.map((n) => `p1/${ID}/${n}`));
   });
   it("la vista previa consulta la base", async () => {
     const r = await previewDeletion("inspection", ID, null);

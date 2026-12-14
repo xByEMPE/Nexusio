@@ -3,15 +3,22 @@ import type { ReportFormat, ReportLanguage } from "@/lib/reports/types";
 /** Bucket privado de los reportes generados (solo el service role lo lee y escribe). */
 export const REPORTS_BUCKET = "inspection-reports";
 
-/** Idiomas y formatos de un reporte: cada inspección tiene como mucho estos 4 archivos. */
-export const REPORT_VARIANTS: { lang: ReportLanguage; format: ReportFormat }[] = [
-  { lang: "es", format: "pdf" },
-  { lang: "es", format: "xlsx" },
-  { lang: "en", format: "pdf" },
-  { lang: "en", format: "xlsx" },
-];
+/** Carpeta de los reportes de una inspección en el bucket: todas sus versiones (y huérfanos) viven aquí. */
+export function reportFolder(projectId: string, inspectionId: string): string {
+  return `${projectId}/${inspectionId}`;
+}
 
-/** Ruta fija del archivo en el bucket: cada generación reemplaza a la anterior. */
-export function reportPath(projectId: string, inspectionId: string, lang: ReportLanguage, format: ReportFormat): string {
-  return `${projectId}/${inspectionId}/reporte-${lang}.${format}`;
+/**
+ * Ruta de UNA versión del reporte: lleva los primeros 16 hex de su huella. Una subida tardía de otra versión cae en
+ * su propia ruta y nunca pisa el archivo al que apunta la fila (`inspection_reports.storage_path`); el orquestador
+ * borra la versión anterior al cambiar la fila, y lo que quede huérfano se borra con la inspección.
+ */
+export function reportPath(
+  projectId: string,
+  inspectionId: string,
+  lang: ReportLanguage,
+  format: ReportFormat,
+  hash: string,
+): string {
+  return `${reportFolder(projectId, inspectionId)}/reporte-${lang}-${hash.slice(0, 16)}.${format}`;
 }

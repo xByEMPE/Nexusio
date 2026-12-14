@@ -35,10 +35,18 @@ const RETRY_MISSING_IMAGES_MS = RETRY_TRANSLATE_MS;
  */
 export const QUEUE_WAIT_MS = 25_000;
 /**
- * Plazo de la subida del archivo generado a Storage (storage-js no acepta señal en `upload`: es una carrera).
- * Vencido, cuenta como subida fallida: se entrega el archivo sin tocar la fila.
+ * Plazo de la subida del archivo generado a Storage (storage-js no acepta señal en `upload`: es una carrera): 30 s
+ * más 2 s por MB, como mucho 60 s (`uploadTimeoutMs`). Vencido, cuenta como subida fallida: se entrega el archivo
+ * sin tocar la fila.
  */
 export const UPLOAD_TIMEOUT_MS = 30_000;
+export const UPLOAD_TIMEOUT_MAX_MS = 60_000;
+const UPLOAD_MS_PER_MB = 2_000;
+
+/** Plazo de subida de un archivo de `bytes`: 30 s + 2 s por MB, como mucho 60 s. */
+export function uploadTimeoutMs(bytes: number): number {
+  return Math.min(UPLOAD_TIMEOUT_MAX_MS, UPLOAD_TIMEOUT_MS + Math.round((bytes / (1024 * 1024)) * UPLOAD_MS_PER_MB));
+}
 /** Un candado de generación más viejo que esto se da por abandonado. */
 export const LOCK_STALE_MS = 120_000;
 /**
@@ -71,6 +79,7 @@ export class ReportBusy extends Error {
 export type ReportStorage = {
   download(path: string): Promise<Buffer | null>;
   upload(path: string, buf: Buffer, contentType: string): Promise<void>;
+  remove(path: string): Promise<void>;
 };
 
 export type ReportDeps = {
@@ -95,8 +104,8 @@ export type ReportDeps = {
   /** Por defecto `setTimeout` (inyectable en pruebas). */
   sleep?: (ms: number) => Promise<void>;
   /**
-   * Plazos (por defecto DOWNLOAD_TIMEOUT_MS, GENERATION_BUDGET_MS, QUEUE_WAIT_MS y UPLOAD_TIMEOUT_MS); inyectables
-   * en pruebas.
+   * Plazos (por defecto DOWNLOAD_TIMEOUT_MS, GENERATION_BUDGET_MS, QUEUE_WAIT_MS y `uploadTimeoutMs` según el
+   * tamaño); inyectables en pruebas.
    */
   timeouts?: { downloadMs?: number; generationMs?: number; queueMs?: number; uploadMs?: number };
   /** Huecos de generación del PDF; por defecto los del proceso (REPORTS_MAX_CONCURRENT, 1 si no se define). */
@@ -226,11 +235,11 @@ async function tryLock(db: SupabaseClient<Database>, id: string, now: Date): Pro
 /**
  * Entrega el reporte de una inspección aprobada: el guardado si su huella (datos + `siteUrl`) coincide y baja
  * a tiempo (con imágenes fallidas, solo durante 15 min); si no lo genera (el PDF, con hueco del proceso y espera de
- * 25 s; candado en memoria y en BD; plazo de 90 s), lo sube reemplazando al anterior y actualiza la fila; si la
- * subida falla o pasa de 30 s, entrega el archivo sin tocar la fila. En inglés, con comentarios pendientes,
- * completa traducciones cuando no hay fila o cambió la huella (con DeepL solo si no hubo intento en los últimos
- * 15 min; si no, solo diccionario) o cuando toca el reintento de 15 min; si no, usa las traducciones vigentes
- * guardadas sin llamar a DeepL.
+ * 25 s; candado en memoria y en BD; plazo de 90 s), lo sube a la ruta de su huella, apunta la fila a ella y borra la
+ * versión anterior; si la subida falla o pasa de su plazo (30–60 s según el tamaño), entrega el archivo sin tocar
+ * la fila. En inglés, con comentarios pendientes, completa traducciones cuando no hay fila o cambió la huella (con
+ * DeepL solo si no hubo intento en los últimos 15 min; si no, solo diccionario) o cuando toca el reintento de
+ * 15 min; si no, usa las traducciones vigentes guardadas sin llamar a DeepL.
  */
 export async function getReport(input: ReportInput, deps: ReportDeps): Promise<ReportResult> {
   const { inspectionId, lang, format } = input;
@@ -242,7 +251,6 @@ export async function getReport(input: ReportInput, deps: ReportDeps): Promise<R
   const downloadMs = deps.timeouts?.downloadMs ?? DOWNLOAD_TIMEOUT_MS;
   const budgetMs = deps.timeouts?.generationMs ?? GENERATION_BUDGET_MS;
   const queueMs = deps.timeouts?.queueMs ?? QUEUE_WAIT_MS;
-  const uploadMs = deps.timeouts?.uploadMs ?? UPLOAD_TIMEOUT_MS;
   const limiter = deps.limiter ?? generationSlots;
 
   const base = await (deps.loadRaw ?? loadReportRaw)(db, inspectionId);
@@ -302,7 +310,8 @@ export async function getReport(input: ReportInput, deps: ReportDeps): Promise<R
 
   const hash = reportHash(raw, lang, untranslated, hashExtra);
   const code = reportCode(raw.park.name, raw.turbine.name, hash);
-  const path = reportPath(projectId, inspectionId, lang, format);
+  // Una ruta por versión (huella): una subida tardía de otra versión nunca pisa la que apunta la fila.
+  const path = reportPath(projectId, inspectionId, lang, format, hash);
   const contentType = CONTENT_TYPES[format];
   const result = (file: Buffer, reportId: string): ReportResult => ({
     file,
@@ -314,18 +323,18 @@ export async function getReport(input: ReportInput, deps: ReportDeps): Promise<R
   });
 
   /**
-   * Archivo guardado con esta misma huella, si sigue en Storage y baja a tiempo (si no, se regenera). Si se generó
-   * con imágenes fallidas, sirve solo durante 15 min: después se regenera por si el fallo fue pasajero.
+   * Archivo guardado con esta misma huella, si sigue en Storage y baja a tiempo (si no, se regenera). Se lee SIEMPRE
+   * de la ruta de la fila (nunca de una recalculada); sin ruta no hay guardado. Si se generó con imágenes fallidas,
+   * sirve solo durante 15 min: después se regenera por si el fallo fue pasajero.
    */
   const cached = async (r: Row | null): Promise<Buffer | null> => {
-    if (!r || r.data_hash !== hash) return null;
+    if (!r || r.data_hash !== hash || !r.storage_path) return null;
     if (r.missing_images > 0) {
       const at = r.generated_at ? Date.parse(r.generated_at) : Number.NaN;
       if (!(at > deps.now().getTime() - RETRY_MISSING_IMAGES_MS)) return null;
     }
-    const p = r.storage_path ?? path;
     return withTimeout(
-      deps.storage.download(p).catch(() => null),
+      deps.storage.download(r.storage_path).catch(() => null),
       downloadMs,
       () => {
         log.warn("reports.cache_download_timeout", { inspectionId, lang, format, ms: downloadMs });
@@ -377,8 +386,11 @@ export async function getReport(input: ReportInput, deps: ReportDeps): Promise<R
     let done = false;
     try {
       // Pudo terminarlo otro proceso entre la primera lectura y el candado.
-      const file0 = await cached(await readRowById(db, id));
+      const current = await readRowById(db, id);
+      const file0 = await cached(current);
       if (file0) return result(file0, id);
+      // Versión a la que apunta la fila antes de generar: se borra cuando la fila ya apunte a la nueva.
+      const previous = current?.storage_path ?? null;
 
       const started = Date.now();
       // Se aborta al vencer el plazo: las imágenes pendientes salen en null, las de la cola no se descargan y no se
@@ -399,8 +411,10 @@ export async function getReport(input: ReportInput, deps: ReportDeps): Promise<R
         }
         // Vencido el plazo el candado ya se liberó: no se sube nada (otro proceso puede estar generando).
         if (expired()) throw new TimeoutError("Generación del reporte", budgetMs);
-        // Subida con plazo propio; un error o el plazo vencido → el archivo ya está hecho: se entrega igual, sin
-        // tocar la fila, y la próxima descarga lo vuelve a generar.
+        // Subida con plazo propio (según el tamaño); un error o el plazo vencido → el archivo ya está hecho: se
+        // entrega igual, sin tocar la fila, y la próxima descarga lo vuelve a generar. Si la subida llega después,
+        // queda huérfana en la ruta de su huella (nunca se sirve en lugar de otra versión).
+        const uploadMs = deps.timeouts?.uploadMs ?? uploadTimeoutMs(out.length);
         const failure = await withTimeout(
           Promise.resolve()
             .then(() => deps.storage.upload(path, out, contentType))
@@ -444,6 +458,16 @@ export async function getReport(input: ReportInput, deps: ReportDeps): Promise<R
       done = true;
       if (!updated || updated.length === 0) {
         log.warn("reports.lock_lost", { inspectionId, lang, format });
+      } else if (previous && previous !== path) {
+        // Mejor esfuerzo y sin esperar: si falla, queda huérfano (se borra con la inspección); nunca falla la
+        // descarga.
+        void Promise.resolve()
+          .then(() => deps.storage.remove(previous))
+          .catch((e) =>
+            log.warn("reports.previous_remove_failed", {
+              inspectionId, lang, format, path: previous, message: messageOf(e),
+            }),
+          );
       }
       log.info("reports.generated", {
         inspectionId, lang, format, bytes: file.length, ms: Date.now() - started, untranslated, missingImages: missing,
@@ -488,9 +512,13 @@ export function reportStorage(db: SupabaseClient<Database>): ReportStorage {
         return null;
       }
     },
-    // Sin señal: storage-js no la acepta en `upload`. El orquestador le pone plazo (UPLOAD_TIMEOUT_MS).
+    // Sin señal: storage-js no la acepta en `upload`. El orquestador le pone plazo (`uploadTimeoutMs`).
     async upload(p, buf, contentType) {
       const { error } = await bucket().upload(p, buf, { contentType, upsert: true, cacheControl: "0" });
+      if (error) throw error;
+    },
+    async remove(p) {
+      const { error } = await bucket().remove([p]);
       if (error) throw error;
     },
   };
