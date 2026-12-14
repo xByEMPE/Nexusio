@@ -4,6 +4,7 @@ import type { Database } from "@/services/supabase/database.types";
 import { noteHash } from "@/lib/reports/hash";
 import type { RawFinding } from "@/lib/reports/types";
 import type { Translator } from "./deepl";
+import { createDeepL, TranslatorError } from "./deepl";
 import { ensureTranslations } from "./translations";
 
 type TRow = { finding_id: string; language: string; source_hash: string; text: string; origin: string };
@@ -66,14 +67,14 @@ function fakeDb(init: { translations?: TRow[]; glossary?: Glossary[]; setting?: 
               select: async () => {
                 state.settingWrites.push({ patch, conds });
                 if (state.setting && (conds.updated_at === undefined || conds.updated_at === state.setting.updated_at)) {
-                  state.setting = { ...state.setting, value: patch.value, updated_at: "t-new" };
+                  state.setting = { ...state.setting, value: patch.value };
                   return { data: [{ key: "deepl_glossary" }], error: null };
                 }
                 return { data: [], error: null };
               },
               then: (res: (v: unknown) => void) => {
                 state.settingWrites.push({ patch, conds });
-                if (state.setting) state.setting = { ...state.setting, value: patch.value, updated_at: "t-new" };
+                if (state.setting) state.setting = { ...state.setting, value: patch.value };
                 res({ error: null });
               },
             };
@@ -203,5 +204,45 @@ describe("ensureTranslations", () => {
     expect(r.translations.a).toEqual({ text: "MI TEXTO", sourceHash: noteHash("nota a") });
     expect(state.translations.find((t) => t.finding_id === "a")?.text).toBe("MI TEXTO");
     expect(state.translations.find((t) => t.finding_id === "b")).toMatchObject({ origin: "deepl", text: "EN:nota b" });
+  });
+
+  it("syncGlossary falla pero translate funciona → se guarda origin deepl, dirty y id viejo intactos", async () => {
+    const { db, state } = fakeDb({ glossary: [term], setting: { key: "deepl_glossary", value: { id: "viejo", dirty: true }, updated_at: "t1" } });
+    const tr = translatorMock({ syncGlossary: vi.fn(async () => { throw new Error("glosario caído"); }) });
+    const r = await ensureTranslations("i1", [finding("b", "nota")], { db, translator: tr, now });
+    expect(tr.translate).toHaveBeenCalledWith(["nota"], null);
+    expect(state.translations[0]).toMatchObject({ origin: "deepl", text: "EN:nota" });
+    expect(state.setting?.value).toEqual({ id: "viejo", dirty: true });
+    expect(r.untranslatedCount).toBe(0);
+  });
+
+  it("DeepL falla con diccionario cubriendo algunas → se guardan las del diccionario, el resto sin traducir", async () => {
+    const { db, state } = fakeDb({ glossary: [phrase], setting: { key: "deepl_glossary", value: { id: null, dirty: false }, updated_at: "t1" } });
+    const tr = translatorMock({ translate: vi.fn(async () => { throw new TranslatorError(456); }) });
+    const r = await ensureTranslations("i1", [finding("a", "Perdida de guardapolvo"), finding("b", "otra")], { db, translator: tr, now });
+    expect(state.translations.map((t) => [t.finding_id, t.origin])).toEqual([["a", "dictionary"]]);
+    expect(r.untranslatedCount).toBe(1);
+    expect(Object.keys(r.translations)).toEqual(["a"]);
+  });
+
+  it("timeout de fetch (AbortError) → TranslatorError, el reporte sigue con el texto sin traducir", async () => {
+    const { db, state } = fakeDb({ glossary: [], setting: { key: "deepl_glossary", value: { id: null, dirty: false }, updated_at: "t1" } });
+    const abort = Object.assign(new Error("timeout"), { name: "AbortError" });
+    const real = createDeepL("k:fx", (async () => { throw abort; }) as unknown as typeof fetch);
+    await expect(real.translate(["x"], null)).rejects.toBeInstanceOf(TranslatorError);
+    const r = await ensureTranslations("i1", [finding("a", "nota")], { db, translator: real, now });
+    expect(r.untranslatedCount).toBe(1);
+    expect(state.translations).toEqual([]);
+  });
+
+  it("mismo texto en dos daños sin translator → cuenta dos sin traducir; con translator se traduce una vez", async () => {
+    const a = fakeDb({ glossary: [] });
+    const none = await ensureTranslations("i1", [finding("a", "Grieta"), finding("b", "Grieta")], { db: a.db, translator: null, now });
+    expect(none.untranslatedCount).toBe(2);
+    const b = fakeDb({ glossary: [], setting: { key: "deepl_glossary", value: { id: null, dirty: false }, updated_at: "t1" } });
+    const tr = translatorMock();
+    await ensureTranslations("i1", [finding("a", "Grieta"), finding("b", "Grieta")], { db: b.db, translator: tr, now });
+    expect(tr.translate).toHaveBeenCalledTimes(1);
+    expect(tr.translate).toHaveBeenCalledWith(["Grieta"], null);
   });
 });

@@ -75,7 +75,16 @@ export async function ensureTranslations(
 
   if (plan.toMachine.length > 0 && translator) {
     try {
-      const glossaryId = await syncGlossaryIfNeeded(db, translator, terms);
+      let glossaryId: string | null = null;
+      try {
+        glossaryId = await syncGlossaryIfNeeded(db, translator, terms);
+      } catch (e) {
+        // Sin glosario se traduce igual; `dirty` y el id viejo quedan como estaban para reintentar luego.
+        log.warn("reports.glossary_sync_failed", {
+          status: (e as { status?: number }).status ?? null,
+          message: e instanceof Error ? e.message : String(e),
+        });
+      }
       const unique = [...new Set(plan.toMachine.map((m) => m.text))];
       const out = await translator.translate(unique, glossaryId);
       const byText = new Map(unique.map((t, i) => [t, out[i]]));

@@ -59,6 +59,17 @@ describe("createDeepL.translate", () => {
     await expect(createDeepL("k:fx", f.impl).translate(["a"], null)).rejects.toBeInstanceOf(TranslatorError);
   });
 
+  it("cada llamada lleva AbortSignal; AbortError de fetch → TranslatorError 504", async () => {
+    const f = fakeFetch(() => json({ translations: [{ text: "x" }] }));
+    await createDeepL("k:fx", f.impl).translate(["a"], null);
+    expect(f.calls[0]!.init.signal).toBeInstanceOf(AbortSignal);
+    const aborting = (async () => { throw Object.assign(new Error("t"), { name: "AbortError" }); }) as unknown as typeof fetch;
+    const d = createDeepL("k:fx", aborting);
+    await expect(d.translate(["a"], null)).rejects.toMatchObject({ name: "TranslatorError", status: 504 });
+    await expect(d.syncGlossary([], "v")).rejects.toMatchObject({ status: 504 });
+    await expect(d.syncGlossary([], null)).rejects.toMatchObject({ status: 504 });
+  });
+
   it("respuesta con menos traducciones que textos → error", async () => {
     const f = fakeFetch(() => json({ translations: [] }));
     await expect(createDeepL("k:fx", f.impl).translate(["a"], null)).rejects.toBeInstanceOf(TranslatorError);

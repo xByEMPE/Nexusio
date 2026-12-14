@@ -1,3 +1,7 @@
+/** Tiempo máximo por llamada a DeepL: el cliente nunca debe esperar más de ~30 s por el reporte. */
+const TIMEOUT_MS = 10_000;
+
+/** `status` es el HTTP de DeepL; 504 significa que no hubo respuesta (timeout o error de red). */
 export class TranslatorError extends Error {
   readonly status: number;
   constructor(status: number, message?: string) {
@@ -21,11 +25,16 @@ export function createDeepL(apiKey: string, fetchImpl: typeof fetch = fetch): Tr
   const headers = { Authorization: `DeepL-Auth-Key ${apiKey}`, "Content-Type": "application/json" };
 
   async function call(path: string, method: string, body?: unknown): Promise<Response> {
-    return fetchImpl(`${base}${path}`, {
-      method,
-      headers,
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
+    try {
+      return await fetchImpl(`${base}${path}`, {
+        method,
+        headers,
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+    } catch (e) {
+      throw new TranslatorError(504, `DeepL sin respuesta: ${e instanceof Error ? e.name : "error de red"}`);
+    }
   }
 
   return {
