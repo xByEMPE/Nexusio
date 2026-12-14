@@ -14,6 +14,10 @@ export type ReportActionResult = { ok: true; message?: string } | { ok: false; m
 const NO_SERVICE = "El servicio no está configurado.";
 const DUP_GLOSSARY = "Ya existe una entrada con ese texto.";
 const DUP_DRONE = "Ya existe un dron con ese nombre.";
+const DUP_PHRASE_OTHER = "El diccionario ya tenía esa frase con otra traducción; no se cambió.";
+
+/** Comodines de LIKE escapados: `ilike` compara el texto literal, solo sin distinguir mayúsculas. */
+const escapeLike = (s: string) => s.replace(/[\\%_]/g, "\\$&");
 
 // Todo va con el cliente de sesión: la RLS limita a personal NEXUS (y, en traducciones, a los daños que ve).
 
@@ -102,9 +106,10 @@ export async function deleteDroneModel(id: string): Promise<ReportActionResult> 
 }
 
 /**
- * Guarda la traducción al inglés de un comentario como `manual`, con la huella del comentario actual (el reporte
- * la toma como vigente mientras el comentario no cambie). Con `addToDictionary` agrega el comentario como frase;
- * un duplicado se ignora y un comentario que no cabe en el diccionario solo genera un aviso.
+ * Guarda la traducción al inglés del comentario de un daño CONFIRMADO (los únicos que salen en el reporte) como
+ * `manual`, con la huella del comentario actual (el reporte la toma como vigente mientras el comentario no cambie).
+ * Con `addToDictionary` agrega el comentario como frase; si la frase ya estaba no se toca (con otra traducción,
+ * se avisa) y un comentario que no cabe en el diccionario solo genera un aviso.
  */
 export async function saveManualTranslation(input: {
   findingId: string;
@@ -123,9 +128,10 @@ export async function saveManualTranslation(input: {
     .from("findings")
     .select("notes, status, inspection_id, project_id")
     .eq("id", findingId)
+    .eq("status", "confirmed")
     .maybeSingle();
   if (readError) return fail(dbErrorMessage(readError, "No se pudo leer el daño."));
-  if (!finding) return fail("No se encontró el daño.");
+  if (!finding) return fail("No se encontró el daño confirmado (solo los confirmados salen en el reporte).");
   const notes = finding.notes?.trim() ?? "";
   if (!notes) return fail("El daño no tiene comentario que traducir.");
 
@@ -150,7 +156,19 @@ export async function saveManualTranslation(input: {
       notice = "Traducción guardada, pero no se agregó al diccionario (el texto tiene saltos de línea o más de 300 caracteres).";
     } else {
       const { error: dictError } = await sb.from("translation_glossary").insert({ source_es: phrase, target_en: target, kind: "phrase" });
-      if (dictError && dictError.code !== "23505") notice = "Traducción guardada, pero no se pudo agregar al diccionario.";
+      if (dictError?.code === "23505") {
+        // Ya estaba (único por tipo y minúsculas): no se reemplaza; si su traducción es otra, se avisa.
+        const { data: existing } = await sb
+          .from("translation_glossary")
+          .select("target_en")
+          .eq("kind", "phrase")
+          .ilike("source_es", escapeLike(phrase))
+          .limit(1)
+          .maybeSingle();
+        if (existing && existing.target_en !== target) notice = DUP_PHRASE_OTHER;
+      } else if (dictError) {
+        notice = "Traducción guardada, pero no se pudo agregar al diccionario.";
+      }
     }
     revalidatePath(adminRoutes.reportsGlossary);
   }

@@ -38,6 +38,10 @@ describe("danoTarget", () => {
   it("cliente → visor del portal", () => {
     expect(danoTarget(f, null)).toBe("/portal/proyectos/p1/inspecciones/i1/visor?dano=f1&foto=c1");
   });
+  it("otros roles de plataforma (servicio) no entran a /admin: visor del portal", () => {
+    expect(danoTarget(f, "service")).toBe("/portal/proyectos/p1/inspecciones/i1/visor?dano=f1&foto=c1");
+    expect(danoTarget(f, "otro")).toBe("/portal/proyectos/p1/inspecciones/i1/visor?dano=f1&foto=c1");
+  });
   it("daño sobre reconstrucción: solo dano", () => {
     expect(danoTarget({ ...f, capture_id: null }, null)).toBe("/portal/proyectos/p1/inspecciones/i1/visor?dano=f1");
   });

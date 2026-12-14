@@ -4,6 +4,11 @@ export function reportUrl(inspectionId: string, lang: ReportLanguage, format: Re
   return `/api/reportes/${inspectionId}?lang=${lang}&format=${format}`;
 }
 
+/** «Versión» de un reporte: 6 primeros caracteres de la huella en mayúsculas, como el final del ID de reporte. */
+export function versionLabel(hash: string | null | undefined): string {
+  return hash ? hash.slice(0, 6).toUpperCase() : "—";
+}
+
 export function unconfirmedNotice(n: number): string | null {
   if (!Number.isFinite(n) || n <= 0) return null;
   return n === 1

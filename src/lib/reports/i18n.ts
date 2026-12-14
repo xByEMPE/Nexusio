@@ -1,5 +1,10 @@
 import type { ReportLanguage } from "./types";
 
+/*
+ * Textos del reporte (PDF y Excel) en ES y EN. Tras el primer despliegue a producción, cambiar cualquier texto exige
+ * subir REPORT_TEMPLATE_VERSION (./version.ts): si no, los reportes guardados siguen con el texto viejo.
+ */
+
 /** Reemplaza `{clave}` por su valor; las claves sin valor se dejan tal cual. */
 export function fill(template: string, vars: Record<string, string | number>): string {
   return template.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m));
@@ -169,7 +174,7 @@ const es = {
     sectionTitle: "5. Resultados de inspección",
     title: "5.{n} Pala {blade}",
     unassignedTitle: "5.{n} Daños sin pala asignada",
-    damagesDetected: "Daños detectados: {count}",
+    damagesDetected: "Daños: {count}",
     reconstruction: "Reconstrucción: {face}",
     noReconstruction: "Sin reconstrucción disponible para esta pala.",
     tableTitle: "Tabla de daños",
@@ -214,6 +219,7 @@ const es = {
     longitudinalMm: "Longitudinal (mm)",
     transverseMm: "Transversal (mm)",
     image: "Imagen",
+    generatedAt: "Fecha de generación",
     latitude: "Latitud",
     longitude: "Longitud",
   },
@@ -310,7 +316,7 @@ const en: ReportText = {
         definition: "Outer skin of the blade; its function is to provide the aerodynamic profile.",
       },
       {
-        term: "Spar",
+        term: "Spar cap",
         definition: "The structural member of the blade positioned between the shells.",
       },
       {
@@ -391,7 +397,7 @@ const en: ReportText = {
     sectionTitle: "5. Inspection results",
     title: "5.{n} Blade {blade}",
     unassignedTitle: "5.{n} Damages without assigned blade",
-    damagesDetected: "Damages detected: {count}",
+    damagesDetected: "Damage findings: {count}",
     reconstruction: "Reconstruction: {face}",
     noReconstruction: "No reconstruction available for this blade.",
     tableTitle: "Damage table",
@@ -436,6 +442,7 @@ const en: ReportText = {
     longitudinalMm: "Longitudinal (mm)",
     transverseMm: "Transverse (mm)",
     image: "Image",
+    generatedAt: "Generation date",
     latitude: "Latitude",
     longitude: "Longitude",
   },

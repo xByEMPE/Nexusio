@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { formatMexicoDateTime, parseDownloadFilters } from "./downloads-filters";
+import { clampPage, formatMexicoDateTime, parseDownloadFilters } from "./downloads-filters";
+
+describe("clampPage", () => {
+  it("una página fuera de rango va a la última; sin filas, la 1", () => {
+    expect(clampPage(9, 120, 50)).toBe(3);
+    expect(clampPage(3, 120, 50)).toBe(3);
+    expect(clampPage(2, 120, 50)).toBe(2);
+    expect(clampPage(5, 0, 50)).toBe(1);
+    expect(clampPage(1, 0, 50)).toBe(1);
+  });
+});
 
 describe("parseDownloadFilters", () => {
   it("ignora valores inválidos y usa la página 1", () => {

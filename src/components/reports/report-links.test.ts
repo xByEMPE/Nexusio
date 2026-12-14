@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { filenameFromContentDisposition, reportUrl, unconfirmedNotice } from "./report-links";
+import { filenameFromContentDisposition, reportUrl, unconfirmedNotice, versionLabel } from "./report-links";
+
+describe("versionLabel", () => {
+  it("6 primeros caracteres de la huella en mayúsculas (como el final del ID de reporte); sin huella, guion", () => {
+    expect(versionLabel("ab12cdef9876")).toBe("AB12CD");
+    expect(versionLabel(null)).toBe("—");
+    expect(versionLabel(undefined)).toBe("—");
+  });
+});
 
 describe("reportUrl", () => {
   it("arma la ruta de descarga", () => {

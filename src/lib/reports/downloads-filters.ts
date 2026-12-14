@@ -26,6 +26,11 @@ export function parseDownloadFilters(sp: Record<string, string | string[] | unde
   };
 }
 
+/** Página pedida acotada a la última que existe (1 si no hay filas): un `?pagina` fuera de rango no deja sin salida. */
+export function clampPage(page: number, total: number, size: number): number {
+  return Math.min(page, Math.max(1, Math.ceil(total / size)));
+}
+
 /** Fecha y hora en la Ciudad de México (es-MX). */
 export function formatMexicoDateTime(iso: string): string {
   return new Intl.DateTimeFormat("es-MX", { dateStyle: "medium", timeStyle: "short", timeZone: "America/Mexico_City" }).format(new Date(iso));

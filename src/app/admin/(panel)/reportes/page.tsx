@@ -1,10 +1,11 @@
 import Link from "next/link";
 import { ReportsTabs } from "@/components/reports/ReportsTabs";
+import { versionLabel } from "@/components/reports/report-links";
 import { adminRoutes } from "@/lib/admin/routes";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
 import { dayEndIso, dayStartIso } from "@/lib/inspections/activity-log";
-import { formatMexicoDateTime, parseDownloadFilters, DOWNLOADS_PAGE_SIZE } from "@/lib/reports/downloads-filters";
+import { clampPage, formatMexicoDateTime, parseDownloadFilters, DOWNLOADS_PAGE_SIZE } from "@/lib/reports/downloads-filters";
 import { createSessionClient } from "@/services/supabase/server";
 
 export const metadata = { title: "Descargas de reportes" };
@@ -20,7 +21,7 @@ export default async function ReportDownloadsPage({ searchParams }: { searchPara
   await requireStaff();
   const sb = await createSessionClient();
   const filters = parseDownloadFilters(await searchParams);
-  const from = (filters.page - 1) * DOWNLOADS_PAGE_SIZE;
+  let page = filters.page;
 
   // La RLS decide qué filas se ven: el admin todas; el técnico, las de sus proyectos.
   let rows: { id: number; inspection_id: string | null; project_id: string | null; user_id: string | null; language: string | null; format: string | null; data_hash: string | null; downloaded_at: string }[] = [];
@@ -32,21 +33,32 @@ export default async function ReportDownloadsPage({ searchParams }: { searchPara
   const inspections = new Map<string, string>();
 
   if (sb) {
-    let q = sb
-      .from("report_downloads")
-      .select("id, inspection_id, project_id, user_id, language, format, data_hash, downloaded_at", { count: "exact" })
-      .order("downloaded_at", { ascending: false })
-      .order("id", { ascending: false })
-      .range(from, from + DOWNLOADS_PAGE_SIZE - 1);
-    if (filters.project) q = q.eq("project_id", filters.project);
-    if (filters.user) q = q.eq("user_id", filters.user);
-    if (filters.from) q = q.gte("downloaded_at", dayStartIso(filters.from));
-    if (filters.to) q = q.lte("downloaded_at", dayEndIso(filters.to));
-    const [res, proj, who] = await Promise.all([
-      q,
+    const pageQuery = (n: number) => {
+      const from = (n - 1) * DOWNLOADS_PAGE_SIZE;
+      let q = sb
+        .from("report_downloads")
+        .select("id, inspection_id, project_id, user_id, language, format, data_hash, downloaded_at", { count: "exact" })
+        .order("downloaded_at", { ascending: false })
+        .order("id", { ascending: false })
+        .range(from, from + DOWNLOADS_PAGE_SIZE - 1);
+      if (filters.project) q = q.eq("project_id", filters.project);
+      if (filters.user) q = q.eq("user_id", filters.user);
+      if (filters.from) q = q.gte("downloaded_at", dayStartIso(filters.from));
+      if (filters.to) q = q.lte("downloaded_at", dayEndIso(filters.to));
+      return q;
+    };
+    const [firstTry, proj, who] = await Promise.all([
+      pageQuery(page),
       sb.from("projects").select("id, name").order("name").limit(500),
       sb.from("report_downloads").select("user_id").not("user_id", "is", null).order("downloaded_at", { ascending: false }).limit(2000),
     ]);
+    let res = firstTry;
+    // ?pagina fuera de rango (PostgREST responde 416, PGRST103, o una página vacía): se muestra la última que existe.
+    if (page > 1 && (res.error?.code === "PGRST103" || (!res.error && (res.data ?? []).length === 0))) {
+      const firstPage = await pageQuery(1);
+      page = clampPage(page, firstPage.count ?? 0, DOWNLOADS_PAGE_SIZE);
+      res = page === 1 ? firstPage : await pageQuery(page);
+    }
     if (res.error) loadError = true;
     rows = res.data ?? [];
     total = res.count ?? 0;
@@ -167,7 +179,7 @@ export default async function ReportDownloadsPage({ searchParams }: { searchPara
                   </td>
                   <td className="px-4 py-3 uppercase">{r.language ?? "—"}</td>
                   <td className="px-4 py-3">{(r.format && FORMAT_LABEL[r.format]) || r.format || "—"}</td>
-                  <td className="tabular px-4 py-3 font-mono text-xs text-foreground-muted">{r.data_hash?.slice(0, 6) ?? "—"}</td>
+                  <td className="tabular px-4 py-3 font-mono text-xs text-foreground-muted">{versionLabel(r.data_hash)}</td>
                 </tr>
               ))}
             </tbody>
@@ -177,16 +189,16 @@ export default async function ReportDownloadsPage({ searchParams }: { searchPara
 
       {total > DOWNLOADS_PAGE_SIZE && (
         <nav aria-label="Paginación" className="mt-4 flex items-center gap-4 text-sm">
-          {filters.page > 1 && (
-            <Link href={qs(filters.page - 1)} rel="prev" className="text-foreground-muted hover:text-foreground">
+          {page > 1 && (
+            <Link href={qs(page - 1)} rel="prev" className="text-foreground-muted hover:text-foreground">
               ← Anteriores
             </Link>
           )}
           <span className="text-xs text-foreground-subtle">
-            Página {filters.page} de {pages} · {total} descargas
+            Página {page} de {pages} · {total} descargas
           </span>
-          {filters.page < pages && (
-            <Link href={qs(filters.page + 1)} rel="next" className="text-accent-primary hover:text-telemetry-active">
+          {page < pages && (
+            <Link href={qs(page + 1)} rel="next" className="text-accent-primary hover:text-telemetry-active">
               Siguientes →
             </Link>
           )}

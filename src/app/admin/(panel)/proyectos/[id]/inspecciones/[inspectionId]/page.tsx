@@ -63,7 +63,11 @@ export default async function InspectionPage({
     const { data: allowed, error: accessError } = await sb.rpc("report_access", { p_inspection: inspectionId });
     canDownload = !accessError && allowed === true;
   }
-  const unconfirmed = approved ? unconfirmedNotice(data.findings.filter((f) => f.status === "detected").length) : null;
+  // El aviso es del reporte de palas: solo en inspecciones eólicas aprobadas.
+  const unconfirmed =
+    approved && inspection.kind === "wind_blade"
+      ? unconfirmedNotice(data.findings.filter((f) => f.status === "detected").length)
+      : null;
 
   return (
     <div>

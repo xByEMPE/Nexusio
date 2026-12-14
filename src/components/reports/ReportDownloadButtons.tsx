@@ -42,7 +42,8 @@ export function ReportDownloadButtons({ inspectionId, canDownload }: { inspectio
         a.click();
         a.remove();
       } finally {
-        URL.revokeObjectURL(url);
+        // Safari y Firefox pueden empezar la descarga después del click: revocar al momento la cortaría.
+        setTimeout(() => URL.revokeObjectURL(url), 30_000);
       }
     } catch {
       setError(ERROR_GENERIC);

@@ -162,6 +162,18 @@ describe("renderReportXlsx", () => {
     expect(rows.get("Coordenadas")![3]).toBeCloseTo(-94.993482, 5);
     expect(rows.get("Fecha de inspección")![2]).toBe("05/12/2026");
     expect(rows.get("Dron")![2]).toBe("DJI Matrice 4E");
+    // La fecha de generación va con su propio nombre: «Fecha del reporte» es la de inspección en el PDF.
+    expect(rows.get("Fecha de generación")![2]).toBe("14/12/2026");
+    expect(rows.has("Fecha del reporte")).toBe(false);
+  });
+
+  it("resumen en inglés: «Generation date» para la fecha de generación", async () => {
+    const ws = (await render(raw(three()), "en")).getWorksheet("Summary")!;
+    const labels: string[] = [];
+    ws.eachRow((row) => labels.push(String(row.getCell(1).value)));
+    expect(labels).toContain("Generation date");
+    expect(labels).toContain("Inspection date");
+    expect(labels).not.toContain("Report date");
   });
 
   it("0 daños: hojas válidas, solo encabezado", async () => {

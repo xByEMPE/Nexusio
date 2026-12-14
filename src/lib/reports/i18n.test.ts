@@ -60,6 +60,19 @@ describe("REPORT_TEXT", () => {
     expect(REPORT_TEXT.en.labels.untranslated).toBe("(untranslated)");
   });
 
+  it("conteo por pala «Daños: N» / «Damage findings: N»; Excel con «Fecha de generación»", () => {
+    expect(fill(REPORT_TEXT.es.blade.damagesDetected, { count: 3 })).toBe("Daños: 3");
+    expect(fill(REPORT_TEXT.en.blade.damagesDetected, { count: 3 })).toBe("Damage findings: 3");
+    expect(REPORT_TEXT.es.xlsx.generatedAt).toBe("Fecha de generación");
+    expect(REPORT_TEXT.en.xlsx.generatedAt).toBe("Generation date");
+  });
+
+  it("glosario: «Larguero» es «Spar cap» en inglés (igual que el diccionario de traducción)", () => {
+    const es = REPORT_TEXT.es.glossary.terms.findIndex((t) => t.term === "Larguero");
+    expect(es).toBeGreaterThanOrEqual(0);
+    expect(REPORT_TEXT.en.glossary.terms[es]!.term).toBe("Spar cap");
+  });
+
   it("introducción según las restricciones globales", () => {
     const vars = { date: "05/12/2026", turbine: "45", park: "Los Altos" };
     expect(fill(REPORT_TEXT.es.introduction.dateTurbine, vars)).toContain(

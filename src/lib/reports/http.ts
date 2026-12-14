@@ -30,14 +30,15 @@ export function contentDisposition(filename: string): string {
 
 /**
  * Destino de «Ver imagen completa»: el visor de la inspección con el daño (y su foto) seleccionado.
- * Personal de NEXUS (cualquier rol de plataforma) → `/admin`; cliente → `/portal`. Los visores leen
- * `dano` (id del daño) y `foto` (id de la captura); un daño sobre reconstrucción no lleva `foto`.
+ * Admin o técnico de NEXUS (los que entran a `/admin`) → `/admin`; cualquier otro (clientes, servicio) →
+ * `/portal`. Los visores leen `dano` (id del daño) y `foto` (id de la captura); un daño sobre reconstrucción
+ * no lleva `foto`.
  */
 export function danoTarget(
   finding: { id: string; project_id: string; inspection_id: string; capture_id: string | null },
   platformRole: string | null,
 ): string {
-  const area = platformRole ? "admin" : "portal";
+  const area = platformRole === "admin" || platformRole === "technician" ? "admin" : "portal";
   const q = new URLSearchParams({ dano: finding.id });
   if (finding.capture_id) q.set("foto", finding.capture_id);
   return `/${area}/proyectos/${finding.project_id}/inspecciones/${finding.inspection_id}/visor?${q.toString()}`;

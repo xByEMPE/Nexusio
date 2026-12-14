@@ -41,7 +41,8 @@ function buildSummary(ws: ExcelJS.Worksheet, model: ReportModel, t: ReportText) 
   if (lat !== null && lon !== null) ws.addRow([cellText(t.cover.coords), lat, lon]);
   else text(t.cover.coords, "—");
   text(t.cover.inspectionDate, model.inspectionDate);
-  text(t.header.reportDate, model.generatedAt);
+  // Fecha de generación con su propio nombre: en el PDF «Fecha del reporte» es la fecha de inspección.
+  text(t.xlsx.generatedAt, model.generatedAt);
   text(t.equipment.drone, model.drone ? droneName(model.drone) : "—");
   count(t.summary.totalDamages, model.totals.all);
   for (const sev of [1, 2, 3, 4, 5] as const) {

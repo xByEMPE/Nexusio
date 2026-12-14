@@ -1,4 +1,5 @@
 import { TranslationEditor } from "@/components/reports/TranslationEditor";
+import { versionLabel } from "@/components/reports/report-links";
 import { formatMexicoDateTime } from "@/lib/reports/downloads-filters";
 import { noteHash } from "@/lib/reports/hash";
 import { createSessionClient } from "@/services/supabase/server";
@@ -73,7 +74,7 @@ export async function InspectionReportSections({ inspectionId }: { inspectionId:
                       <td className="py-2 pr-4 uppercase">{d.language ?? "—"}</td>
                       <td className="py-2 pr-4">{(d.format && FORMAT_LABEL[d.format]) || d.format || "—"}</td>
                       <td className="py-2 pr-4 font-mono text-xs">
-                        {d.data_hash?.slice(0, 6) ?? "—"}
+                        {versionLabel(d.data_hash)}
                         {stale && <span className="ml-2 rounded-[2px] border border-signal-caution/60 px-1.5 py-0.5 font-sans text-signal-caution">desactualizada</span>}
                       </td>
                     </tr>
@@ -106,7 +107,8 @@ export async function InspectionReportSections({ inspectionId }: { inspectionId:
                     <p className="mt-1 whitespace-pre-wrap text-sm">{fresh ? fresh.text : <span className="text-foreground-muted">sin traducir</span>}</p>
                     <p className="mt-1 text-xs text-foreground-subtle">Origen: {state}</p>
                   </div>
-                  <TranslationEditor findingId={f.id} initialText={fresh?.text ?? ""} />
+                  {/* Con la huella en la key, el editor se reinicia si cambia el comentario o su traducción vigente. */}
+                  <TranslationEditor key={`${f.id}:${fresh?.source_hash ?? ""}`} findingId={f.id} initialText={fresh?.text ?? ""} />
                 </li>
               );
             })}
