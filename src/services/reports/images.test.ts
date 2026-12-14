@@ -1,7 +1,7 @@
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import type { RawMosaic } from "@/lib/reports/types";
-import { damageCrop, dziSource, fullImage, limit, stripWithMarkers, type ImageSource } from "./images";
+import { damageCrop, dziSource, fullImage, limit, stripImage, type ImageSource } from "./images";
 
 const gray = (w: number, h: number, c = 128) =>
   sharp({ create: { width: w, height: h, channels: 3, background: { r: c, g: c, b: c } } })
@@ -84,68 +84,52 @@ const mosaic = (o: Partial<RawMosaic>): RawMosaic => ({
   rootRowPx: null, tipRowPx: null, rootAtTop: null, mmPerPx: null, updatedAt: "", ...o,
 });
 
-describe("stripWithMarkers (DZI)", () => {
+describe("stripImage (DZI)", () => {
   it("con widthPx/heightPx nulos usa el tamaño completo del XML", async () => {
     // Imagen 3600x400 (horizontal), tile 512; objetivo 1800 -> nivel con 1800 de ancho.
     const dzi = `<Image TileSize="512" Overlap="0" Format="jpg"><Size Width="3600" Height="400"/></Image>`;
-    // maxLevel=12; nivel 11 = 1800x200 -> 4 teselas de 512 (la última 264)
     const files: Record<string, Buffer> = { "d/s.dzi": Buffer.from(dzi) };
     for (let c = 0; c < 4; c++) files[`d/s_files/11/${c}_0.jpg`] = await gray(c < 3 ? 512 : 264, 200, 190);
     const src: ImageSource = async (p) => files[p] ?? null;
     const m = mosaic({ format: "dzi", path: "d/s.dzi", rootRowPx: 0, tipRowPx: 3600 });
-    const out = await stripWithMarkers(src, m, [{ number: 1, radiusM: 10, face: null }], 40);
-    // radio 10/40 -> 25% de 1800 = 450 (con el tamaño del compuesto sería 50%)
-    expect(isRed(await pixel(out!, 450 + 10, 100))).toBe(true);
-    expect(isRed(await pixel(out!, 900, 100))).toBe(false);
+    const out = await stripImage(src, m);
+    const md = await sharp(out!).metadata();
+    expect([md.width, md.height]).toEqual([1800, 200]);
   });
 });
 
-describe("stripWithMarkers", () => {
-  it("tira vertical 400x8000 rootAtTop -> horizontal de 1800 de ancho, con marcador en su sitio", async () => {
+describe("stripImage", () => {
+  it("tira vertical 400x8000 rootAtTop -> horizontal de 1800 de ancho", async () => {
     const src = serve(await gray(400, 8000, 200));
     const m = mosaic({ widthPx: 400, heightPx: 8000, rootAtTop: true, rootRowPx: 0, tipRowPx: 8000 });
-    const out = await stripWithMarkers(src, m, [{ number: 1, radiusM: 25, face: "PS" }], 50);
+    const out = await stripImage(src, m);
     const md = await sharp(out!).metadata();
     expect(md.width).toBe(1800);
     expect(md.height).toBe(90);
-    // radio 25/50 -> mitad; PS en el centro vertical.
-    expect(isRed(await pixel(out!, 900 + 10, 45))).toBe(true);
-    expect(isRed(await pixel(out!, 100, 45))).toBe(false);
   });
-  it("rootAtTop=false invierte; LE arriba, TE abajo; radio nulo sin marcador; calibración ausente usa fracción", async () => {
-    const src = serve(await gray(8000, 400, 200)); // horizontal
-    const m = mosaic({ widthPx: 8000, heightPx: 400 });
-    const out = await stripWithMarkers(src, m, [
-      { number: 1, radiusM: 10, face: "LE" },
-      { number: 2, radiusM: 40, face: "TE" },
-      { number: 3, radiusM: null, face: "PS" },
-    ], 50);
-    const md = await sharp(out!).metadata();
-    expect([md.width, md.height]).toEqual([1800, 90]);
-    expect(isRed(await pixel(out!, 360 + 10, 14))).toBe(true);
-    expect(isRed(await pixel(out!, 1440 + 10, 76))).toBe(true);
-    // sin marcador para el 3 (centro vertical, lejos de los otros)
-    expect(isRed(await pixel(out!, 900, 45))).toBe(false);
-    const flipped = await stripWithMarkers(
-      serve(await gray(400, 8000, 200)),
-      mosaic({ widthPx: 400, heightPx: 8000, rootAtTop: false, rootRowPx: 8000, tipRowPx: 0 }),
-      [{ number: 1, radiusM: 10, face: null }], 50);
-    // raíz abajo -> tras rotar 90 queda a la izquierda; radio 10/50 -> x=360
-    expect(isRed(await pixel(flipped!, 360 + 10, 45))).toBe(true);
+  it("la tira sale sin marcadores", async () => {
+    const src = serve(await gray(300, 6000, 128));
+    const out = await stripImage(src, mosaic({ widthPx: 300, heightPx: 6000, rootAtTop: true }));
+    const { data, info } = await sharp(out!).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    let red = 0;
+    for (let i = 0; i < data.length; i += info.channels) {
+      if (data[i]! > 200 && data[i + 1]! < 80 && data[i + 2]! < 80) red++;
+    }
+    expect(red).toBe(0);
   });
-  it("orientación: raíz arriba -> izquierda, raíz abajo -> izquierda (contenido, no solo marcadores)", async () => {
+  it("orientación: raíz arriba -> izquierda, raíz abajo -> izquierda", async () => {
     // Tira vertical 300x6000: franja negra en la raíz (primeras 600 filas arriba), resto gris claro.
     const rootTop = await sharp({ create: { width: 300, height: 6000, channels: 3, background: { r: 220, g: 220, b: 220 } } })
       .composite([{ input: { create: { width: 300, height: 600, channels: 3, background: { r: 0, g: 0, b: 0 } } }, left: 0, top: 0 }])
       .jpeg()
       .toBuffer();
-    const a = await stripWithMarkers(serve(rootTop), mosaic({ widthPx: 300, heightPx: 6000, rootAtTop: true }), [], 50);
+    const a = await stripImage(serve(rootTop), mosaic({ widthPx: 300, heightPx: 6000, rootAtTop: true }));
     const ma = await sharp(a!).metadata();
     expect([ma.width, ma.height]).toEqual([1800, 90]);
     expect((await pixel(a!, 40, 45))[0] ?? 255).toBeLessThan(60);
     expect((await pixel(a!, 1760, 45))[0] ?? 0).toBeGreaterThan(180);
     const rootBottom = await sharp(rootTop).rotate(180).toBuffer();
-    const b = await stripWithMarkers(serve(rootBottom), mosaic({ widthPx: 300, heightPx: 6000, rootAtTop: false }), [], 50);
+    const b = await stripImage(serve(rootBottom), mosaic({ widthPx: 300, heightPx: 6000, rootAtTop: false }));
     expect((await pixel(b!, 40, 45))[0] ?? 255).toBeLessThan(60);
     expect((await pixel(b!, 1760, 45))[0] ?? 0).toBeGreaterThan(180);
   });
@@ -157,23 +141,16 @@ describe("stripWithMarkers", () => {
     const base = process.memoryUsage().rss;
     let peak = base;
     const timer = setInterval(() => { peak = Math.max(peak, process.memoryUsage().rss); }, 2);
-    const out = await stripWithMarkers(serve(big), mosaic({ widthPx: 1000, heightPx: 40000, rootAtTop: true, rootRowPx: 0, tipRowPx: 40000 }),
-      [{ number: 1, radiusM: 25, face: "PS" }], 50);
+    const out = await stripImage(serve(big), mosaic({ widthPx: 1000, heightPx: 40000, rootAtTop: true, rootRowPx: 0, tipRowPx: 40000 }));
     peak = Math.max(peak, process.memoryUsage().rss);
     clearInterval(timer);
     const md = await sharp(out!).metadata();
     expect([md.width, md.height]).toEqual([1800, 45]);
-    expect(isRed(await pixel(out!, 900 + 8, 22))).toBe(true);
     expect((peak - base) / 1048576).toBeLessThan(64);
   });
-  it("sin bladeLengthM no hay marcador; entrada mala -> null", async () => {
-    const src = serve(await gray(2000, 200, 200));
-    const out = await stripWithMarkers(src, mosaic({}), [{ number: 1, radiusM: 5, face: null }], null);
-    const { data } = await sharp(out!).removeAlpha().raw().toBuffer({ resolveWithObject: true });
-    expect(data.length).toBeGreaterThan(0);
-    expect(isRed(await pixel(out!, 100, 10))).toBe(false);
-    expect(await stripWithMarkers(serve(null), mosaic({}), [], 50)).toBeNull();
-    expect(await stripWithMarkers(serve(Buffer.from("zz")), mosaic({}), [], 50)).toBeNull();
+  it("entrada mala -> null", async () => {
+    expect(await stripImage(serve(null), mosaic({}))).toBeNull();
+    expect(await stripImage(serve(Buffer.from("zz")), mosaic({}))).toBeNull();
   });
 });
 

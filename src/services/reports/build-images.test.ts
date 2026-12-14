@@ -3,8 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/services/supabase/database.types";
 import { buildReportModel } from "@/lib/reports/model";
-import type { BladeSection, DamageEntry, Face, RawFinding, RawMosaic, ReportRaw } from "@/lib/reports/types";
-import { buildReportImages, mediaSource, MEDIA_TIMEOUT_MS, MOSAIC_TIMEOUT_MS, mosaicBand, sharedSource, stripMarkers } from "./build-images";
+import type { DamageEntry, Face, RawFinding, RawMosaic, ReportRaw } from "@/lib/reports/types";
+import { buildReportImages, mediaSource, MEDIA_TIMEOUT_MS, MOSAIC_TIMEOUT_MS, mosaicBand, sharedSource } from "./build-images";
 import { GENERATION_BUDGET_MS } from "./get-report";
 
 const gray = (w: number, h: number, c = 128) =>
@@ -40,28 +40,6 @@ function raw(findings: RawFinding[], mosaics: RawMosaic[] = []): ReportRaw {
   };
 }
 const opts = { lang: "es" as const, siteUrl: "https://x.test", generatedAt: new Date("2026-12-14T00:00:00Z"), reportCode: "R" };
-
-describe("stripMarkers", () => {
-  const section: BladeSection = {
-    blade: "A",
-    damages: [entry(1, "PS"), entry(2, "SS"), entry(3, "LE"), entry(4, "TE"), entry(5, null)],
-    strips: [],
-  };
-  const numbers = (face: Face) => stripMarkers(section, face).map((m) => m.number);
-
-  it("tira PS o SS: los de su cara más LE y TE (los bordes se ven de ambos lados)", () => {
-    expect(numbers("PS")).toEqual([1, 3, 4]);
-    expect(numbers("SS")).toEqual([2, 3, 4]);
-  });
-  it("tira sustituta LE o TE: solo los de esa cara", () => {
-    expect(numbers("LE")).toEqual([3]);
-    expect(numbers("TE")).toEqual([4]);
-  });
-  it("los daños sin cara no se marcan; el marcador lleva número, radio y cara", () => {
-    expect(stripMarkers(section, "PS")[0]).toEqual({ number: 1, radiusM: 1, face: "PS" });
-    for (const f of ["PS", "SS", "LE", "TE"] as Face[]) expect(numbers(f)).not.toContain(5);
-  });
-});
 
 describe("mosaicBand", () => {
   const region = { type: "box" as const, points: [[0.25, 0.5], [0.75, 0.51]] as [number, number][] };

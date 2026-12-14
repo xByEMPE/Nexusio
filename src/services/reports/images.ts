@@ -1,6 +1,6 @@
 import sharp, { type OverlayOptions } from "sharp";
 import { createLogger } from "@/lib/observability/logger";
-import type { Face, RawMosaic } from "@/lib/reports/types";
+import type { RawMosaic } from "@/lib/reports/types";
 
 const log = createLogger("api.request");
 const OPEN = { limitInputPixels: false, sequentialRead: true } as const;
@@ -130,24 +130,12 @@ export async function damageCrop(
   }
 }
 
-type Marker = { number: number; radiusM: number | null; face: Face | null };
-
-/** Tira horizontal (raíz a la izquierda, 1800 px de largo) con marcadores numerados por radio. */
-export async function stripWithMarkers(
-  src: ImageSource,
-  mosaic: RawMosaic,
-  markers: Marker[],
-  bladeLengthM: number | null,
-): Promise<Buffer | null> {
+/** Tira horizontal (raíz a la izquierda, 1800 px de largo), sin marcadores. */
+export async function stripImage(src: ImageSource, mosaic: RawMosaic): Promise<Buffer | null> {
   try {
     let raw: Buffer | null;
-    let fullW: number | null = null;
-    let fullH: number | null = null;
     if (mosaic.format === "dzi") {
-      const d = await dziCompose(src, mosaic.path, 1800);
-      raw = d?.buffer ?? null;
-      fullW = d?.width ?? null;
-      fullH = d?.height ?? null;
+      raw = (await dziCompose(src, mosaic.path, 1800))?.buffer ?? null;
     } else {
       raw = await read(src, mosaic.path);
     }
@@ -168,41 +156,11 @@ export async function stripWithMarkers(
     });
     if (vertical) pipeline = pipeline.rotate(rootAtTop ? 270 : 90);
     const oriented = await pipeline.png().toBuffer({ resolveWithObject: true });
-    const W = oriented.info.width, H = oriented.info.height;
-
-    // Largo del eje de la tira en las unidades de fila del mosaico.
-    const longMosaic = vertical
-      ? (mosaic.heightPx ?? fullH ?? m0.height)
-      : (mosaic.widthPx ?? fullW ?? m0.width);
-    const calibrated = mosaic.rootRowPx != null && mosaic.tipRowPx != null;
-
-    const circles: string[] = [];
-    for (const mk of markers) {
-      if (mk.radiusM == null || bladeLengthM == null || bladeLengthM <= 0) continue;
-      let frac: number;
-      if (calibrated) {
-        const row = mosaic.rootRowPx! + (mk.radiusM / bladeLengthM) * (mosaic.tipRowPx! - mosaic.rootRowPx!);
-        frac = vertical && !rootAtTop ? 1 - row / longMosaic : row / longMosaic;
-      } else {
-        frac = mk.radiusM / bladeLengthM;
-      }
-      frac = Math.min(1, Math.max(0, frac));
-      const cx = Math.min(W - 14, Math.max(14, frac * W));
-      const yFrac = mk.face === "LE" ? 0.15 : mk.face === "TE" ? 0.85 : 0.5;
-      const cy = Math.min(H - 14, Math.max(14, yFrac * H));
-      circles.push(
-        `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="14" fill="${RED}" stroke="#fff" stroke-width="1.5"/>` +
-          `<text x="${cx.toFixed(1)}" y="${(cy + 5).toFixed(1)}" font-family="sans-serif" font-size="15" font-weight="bold" fill="#fff" text-anchor="middle">${mk.number}</text>`,
-      );
-    }
-    let out = sharp(oriented.data);
-    if (circles.length) {
-      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}">${circles.join("")}</svg>`;
-      out = out.composite([{ input: Buffer.from(svg) }]);
-    }
-    return await out.jpeg({ quality: 85, chromaSubsampling: "4:4:4" }).toBuffer();
+    return await sharp(oriented.data)
+      .jpeg({ quality: 85, chromaSubsampling: "4:4:4" })
+      .toBuffer();
   } catch (e) {
-    warn("stripWithMarkers", mosaic.path, e);
+    warn("stripImage", mosaic.path, e);
     return null;
   }
 }

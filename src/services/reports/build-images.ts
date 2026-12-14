@@ -4,10 +4,10 @@ import sharp from "sharp";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createLogger } from "@/lib/observability/logger";
 import type { ReportImages } from "@/lib/reports/pdf/types";
-import type { BladeSection, DamageEntry, Face, RawFinding, RawMosaic, ReportModel } from "@/lib/reports/types";
+import type { DamageEntry, RawFinding, RawMosaic, ReportModel } from "@/lib/reports/types";
 import { MEDIA_BUCKET } from "@/services/inspections/deletion";
 import type { Database } from "@/services/supabase/database.types";
-import { damageCrop, FULL_MAX_PX, FULL_QUALITY, fullImage, limit, stripWithMarkers, type ImageSource } from "./images";
+import { damageCrop, FULL_MAX_PX, FULL_QUALITY, fullImage, limit, stripImage, type ImageSource } from "./images";
 import { withTimeout } from "./timeout";
 
 const log = createLogger("api.request");
@@ -22,7 +22,6 @@ const LOGO = path.join(process.cwd(), "public", "images", "email", "nexus-logo.p
 const COVER = path.join(process.cwd(), "public", "images", "reports", "portada.jpg");
 
 type Region = NonNullable<RawFinding["region"]>;
-type Marker = { number: number; radiusM: number | null; face: Face | null };
 
 /** Plazo por descarga de una foto (o vista previa) de Storage. */
 export const MEDIA_TIMEOUT_MS = 15_000;
@@ -74,18 +73,6 @@ export function mediaSource(
       return null;
     });
   };
-}
-
-/**
- * Marcadores de una tira: en PS/SS, los daños de su cara más los de LE y TE (los bordes se ven de ambos
- * lados); en una tira sustituta LE/TE, solo los de esa cara. Los daños sin cara no se marcan.
- */
-export function stripMarkers(section: Pick<BladeSection, "damages">, face: Face): Marker[] {
-  const shows = (f: Face | null) =>
-    f !== null && (f === face || ((face === "PS" || face === "SS") && (f === "LE" || f === "TE")));
-  return section.damages
-    .filter((d) => shows(d.face))
-    .map((d) => ({ number: d.number, radiusM: d.radiusM, face: d.face }));
 }
 
 /**
@@ -298,7 +285,7 @@ export async function buildReportImages(
 
   const entries = model.blades.flatMap((b) => b.damages);
   const strips = model.blades.flatMap((b) =>
-    b.strips.map((st) => ({ id: st.mosaic.id, mosaic: st.mosaic, markers: stripMarkers(b, st.face) })),
+    b.strips.map((st) => ({ id: st.mosaic.id, mosaic: st.mosaic })),
   );
 
   // Orden de trabajo: primero los daños en foto; luego mosaico por mosaico, sus daños y al final su tira. Con la cola
@@ -326,7 +313,7 @@ export async function buildReportImages(
   for (const st of strips) {
     mosaicTasks(st.mosaic.path).push(async () => {
       const img = await shared.use(st.mosaic.path, () =>
-        stripWithMarkers(shared.src, st.mosaic, st.markers, model.bladeLengthM),
+        stripImage(shared.src, st.mosaic),
       );
       stripOut.set(st.id, wanted(img));
     });
