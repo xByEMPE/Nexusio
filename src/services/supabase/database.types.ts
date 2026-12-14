@@ -331,14 +331,14 @@ isOneToOne: false
                   ]
                 },"inspection_reports": {
                   Row: {
-                    "data_hash": string | null,"format": string,"generated_at": string | null,"generated_by": string | null,"generating_since": string | null,"id": string,"inspection_id": string,"language": string,"last_translate_attempt_at": string | null,"project_id": string,"report_code": string | null,"size_bytes": number | null,"storage_path": string | null,"untranslated_count": number
+                    "data_hash": string | null,"format": string,"generated_at": string | null,"generated_by": string | null,"generating_since": string | null,"id": string,"inspection_id": string,"language": string,"last_translate_attempt_at": string | null,"missing_images": number,"project_id": string,"report_code": string | null,"size_bytes": number | null,"storage_path": string | null,"untranslated_count": number
                   }
                   ComputedFields: never
                   Insert: {
-                    "data_hash"?: string | null,"format": string,"generated_at"?: string | null,"generated_by"?: string | null,"generating_since"?: string | null,"id"?: string,"inspection_id": string,"language": string,"last_translate_attempt_at"?: string | null,"project_id": string,"report_code"?: string | null,"size_bytes"?: number | null,"storage_path"?: string | null,"untranslated_count"?: number
+                    "data_hash"?: string | null,"format": string,"generated_at"?: string | null,"generated_by"?: string | null,"generating_since"?: string | null,"id"?: string,"inspection_id": string,"language": string,"last_translate_attempt_at"?: string | null,"missing_images"?: number,"project_id": string,"report_code"?: string | null,"size_bytes"?: number | null,"storage_path"?: string | null,"untranslated_count"?: number
                   }
                   Update: {
-                    "data_hash"?: string | null,"format"?: string,"generated_at"?: string | null,"generated_by"?: string | null,"generating_since"?: string | null,"id"?: string,"inspection_id"?: string,"language"?: string,"last_translate_attempt_at"?: string | null,"project_id"?: string,"report_code"?: string | null,"size_bytes"?: number | null,"storage_path"?: string | null,"untranslated_count"?: number
+                    "data_hash"?: string | null,"format"?: string,"generated_at"?: string | null,"generated_by"?: string | null,"generating_since"?: string | null,"id"?: string,"inspection_id"?: string,"language"?: string,"last_translate_attempt_at"?: string | null,"missing_images"?: number,"project_id"?: string,"report_code"?: string | null,"size_bytes"?: number | null,"storage_path"?: string | null,"untranslated_count"?: number
                   }
                   Relationships: [
                     {

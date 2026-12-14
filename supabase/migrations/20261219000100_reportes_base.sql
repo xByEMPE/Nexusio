@@ -5,7 +5,7 @@
 -- ---- Drones (ficha técnica del equipo en el reporte) ------------------------------------------------------------
 create table public.drone_models (
   id uuid primary key default gen_random_uuid(),
-  name text not null unique,
+  name text not null,
   manufacturer text,
   sensor text,
   resolution_mp numeric,
@@ -17,6 +17,8 @@ create table public.drone_models (
   updated_at timestamptz not null default now(),
   updated_by uuid default auth.uid() references public.profiles (id) on delete set null
 );
+-- Un dron por nombre sin distinguir mayúsculas (el reporte lo busca con ilike).
+create unique index drone_models_name_key on public.drone_models (lower(name));
 create trigger drone_models_updated_at before update on public.drone_models
   for each row execute function private.set_updated_at();
 
@@ -66,11 +68,15 @@ create table public.report_settings (
 alter table public.report_settings enable row level security;
 revoke all on public.report_settings from anon, authenticated;
 
--- Cualquier cambio del diccionario deja el glosario de DeepL pendiente de sincronizar (conserva su id). Por fila:
--- un update o delete que RLS deja en 0 filas no lo marca.
+-- Un cambio en los TÉRMINOS del diccionario deja el glosario de DeepL pendiente de sincronizar (conserva su id): solo
+-- los términos van a DeepL; las frases se aplican en el servidor. Cuenta la fila antes o después del cambio (un término
+-- que pasa a frase sale del glosario). Por fila: un update o delete que RLS deja en 0 filas no lo marca.
 create or replace function private.mark_glossary_dirty() returns trigger
 language plpgsql security definer set search_path = '' as $$
 begin
+  if not ((tg_op <> 'INSERT' and old.kind = 'term') or (tg_op <> 'DELETE' and new.kind = 'term')) then
+    return null;
+  end if;
   insert into public.report_settings (key, value) values ('deepl_glossary', '{"id": null, "dirty": true}'::jsonb)
   on conflict (key) do update
     set value = jsonb_set(public.report_settings.value, '{dirty}', 'true'::jsonb, true), updated_at = now();
@@ -152,6 +158,8 @@ create table public.inspection_reports (
   generating_since timestamptz,
   last_translate_attempt_at timestamptz,
   untranslated_count int not null default 0,
+  -- Imágenes que debían salir y fallaron (descarga o proceso); con > 0 el archivo se regenera pasados 15 min.
+  missing_images int not null default 0,
   unique (inspection_id, language, format)
 );
 alter table public.inspection_reports enable row level security;

@@ -1,6 +1,6 @@
 begin;
 \ir helpers.psql
-select plan(68);
+select plan(78);
 
 select w ->> 'org_a' as org_a, w ->> 'project_a' as project_a, w ->> 'project_b' as project_b,
   w ->> 'inspection_a' as insp_a, w ->> 'inspection_b' as insp_b, w ->> 'capture_a' as cap_a,
@@ -196,6 +196,25 @@ select throws_ok($$insert into public.translation_glossary (source_es, target_en
 select throws_ok($$insert into public.translation_glossary (source_es, target_en, kind) values (' ala ', 'wing', 'term')$$,
   '23514', null, 'el glosario no guarda espacios al inicio o al final');
 
+-- Solo los términos van al glosario de DeepL: insertar, cambiar o borrar una frase no lo deja pendiente
+update public.report_settings set value = '{"id": "g-1", "dirty": false}'::jsonb where key = 'deepl_glossary';
+select tests.login_as(:'admin');
+select lives_ok($$insert into public.translation_glossary (source_es, target_en, kind) values ('Grieta en la raíz', 'Crack at the root', 'phrase')$$,
+  'personal inserta una frase');
+select is(tests.affected($$update public.translation_glossary set target_en = 'Root crack' where kind = 'phrase' and source_es = 'Grieta en la raíz'$$),
+  1::bigint, 'personal actualiza una frase');
+select is(tests.affected($$delete from public.translation_glossary where kind = 'phrase' and source_es = 'Grieta en la raíz'$$),
+  1::bigint, 'personal borra una frase');
+select tests.logout();
+select is((select (value ->> 'dirty')::boolean from public.report_settings where key = 'deepl_glossary'), false,
+  'frases: insert, update y delete no ensucian el glosario de DeepL');
+select tests.login_as(:'admin');
+select is(tests.affected($$update public.translation_glossary set kind = 'phrase' where kind = 'term' and source_es = 'adhesivo'$$),
+  1::bigint, 'personal convierte un término en frase');
+select tests.logout();
+select is((select (value ->> 'dirty')::boolean from public.report_settings where key = 'deepl_glossary'), true,
+  'un término que pasa a frase sí ensucia el glosario (sale del glosario de DeepL)');
+
 -- ---- drone_models ------------------------------------------------------------------------------------------------------
 select tests.login_as(:'mgr_a');
 select is((select resolution_mp from public.drone_models where name = 'DJI Matrice 4E'), 20::numeric, 'cliente lee drone_models (semilla)');
@@ -204,7 +223,14 @@ select tests.logout();
 
 select tests.login_as(:'tech_a');
 select lives_ok($$insert into public.drone_models (name, manufacturer) values ('DJI Matrice 400', 'DJI')$$, 'personal inserta en drone_models');
+select throws_ok($$insert into public.drone_models (name) values ('dji matrice 4e')$$, '23505', null,
+  'un dron por nombre, sin distinguir mayúsculas');
 select tests.logout();
+
+-- ---- inspection_reports.missing_images (imágenes que fallaron al generar; > 0 → se reintenta a los 15 min) ----------
+select col_type_is('public', 'inspection_reports', 'missing_images', 'integer', 'inspection_reports.missing_images es integer');
+select col_not_null('public', 'inspection_reports', 'missing_images', 'inspection_reports.missing_images no admite null');
+select col_default_is('public', 'inspection_reports', 'missing_images', '0', 'inspection_reports.missing_images vale 0 por omisión');
 
 -- ---- Storage ---------------------------------------------------------------------------------------------------------
 select is((select public from storage.buckets where id = 'inspection-reports'), false, 'bucket inspection-reports existe y es privado');
