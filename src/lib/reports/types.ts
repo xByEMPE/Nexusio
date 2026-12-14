@@ -74,3 +74,49 @@ export type ReportRaw = {
   /** Por id de daño. */
   translations: Record<string, { text: string; sourceHash: string }>;
 };
+
+export type DamageEntry = {
+  /** 1..n por pala. */
+  number: number;
+  findingId: string;
+  blade: BladeId | null;
+  face: Face | null;
+  typeLabel: string;
+  severity: 1 | 2 | 3 | 4 | 5;
+  radiusM: number | null;
+  lengthMm: number | null;
+  widthMm: number | null;
+  /** "" si vacío. */
+  comment: string;
+  commentUntranslated: boolean;
+  link: string;
+  finding: RawFinding;
+};
+
+export type BladeSection = {
+  blade: BladeId | null;
+  damages: DamageEntry[];
+  /** Máx 2. */
+  strips: { face: Face; mosaic: RawMosaic }[];
+};
+
+export type ReportModel = {
+  lang: ReportLanguage;
+  reportCode: string;
+  /** dd/mm/aaaa */
+  generatedAt: string;
+  /** dd/mm/aaaa */
+  inspectionDate: string;
+  park: ReportRaw["park"];
+  turbine: ReportRaw["turbine"];
+  /** "16.535302, -94.993482" */
+  coords: string | null;
+  bladesInspected: BladeId[];
+  drone: DroneSpec | null;
+  totals: {
+    all: number;
+    bySeverity: Record<1 | 2 | 3 | 4 | 5, number>;
+    byBlade: Record<BladeId, number>;
+  };
+  blades: BladeSection[];
+};
