@@ -207,36 +207,58 @@ describe("buildReportImages", () => {
   });
 
   it("mosaico por mosaico (sus daños y luego su tira): a lo sumo 3 mosaicos en memoria a la vez", async () => {
-    // 3 palas × PS/SS: 6 tiras, cada una con un daño sobre su mosaico.
+    // 3 palas × PS/SS: 6 tiras, cada una con un daño sobre su mosaico (orden de los daños: por id).
     const ms = (["A", "B", "C"] as const).flatMap((b) =>
       (["PS", "SS"] as const).map((f) => mosaic({ id: `${b}${f}`, blade: b, face: f, mmPerPx: 10 })),
     );
     const region = { type: "box" as const, points: [[0.2, 0.5], [0.8, 0.51]] as [number, number][] };
     const findings = ms.map((m) => finding({ id: `f${m.id}`, mosaicId: m.id, blade: m.blade, face: m.face, region }));
+    const img = await gray(200, 4000);
+    // La prueba decide cuándo llega cada mosaico: uno a la vez, y el siguiente solo cuando se soltó el anterior. Así
+    // el orden de los eventos no depende de cuánto tarda sharp.
     const events: string[] = [];
-    let resident = 0;
-    let maxResident = 0;
-    const src = vi.fn(async (p: string) => {
-      resident++;
-      maxResident = Math.max(maxResident, resident);
-      events.push(`load ${p}`);
-      return gray(200, 4000);
-    });
-    const onMosaicRelease = (p: string) => {
-      resident--;
-      events.push(`release ${p}`);
+    const pending = new Map<string, () => void>();
+    const src = vi.fn(
+      (p: string) =>
+        new Promise<Buffer | null>((res) => {
+          events.push(`load ${p}`);
+          pending.set(p, () => res(img));
+        }),
+    );
+    const until = async (what: string, cond: () => boolean) => {
+      const deadline = Date.now() + 2000;
+      while (!cond() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 1));
+      if (!cond()) throw new Error(`no llegó: ${what} (eventos: ${events.join(", ")})`);
     };
-    const out = await buildReportImages(buildReportModel(raw(findings, ms), opts), src, ms, { onMosaicRelease });
+    const built = buildReportImages(buildReportModel(raw(findings, ms), opts), src, ms, {
+      onMosaicRelease: (p) => events.push(`release ${p}`),
+    });
+    for (const m of ms) {
+      await until(`load ${m.path}`, () => pending.has(m.path));
+      pending.get(m.path)!();
+      await until(`release ${m.path}`, () => events.includes(`release ${m.path}`));
+    }
+    const out = await built;
     expect(Object.keys(out.strips).sort()).toEqual(ms.map((m) => m.id).sort());
     expect(Object.values(out.damages).every((d) => d.full && d.crop)).toBe(true);
     expect(out.missing).toBe(0);
-    // Cada mosaico se descarga una vez y se suelta una vez.
-    expect(src).toHaveBeenCalledTimes(6);
-    expect(events.filter((e) => e.startsWith("release"))).toHaveLength(6);
+    // Cada mosaico se descarga una vez y se suelta (al terminar su daño y su tira) antes de pedir el de dos más allá.
+    expect(events).toEqual([
+      "load m/APS.jpg", "load m/ASS.jpg",
+      "release m/APS.jpg", "load m/BPS.jpg",
+      "release m/ASS.jpg", "load m/BSS.jpg",
+      "release m/BPS.jpg", "load m/CPS.jpg",
+      "release m/BSS.jpg", "load m/CSS.jpg",
+      "release m/CPS.jpg",
+      "release m/CSS.jpg",
+    ]);
+    let resident = 0;
+    let maxResident = 0;
+    for (const e of events) {
+      resident += e.startsWith("load") ? 1 : -1;
+      maxResident = Math.max(maxResident, resident);
+    }
     expect(maxResident).toBeLessThanOrEqual(3);
-    // El primero se suelta antes de que se pida el cuarto.
-    expect(events.indexOf("release m/APS.jpg")).toBeGreaterThan(-1);
-    expect(events.indexOf("release m/APS.jpg")).toBeLessThan(events.indexOf("load m/BSS.jpg"));
   });
 
   it("señal abortada (plazo vencido): las descargas en curso dan null al momento y las de la cola no empiezan", async () => {
