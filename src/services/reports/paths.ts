@@ -9,9 +9,11 @@ export function reportFolder(projectId: string, inspectionId: string): string {
 }
 
 /**
- * Ruta de UNA versión del reporte: lleva los primeros 16 hex de su huella. Una subida tardía de otra versión cae en
- * su propia ruta y nunca pisa el archivo al que apunta la fila (`inspection_reports.storage_path`); el orquestador
- * borra la versión anterior al cambiar la fila, y lo que quede huérfano se borra con la inspección.
+ * Ruta de UNA generación del reporte: `reporte-{lang}-{huella16}-{nonce}.{formato}`, con los primeros 16 hex de su
+ * huella y un id de esa generación (`nonce`, 8 hex al azar). Una subida tardía, aunque sea de la misma huella (p. ej.
+ * con imágenes fallidas), cae en su propia ruta y nunca pisa el archivo al que apunta la fila
+ * (`inspection_reports.storage_path`); el orquestador borra la versión anterior al cambiar la fila, y lo que quede
+ * huérfano se borra con la inspección.
  */
 export function reportPath(
   projectId: string,
@@ -19,6 +21,7 @@ export function reportPath(
   lang: ReportLanguage,
   format: ReportFormat,
   hash: string,
+  nonce: string,
 ): string {
-  return `${reportFolder(projectId, inspectionId)}/reporte-${lang}-${hash.slice(0, 16)}.${format}`;
+  return `${reportFolder(projectId, inspectionId)}/reporte-${lang}-${hash.slice(0, 16)}-${nonce}.${format}`;
 }

@@ -178,10 +178,13 @@ const T0 = new Date("2026-12-14T18:00:00Z");
 const SITE = "https://nexus.test";
 /** Huella esperada: el `siteUrl` de los enlaces entra en ella. */
 const hashOf = (r: ReportRaw, lang: "es" | "en", untranslated: number) => reportHash(r, lang, untranslated, { siteUrl: SITE });
-/** Ruta de una versión del reporte: una por huella (16 hex), nunca una ruta fija. */
+/** Prefijo de las rutas de una huella: `reporte-{lang}-{huella16}-`; después va el id de 8 hex de cada generación. */
+const prefixOf = (hash: string, inspection = "i1", lang = "es") => `p1/${inspection}/reporte-${lang}-${hash.slice(0, 16)}-`;
+/** Ruta de una versión del reporte (huella + id de la generación), comparada por su prefijo. */
 const pathOf = (hash: string, inspection = "i1", lang = "es", format = "pdf") =>
-  `p1/${inspection}/reporte-${lang}-${hash.slice(0, 16)}.${format}`;
-const PDF_PATH = pathOf(hashOf(raw(), "es", 0));
+  expect.stringMatching(new RegExp(`^${prefixOf(hash, inspection, lang)}[0-9a-f]{8}\\.${format}$`));
+/** Una ruta concreta de la huella de `raw()` en español (para filas y archivos preparados a mano). */
+const PDF_PATH = `${prefixOf(hashOf(raw(), "es", 0))}0000abcd.pdf`;
 const tick = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const IMAGES: BuiltImages = { cover: null, logo: Buffer.from("logo"), damages: {}, strips: {}, missing: 0 };
 
@@ -191,6 +194,7 @@ function setup(opts: { raw?: ReportRaw | null; db?: ReturnType<typeof fakeDb>; s
   let current: ReportRaw | null = opts.raw === undefined ? raw() : opts.raw;
   let clock = T0;
   let n = 0;
+  let runs = 0;
   const models: ReportModel[] = [];
   const pdf = vi.fn(async (model: ReportModel, _images: ReportImages) => {
     models.push(model);
@@ -216,6 +220,8 @@ function setup(opts: { raw?: ReportRaw | null; db?: ReturnType<typeof fakeDb>; s
     sleep,
     // Cola propia por prueba (la del proceso es compartida).
     limiter: createLimiter(1),
+    // Id de cada generación: 8 hex en orden (00000001, 00000002…), determinista.
+    nonce: () => (++runs).toString(16).padStart(8, "0"),
   };
   return {
     db, storage, deps, pdf, xlsx, buildImages, sleep, models,
@@ -229,7 +235,7 @@ const input = (over: Partial<Parameters<typeof getReport>[0]> = {}) => ({
 });
 
 describe("getReport", () => {
-  it("primera llamada: genera, sube a la ruta de su huella y guarda la fila", async () => {
+  it("primera llamada: genera, sube a una ruta propia (huella + id de la generación) y guarda la fila", async () => {
     const s = setup();
     const out = await getReport(input(), s.deps);
 
@@ -240,10 +246,10 @@ describe("getReport", () => {
     expect(out.filename).toBe(`Reporte_${code}_ES.pdf`);
     expect(out.dataHash).toBe(hash);
     expect(out.projectId).toBe("p1");
-    expect(s.storage.uploads).toEqual([{ path: PDF_PATH, size: 5, contentType: "application/pdf" }]);
+    expect(s.storage.uploads).toEqual([{ path: pathOf(hash), size: 5, contentType: "application/pdf" }]);
     expect(s.db.report()).toMatchObject({
       id: out.reportId, inspection_id: "i1", project_id: "p1", language: "es", format: "pdf",
-      data_hash: hash, storage_path: PDF_PATH, report_code: code, size_bytes: 5,
+      data_hash: hash, storage_path: pathOf(hash), report_code: code, size_bytes: 5,
       generated_at: T0.toISOString(), generated_by: "u1", generating_since: null, untranslated_count: 0,
     });
     expect(s.models[0]!.reportCode).toBe(code);
@@ -295,8 +301,48 @@ describe("getReport", () => {
     const again = await getReport(input(), s.deps);
     expect(again.file.toString()).toBe("PDF-2");
     expect(s.pdf).toHaveBeenCalledTimes(2);
-    expect(s.storage.store.get(pathOf(g1.dataHash))?.toString()).toBe("PDF-1");
-    expect(s.db.report()!.storage_path).toBe(pathOf(g2.dataHash));
+    const g1Key = [...s.storage.store.keys()].find((k) => k.startsWith(prefixOf(g1.dataHash)))!;
+    expect(s.storage.store.get(g1Key)?.toString()).toBe("PDF-1");
+    expect(s.db.report()!.storage_path).toEqual(pathOf(g2.dataHash));
+  });
+
+  it("una subida tardía de la MISMA huella (con imágenes fallidas) no pisa la versión completa que se entrega", async () => {
+    const s = setup();
+    // G1: imágenes fallidas y subida que vence su plazo pero llega al servidor después.
+    s.buildImages.mockResolvedValueOnce({ ...IMAGES, missing: 2 });
+    let land!: () => void;
+    s.storage.upload.mockImplementationOnce(
+      (path: string, buf: Buffer) => new Promise<void>((res) => (land = () => (s.storage.store.set(path, Buffer.from(buf)), res()))),
+    );
+    const g1 = await getReport(input(), { ...s.deps, timeouts: { uploadMs: 20 } });
+    expect(g1.file.toString()).toBe("PDF-1");
+    // G2, mismos datos (misma huella) y todas las imágenes: sube y deja la fila con missing_images = 0.
+    const g2 = await getReport(input(), s.deps);
+    expect(g2.dataHash).toBe(g1.dataHash);
+    expect(g2.file.toString()).toBe("PDF-2");
+    expect(s.db.report()).toMatchObject({ data_hash: g2.dataHash, missing_images: 0 });
+    // Llega la subida de G1: cae en su propia ruta (otro id de generación).
+    land();
+    await tick(0);
+    const again = await getReport(input(), s.deps);
+    expect(again.file.toString()).toBe("PDF-2");
+    expect(s.pdf).toHaveBeenCalledTimes(2);
+    const keys = [...s.storage.store.keys()].filter((k) => k.startsWith(prefixOf(g1.dataHash)));
+    expect(keys).toHaveLength(2);
+    expect(s.storage.store.get(s.db.report()!.storage_path as string)?.toString()).toBe("PDF-2");
+  });
+
+  it("sin nonce inyectado: cada generación lleva un id nuevo de 8 hex", async () => {
+    const s = setup();
+    const deps = { ...s.deps, nonce: undefined };
+    s.buildImages.mockResolvedValueOnce({ ...IMAGES, missing: 1 });
+    await getReport(input(), deps);
+    s.setNow(new Date(T0.getTime() + 16 * 60_000));
+    await getReport(input(), deps);
+    const [a, b] = s.storage.uploads.map((u) => u.path);
+    expect(a).toEqual(pathOf(hashOf(raw(), "es", 0)));
+    expect(b).toEqual(pathOf(hashOf(raw(), "es", 0)));
+    expect(a).not.toBe(b);
   });
 
   it("borrar el archivo anterior falla: la descarga sigue bien y se registra", async () => {
@@ -313,7 +359,7 @@ describe("getReport", () => {
     } finally {
       logged.mockRestore();
     }
-    expect(s.db.report()!.storage_path).toBe(pathOf(hashOf(raw({ findings: [finding({ id: "f1", notes: "Erosión moderada" })] }), "es", 0)));
+    expect(s.db.report()!.storage_path).toEqual(pathOf(hashOf(raw({ findings: [finding({ id: "f1", notes: "Erosión moderada" })] }), "es", 0)));
   });
 
   it("lo guardado se lee de la ruta de la fila, nunca de una recalculada; sin ruta en la fila no hay guardado", async () => {
@@ -815,10 +861,14 @@ describe("getReport", () => {
       s.setNow(t16);
       expect((await getReport(input(), s.deps)).file.toString()).toBe("PDF-2");
       expect(s.db.report()).toMatchObject({ missing_images: 0, generated_at: t16.toISOString() });
-      // Misma huella, misma ruta: se reemplaza en su lugar y no hay archivo anterior que borrar.
-      expect(s.storage.uploads.map((u) => u.path)).toEqual([PDF_PATH, PDF_PATH]);
+      // Misma huella, otra generación: ruta nueva (otro id) y se borra la anterior.
+      const [first, second] = s.storage.uploads.map((u) => u.path);
+      expect([first, second]).toEqual([pathOf(hashOf(raw(), "es", 0)), pathOf(hashOf(raw(), "es", 0))]);
+      expect(first).not.toBe(second);
+      expect(s.db.report()!.storage_path).toBe(second);
       await tick(0);
-      expect(s.storage.remove).not.toHaveBeenCalled();
+      expect(s.storage.remove).toHaveBeenCalledWith(first);
+      expect([...s.storage.store.keys()]).toEqual([second]);
 
       // Sin imágenes fallidas vuelve a servirse siempre el guardado.
       s.setNow(new Date(T0.getTime() + 120 * 60_000));

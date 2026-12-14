@@ -68,7 +68,7 @@ describe("borrado activo (por defecto)", () => {
     expect(m.runDeletionStep).toHaveBeenCalledTimes(1);
   });
   it("el paso recibe removeReports: borra con la llave de servicio todo lo que hay bajo la carpeta de la inspección", async () => {
-    const names = ["reporte-en-00112233aabbccdd.xlsx", "reporte-es-0123456789abcdef.pdf", "reporte-es-fedcba9876543210.pdf"];
+    const names = ["reporte-en-00112233aabbccdd-1a2b3c4d.xlsx", "reporte-es-0123456789abcdef-1a2b3c4d.pdf", "reporte-es-fedcba9876543210-1a2b3c4d.pdf"];
     const list = vi.fn(async () => ({ data: names.map((name) => ({ name, id: `id-${name}` })), error: null }));
     const remove = vi.fn(async () => ({ data: [], error: null }));
     const storageFrom = vi.fn(() => ({ list, remove }));

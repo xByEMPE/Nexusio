@@ -59,12 +59,12 @@ function fakeService(
 }
 
 const OBJECTS = [
-  "p1/i1/reporte-es-0123456789abcdef.pdf",
+  "p1/i1/reporte-es-0123456789abcdef-1a2b3c4d.pdf",
   // Huérfano: una subida que venció su plazo y llegó después con otra huella.
-  "p1/i1/reporte-es-fedcba9876543210.pdf",
-  "p1/i1/reporte-en-00112233aabbccdd.xlsx",
+  "p1/i1/reporte-es-fedcba9876543210-1a2b3c4d.pdf",
+  "p1/i1/reporte-en-00112233aabbccdd-1a2b3c4d.xlsx",
   // Otra inspección del mismo proyecto: no se toca.
-  "p1/i2/reporte-es-0123456789abcdef.pdf",
+  "p1/i2/reporte-es-0123456789abcdef-1a2b3c4d.pdf",
 ];
 
 describe("removeReportFiles", () => {
@@ -74,11 +74,11 @@ describe("removeReportFiles", () => {
     expect(s.eq).toHaveBeenCalledWith("id", "i1");
     expect(s.lists[0]).toMatchObject({ bucket: "inspection-reports", prefix: "p1/i1", offset: 0, limit: 100 });
     expect(s.removed).toEqual([{ bucket: "inspection-reports", paths: OBJECTS.slice(0, 3).sort() }]);
-    expect([...s.objects]).toEqual(["p1/i2/reporte-es-0123456789abcdef.pdf"]);
+    expect([...s.objects]).toEqual(["p1/i2/reporte-es-0123456789abcdef-1a2b3c4d.pdf"]);
   });
 
   it("más de 100 objetos: lista por páginas de 100 y los borra todos", async () => {
-    const many = Array.from({ length: 230 }, (_, i) => `p1/i1/reporte-es-${String(i).padStart(16, "0")}.pdf`);
+    const many = Array.from({ length: 230 }, (_, i) => `p1/i1/reporte-es-${String(i).padStart(16, "0")}-1a2b3c4d.pdf`);
     const s = fakeService({ objects: many });
     await removeReportFiles(s.db, "i1");
     expect(s.lists.map((l) => l.offset)).toEqual([0, 100, 200]);

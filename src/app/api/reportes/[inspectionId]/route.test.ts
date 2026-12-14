@@ -157,7 +157,7 @@ describe("GET /api/reportes/[inspectionId]", () => {
   });
 
   it("cualquier otro error → 500 con cuerpo vacío (sin rutas ni detalles)", async () => {
-    vi.mocked(getReport).mockRejectedValueOnce(new Error("p1/i1/reporte-es.pdf: storage exploded"));
+    vi.mocked(getReport).mockRejectedValueOnce(new Error("p1/i1/reporte-es-0123456789abcdef-1a2b3c4d.pdf: storage exploded"));
     const res = await call(ID);
     expect(res.status).toBe(500);
     expect(await res.text()).toBe("");

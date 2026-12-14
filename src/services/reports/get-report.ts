@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createLogger } from "@/lib/observability/logger";
 import { noteHash, reportHash } from "@/lib/reports/hash";
@@ -110,6 +111,8 @@ export type ReportDeps = {
   timeouts?: { downloadMs?: number; generationMs?: number; queueMs?: number; uploadMs?: number };
   /** Huecos de generación del PDF; por defecto los del proceso (REPORTS_MAX_CONCURRENT, 1 si no se define). */
   limiter?: Limiter;
+  /** Id de cada generación para su ruta en Storage; por defecto 8 hex al azar (inyectable en pruebas). */
+  nonce?: () => string;
 };
 
 export type ReportInput = { inspectionId: string; lang: ReportLanguage; format: ReportFormat; userId: string };
@@ -142,6 +145,9 @@ const codePart = (s: string) => s.toUpperCase().replace(/\s+/g, "").replace(/[\\
 export function reportCode(park: string, turbine: string, hash: string): string {
   return [codePart(park), codePart(turbine), hash.slice(0, 6).toUpperCase()].filter(Boolean).join("-");
 }
+
+/** Id de una generación para su ruta en Storage: 8 hex al azar. */
+const newNonce = () => randomBytes(4).toString("hex");
 
 /** Procesos en curso por (inspección, idioma, formato): la segunda petición espera la misma promesa. */
 const inflight = new Map<string, Promise<ReportResult>>();
@@ -235,11 +241,11 @@ async function tryLock(db: SupabaseClient<Database>, id: string, now: Date): Pro
 /**
  * Entrega el reporte de una inspección aprobada: el guardado si su huella (datos + `siteUrl`) coincide y baja
  * a tiempo (con imágenes fallidas, solo durante 15 min); si no lo genera (el PDF, con hueco del proceso y espera de
- * 25 s; candado en memoria y en BD; plazo de 90 s), lo sube a la ruta de su huella, apunta la fila a ella y borra la
- * versión anterior; si la subida falla o pasa de su plazo (30–60 s según el tamaño), entrega el archivo sin tocar
- * la fila. En inglés, con comentarios pendientes, completa traducciones cuando no hay fila o cambió la huella (con
- * DeepL solo si no hubo intento en los últimos 15 min; si no, solo diccionario) o cuando toca el reintento de
- * 15 min; si no, usa las traducciones vigentes guardadas sin llamar a DeepL.
+ * 25 s; candado en memoria y en BD; plazo de 90 s), lo sube a una ruta propia de esa generación (huella + id), apunta
+ * la fila a ella y borra la versión anterior; si la subida falla o pasa de su plazo (30–60 s según el tamaño),
+ * entrega el archivo sin tocar la fila. En inglés, con comentarios pendientes, completa traducciones cuando no hay
+ * fila o cambió la huella (con DeepL solo si no hubo intento en los últimos 15 min; si no, solo diccionario) o
+ * cuando toca el reintento de 15 min; si no, usa las traducciones vigentes guardadas sin llamar a DeepL.
  */
 export async function getReport(input: ReportInput, deps: ReportDeps): Promise<ReportResult> {
   const { inspectionId, lang, format } = input;
@@ -310,8 +316,6 @@ export async function getReport(input: ReportInput, deps: ReportDeps): Promise<R
 
   const hash = reportHash(raw, lang, untranslated, hashExtra);
   const code = reportCode(raw.park.name, raw.turbine.name, hash);
-  // Una ruta por versión (huella): una subida tardía de otra versión nunca pisa la que apunta la fila.
-  const path = reportPath(projectId, inspectionId, lang, format, hash);
   const contentType = CONTENT_TYPES[format];
   const result = (file: Buffer, reportId: string): ReportResult => ({
     file,
@@ -391,6 +395,9 @@ export async function getReport(input: ReportInput, deps: ReportDeps): Promise<R
       if (file0) return result(file0, id);
       // Versión a la que apunta la fila antes de generar: se borra cuando la fila ya apunte a la nueva.
       const previous = current?.storage_path ?? null;
+      // Una ruta por generación (huella + id al azar): una subida tardía de otra generación, aunque sea de la misma
+      // huella, nunca pisa el archivo al que apunta la fila.
+      const path = reportPath(projectId, inspectionId, lang, format, hash, (deps.nonce ?? newNonce)());
 
       const started = Date.now();
       // Se aborta al vencer el plazo: las imágenes pendientes salen en null, las de la cola no se descargan y no se
@@ -459,6 +466,7 @@ export async function getReport(input: ReportInput, deps: ReportDeps): Promise<R
       if (!updated || updated.length === 0) {
         log.warn("reports.lock_lost", { inspectionId, lang, format });
       } else if (previous && previous !== path) {
+        // Siempre otra ruta (cada generación lleva su id); la comparación solo evita borrar la propia.
         // Mejor esfuerzo y sin esperar: si falla, queda huérfano (se borra con la inspección); nunca falla la
         // descarga.
         void Promise.resolve()
