@@ -5,9 +5,10 @@ import { reportHash } from "@/lib/reports/hash";
 import { renderReportPdf } from "@/lib/reports/pdf/render";
 import type { ReportImages } from "@/lib/reports/pdf/types";
 import type { RawFinding, ReportModel, ReportRaw } from "@/lib/reports/types";
-import { buildReportImages } from "./build-images";
+import { buildReportImages, mediaSource } from "./build-images";
 import type { Translator } from "./deepl";
-import { getReport, ReportBusy, ReportNotFound, type ReportDeps } from "./get-report";
+import { GENERATION_BUDGET_MS, getReport, LOCK_STALE_MS, ReportBusy, ReportNotFound, type ReportDeps } from "./get-report";
+import { TimeoutError } from "./timeout";
 
 type Row = Record<string, unknown>;
 
@@ -149,6 +150,9 @@ const raw = (over: Partial<ReportRaw> = {}): ReportRaw => ({
 });
 
 const T0 = new Date("2026-12-14T18:00:00Z");
+const SITE = "https://nexus.test";
+/** Huella esperada: el `siteUrl` de los enlaces entra en ella. */
+const hashOf = (r: ReportRaw, lang: "es" | "en", untranslated: number) => reportHash(r, lang, untranslated, { siteUrl: SITE });
 const PDF_PATH = "p1/i1/reporte-es.pdf";
 const IMAGES: ReportImages = { cover: null, logo: Buffer.from("logo"), damages: {}, strips: {} };
 
@@ -174,7 +178,7 @@ function setup(opts: { raw?: ReportRaw | null; db?: ReturnType<typeof fakeDb>; s
     storage,
     media: async () => null,
     translator: opts.translator ?? null,
-    siteUrl: "https://nexus.test",
+    siteUrl: SITE,
     now: () => clock,
     render: { pdf: pdf as unknown as ReportDeps["render"]["pdf"], xlsx },
     buildImages,
@@ -197,7 +201,7 @@ describe("getReport", () => {
     const s = setup();
     const out = await getReport(input(), s.deps);
 
-    const hash = reportHash(raw(), "es", 0);
+    const hash = hashOf(raw(), "es", 0);
     const code = `PARQUEX-T01-${hash.slice(0, 6).toUpperCase()}`;
     expect(out.file.toString()).toBe("PDF-1");
     expect(out.contentType).toBe("application/pdf");
@@ -274,6 +278,18 @@ describe("getReport", () => {
     expect(s.models[0]!.blades[0]!.damages[0]!.link).toBe("https://nexus.test/r/dano/f1");
   });
 
+  it("cambiar SITE_URL regenera (los enlaces del archivo cambian); solo la diagonal final no", async () => {
+    const s = setup();
+    const a = await getReport(input(), s.deps);
+    const same = await getReport(input(), { ...s.deps, siteUrl: `${SITE}/` });
+    expect(same.dataHash).toBe(a.dataHash);
+    expect(s.pdf).toHaveBeenCalledTimes(1);
+    const b = await getReport(input(), { ...s.deps, siteUrl: "https://otro.test" });
+    expect(b.dataHash).not.toBe(a.dataHash);
+    expect(s.pdf).toHaveBeenCalledTimes(2);
+    expect(s.models[1]!.blades[0]!.damages[0]!.link).toBe("https://otro.test/r/dano/f1");
+  });
+
   it("loadReportRaw null → ReportNotFound sin tocar Storage", async () => {
     const s = setup({ raw: null });
     await expect(getReport(input(), s.deps)).rejects.toBeInstanceOf(ReportNotFound);
@@ -288,7 +304,7 @@ describe("getReport", () => {
       const s = setup({ raw: enRaw() });
       const first = await getReport(input({ lang: "en" }), s.deps);
       expect(s.db.report()).toMatchObject({ untranslated_count: 1, last_translate_attempt_at: T0.toISOString() });
-      expect(first.dataHash).toBe(reportHash(enRaw(), "en", 1));
+      expect(first.dataHash).toBe(hashOf(enRaw(), "en", 1));
       expect(s.models[0]!.blades[0]!.damages[0]!.commentUntranslated).toBe(true);
       const glossaryReads = s.db.reads.translation_glossary ?? 0;
       expect(glossaryReads).toBe(1);
@@ -366,9 +382,76 @@ describe("getReport", () => {
     it("el español no depende de las traducciones", async () => {
       const s = setup({ raw: enRaw() });
       const out = await getReport(input(), s.deps);
-      expect(out.dataHash).toBe(reportHash(enRaw(), "es", 0));
+      expect(out.dataHash).toBe(hashOf(enRaw(), "es", 0));
       expect(s.db.reads.finding_translations ?? 0).toBe(0);
       expect(s.db.report()!.last_translate_attempt_at).toBeNull();
+    });
+
+    it("descargas EN simultáneas (PDF y Excel): una sola llamada a DeepL", async () => {
+      const translator: Translator = {
+        translate: vi.fn(async (t: string[]) => t.map((x) => `EN:${x}`)),
+        syncGlossary: vi.fn(async () => "g"),
+      };
+      const s = setup({ raw: enRaw(), translator });
+      const [a, b, c] = await Promise.all([
+        getReport(input({ lang: "en" }), s.deps),
+        getReport(input({ lang: "en", userId: "u2" }), s.deps),
+        getReport(input({ lang: "en", format: "xlsx" }), s.deps),
+      ]);
+      expect(translator.translate).toHaveBeenCalledTimes(1);
+      expect(s.pdf).toHaveBeenCalledTimes(1);
+      expect(s.xlsx).toHaveBeenCalledTimes(1);
+      expect(b.file.equals(a.file)).toBe(true);
+      expect(c.contentType).toMatch(/spreadsheetml/);
+      // Cada formato registra su intento en su propia fila.
+      expect(s.db.tables.inspection_reports.map((r) => r.last_translate_attempt_at)).toEqual([T0.toISOString(), T0.toISOString()]);
+    });
+
+    it("el intento de traducción queda registrado aunque falle la generación: DeepL no se repite antes de 15 min", async () => {
+      const translator: Translator = {
+        translate: vi.fn(async () => {
+          throw new Error("DeepL caído");
+        }),
+        syncGlossary: vi.fn(async () => "g"),
+      };
+      const s = setup({ raw: enRaw(), translator });
+      s.pdf.mockRejectedValueOnce(new Error("render roto"));
+      await expect(getReport(input({ lang: "en" }), s.deps)).rejects.toThrow("render roto");
+      expect(translator.translate).toHaveBeenCalledTimes(1);
+      expect(s.db.report()).toMatchObject({ last_translate_attempt_at: T0.toISOString(), data_hash: null });
+
+      // A los 5 min no hay archivo (la huella «cambió»): se genera solo con diccionario, sin DeepL.
+      s.setNow(new Date(T0.getTime() + 5 * 60_000));
+      const out = await getReport(input({ lang: "en" }), s.deps);
+      expect(out.file.toString()).toBe("PDF-1");
+      expect(translator.translate).toHaveBeenCalledTimes(1);
+      expect(s.db.report()).toMatchObject({ untranslated_count: 1, last_translate_attempt_at: T0.toISOString() });
+
+      s.setNow(new Date(T0.getTime() + 16 * 60_000));
+      await getReport(input({ lang: "en" }), s.deps);
+      expect(translator.translate).toHaveBeenCalledTimes(2);
+    });
+
+    it("datos cambiados dentro de los 15 min: el diccionario sí traduce la nota nueva, DeepL espera", async () => {
+      const translator: Translator = {
+        translate: vi.fn(async () => {
+          throw new Error("DeepL caído");
+        }),
+        syncGlossary: vi.fn(async () => "g"),
+      };
+      const db = fakeDb();
+      db.tables.translation_glossary.push({ source_es: "Perdida de guardapolvo", target_en: "Dust boot missing", kind: "phrase" });
+      const s = setup({ raw: enRaw(), translator, db });
+      await getReport(input({ lang: "en" }), s.deps);
+      expect(s.db.report()!.untranslated_count).toBe(1);
+
+      s.setNow(new Date(T0.getTime() + 5 * 60_000));
+      s.setRaw(raw({ findings: [finding({ id: "f1", notes: "nota sin diccionario" }), finding({ id: "f2", notes: "Pérdida de guardapolvo" })] }));
+      await getReport(input({ lang: "en" }), s.deps);
+      expect(translator.translate).toHaveBeenCalledTimes(1);
+      const f2 = s.models[1]!.blades[0]!.damages.find((d) => d.findingId === "f2")!;
+      expect(f2.comment).toBe("Dust boot missing");
+      expect(s.db.report()).toMatchObject({ untranslated_count: 1, last_translate_attempt_at: T0.toISOString() });
     });
   });
 
@@ -383,7 +466,7 @@ describe("getReport", () => {
     it("otro proceso genera: espera en intervalos de 1 s y entrega su archivo sin render", async () => {
       const db = fakeDb({ reports: [fresh()] });
       const s = setup({ db });
-      const hash = reportHash(raw(), "es", 0);
+      const hash = hashOf(raw(), "es", 0);
       s.sleep.mockImplementation(async () => {
         if (s.sleep.mock.calls.length === 3) {
           Object.assign(db.report()!, { data_hash: hash, storage_path: PDF_PATH, generating_since: null });
@@ -463,6 +546,69 @@ describe("getReport", () => {
       });
       await expect(getReport(input(), s.deps)).rejects.toThrow("render roto");
       expect(s.db.report()!.generating_since).toBe("2099-01-01T00:00:00.000Z");
+    });
+  });
+
+  describe("plazos", () => {
+    it("el plazo de generación es menor que la caducidad del candado", () => {
+      expect(GENERATION_BUDGET_MS).toBe(90_000);
+      expect(GENERATION_BUDGET_MS).toBeLessThan(LOCK_STALE_MS);
+    });
+
+    it("una descarga de imagen que se cuelga: la generación termina con la imagen en null", async () => {
+      const s = setup();
+      const hanging = {
+        storage: { from: () => ({ download: () => new Promise(() => {}) }) },
+      } as unknown as SupabaseClient<Database>;
+      let seen: ReportImages | null = null;
+      const out = await getReport(input(), {
+        ...s.deps,
+        media: mediaSource(hanging, { timeoutMs: 20 }),
+        buildImages: buildReportImages,
+        render: {
+          ...s.deps.render,
+          pdf: async (_m, images) => {
+            seen = images;
+            return Buffer.from("PDF-img");
+          },
+        },
+      });
+      expect(out.file.toString()).toBe("PDF-img");
+      expect(seen!.damages.f1).toEqual({ full: null, crop: null });
+      expect(s.db.report()!.generating_since).toBeNull();
+    });
+
+    it("el reporte guardado no baja a tiempo: cuenta como ausente y se regenera", async () => {
+      const s = setup();
+      await getReport(input(), s.deps);
+      s.storage.download.mockImplementation(() => new Promise(() => {}));
+      const out = await getReport(input(), { ...s.deps, timeouts: { downloadMs: 20 } });
+      expect(out.file.toString()).toBe("PDF-2");
+      expect(s.pdf).toHaveBeenCalledTimes(2);
+    });
+
+    it("la generación pasa de su plazo: falla, libera el candado y nunca sube el archivo tardío", async () => {
+      const s = setup();
+      s.pdf.mockImplementationOnce(async () => {
+        await new Promise((r) => setTimeout(r, 80));
+        return Buffer.from("PDF-tarde");
+      });
+      await expect(getReport(input(), { ...s.deps, timeouts: { generationMs: 20 } })).rejects.toBeInstanceOf(TimeoutError);
+      expect(s.db.report()!.generating_since).toBeNull();
+      await new Promise((r) => setTimeout(r, 120));
+      expect(s.storage.uploads).toEqual([]);
+      expect(s.db.report()!.data_hash).toBeNull();
+    });
+
+    it("al terminar, si otro proceso ya tomó el candado: entrega el archivo pero no toca la fila", async () => {
+      const s = setup();
+      s.pdf.mockImplementationOnce(async () => {
+        s.db.report()!.generating_since = "2099-01-01T00:00:00.000Z";
+        return Buffer.from("PDF-mio");
+      });
+      const out = await getReport(input(), s.deps);
+      expect(out.file.toString()).toBe("PDF-mio");
+      expect(s.db.report()).toMatchObject({ generating_since: "2099-01-01T00:00:00.000Z", data_hash: null });
     });
   });
 

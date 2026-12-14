@@ -33,7 +33,7 @@ function fakeDb(data: Record<string, unknown>) {
 }
 
 const inspection = {
-  id: "i1", project_id: "p1", asset_id: "a1", status: "approved", deleting_at: null,
+  id: "i1", project_id: "p1", asset_id: "a1", kind: "wind_blade", status: "approved", deleting_at: null,
   inspected_at: "2026-12-05T15:00:00Z", created_at: "2026-12-01T00:00:00Z", pilot_name: "Ana",
   drone_model: " dji matrice 4e ", blade_length_m: 58.7, updated_at: "2026-12-06T00:00:00Z",
   asset_lat: 16.1, asset_lon: -94.1,
@@ -113,7 +113,9 @@ describe("loadReportRaw", () => {
     expect(raw!.translations).toEqual({});
   });
 
-  it("inspección no aprobada, en borrado o inexistente → null", async () => {
+  it("inspección no aprobada, en borrado, que no es de palas o inexistente → null", async () => {
+    expect(await loadReportRaw(fakeDb({ ...base(), inspections: { ...inspection, kind: "solar" } }).db, "i1")).toBeNull();
+    expect(await loadReportRaw(fakeDb({ ...base(), inspections: { ...inspection, kind: "transmission" } }).db, "i1")).toBeNull();
     expect(await loadReportRaw(fakeDb({ ...base(), inspections: { ...inspection, status: "in_review" } }).db, "i1")).toBeNull();
     expect(await loadReportRaw(fakeDb({ ...base(), inspections: { ...inspection, deleting_at: "2026-12-07T00:00:00Z" } }).db, "i1")).toBeNull();
     expect(await loadReportRaw(fakeDb({ ...base(), inspections: null }).db, "i1")).toBeNull();

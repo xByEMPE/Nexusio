@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/Button";
 import { TextInput } from "@/components/assessment/fields";
 import { PasswordInput } from "@/components/ui/PasswordInput";
 import { resolveLoginDestination } from "@/app/admin/login/actions";
+import { safeNext } from "@/lib/auth/safe-next";
 import { getBrowserClient } from "@/services/supabase/browser";
 
 /**
@@ -41,7 +42,8 @@ export function LoginForm({ area, next }: { area: "admin" | "portal"; next?: str
       setError("Esta cuenta no tiene acceso.");
       return;
     }
-    router.replace(next ?? dest.path);
+    // Defensa en profundidad: aunque la página ya validó `next`, solo se aceptan rutas internas.
+    router.replace(next ? safeNext(next, dest.path) : dest.path);
     router.refresh();
   };
 

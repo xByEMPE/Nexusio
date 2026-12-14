@@ -11,6 +11,7 @@ import { buildReportImages, mediaSource } from "./build-images";
 import { deeplFromEnv, type Translator } from "./deepl";
 import type { ImageSource } from "./images";
 import { loadReportRaw } from "./load";
+import { withTimeout, TimeoutError } from "./timeout";
 import { ensureTranslations } from "./translations";
 
 const log = createLogger("api.request");
@@ -26,7 +27,14 @@ export const CONTENT_TYPES: Record<ReportFormat, string> = {
 /** Reintento de traducción de comentarios pendientes: como máximo cada 15 min. */
 const RETRY_TRANSLATE_MS = 15 * 60_000;
 /** Un candado de generación más viejo que esto se da por abandonado. */
-const LOCK_STALE_MS = 120_000;
+export const LOCK_STALE_MS = 120_000;
+/**
+ * Plazo de la generación (imágenes + render + subida), menor que la caducidad del candado: así nadie toma
+ * el candado de un proceso que sigue trabajando.
+ */
+export const GENERATION_BUDGET_MS = 90_000;
+/** Plazo de la descarga del reporte guardado; si se agota, cuenta como «no está» y se regenera. */
+export const DOWNLOAD_TIMEOUT_MS = 15_000;
 /** Espera por el candado de otro proceso: intervalos de 1 s hasta 60 s. */
 const POLL_MS = 1000;
 const MAX_POLLS = 60;
@@ -68,6 +76,8 @@ export type ReportDeps = {
   loadRaw?: (db: SupabaseClient<Database>, inspectionId: string) => Promise<ReportRaw | null>;
   /** Por defecto `setTimeout` (inyectable en pruebas). */
   sleep?: (ms: number) => Promise<void>;
+  /** Plazos (por defecto DOWNLOAD_TIMEOUT_MS y GENERATION_BUDGET_MS); inyectables en pruebas. */
+  timeouts?: { downloadMs?: number; generationMs?: number };
 };
 
 export type ReportInput = { inspectionId: string; lang: ReportLanguage; format: ReportFormat; userId: string };
@@ -106,7 +116,31 @@ export function reportPath(projectId: string, inspectionId: string, lang: Report
 /** Procesos en curso por (inspección, idioma, formato): la segunda petición espera la misma promesa. */
 const inflight = new Map<string, Promise<ReportResult>>();
 
+type Translated = Awaited<ReturnType<typeof ensureTranslations>>;
+/**
+ * Traducciones en curso por inspección (las traducciones son por daño, no por formato): descargas EN
+ * simultáneas, en PDF o Excel, comparten una sola llamada a DeepL.
+ */
+const translating = new Map<string, Promise<Translated>>();
+
+/** Clave: `${inspección}:full|dictionary` (un intento solo con diccionario no sustituye a uno con DeepL). */
+function translateOnce(key: string, run: () => Promise<Translated>): Promise<Translated> {
+  const pending = translating.get(key);
+  if (pending) return pending;
+  const p = run().finally(() => translating.delete(key));
+  translating.set(key, p);
+  return p;
+}
+
 const withNotes = (findings: RawFinding[]) => findings.filter((f) => f.notes?.trim());
+
+/** Mensaje de un error de JS o de PostgREST/Storage (objetos con `message`). */
+const messageOf = (e: unknown): string =>
+  e instanceof Error
+    ? e.message
+    : typeof (e as { message?: unknown } | null)?.message === "string"
+      ? (e as { message: string }).message
+      : String(e);
 
 /** Traducciones vigentes guardadas (hash del comentario actual), sin llamar a DeepL. */
 async function storedTranslations(
@@ -162,40 +196,78 @@ async function tryLock(db: SupabaseClient<Database>, id: string, now: Date): Pro
 }
 
 /**
- * Entrega el reporte de una inspección aprobada: el guardado si su huella coincide con los datos actuales,
- * si no lo genera (candado en memoria y en BD), lo sube reemplazando al anterior y actualiza la fila.
- * En inglés completa traducciones (diccionario + DeepL) cuando no hay fila, cambió la huella o toca el
- * reintento de pendientes (cada 15 min); si no, usa las traducciones vigentes guardadas sin llamar a DeepL.
+ * Entrega el reporte de una inspección aprobada: el guardado si su huella (datos + `siteUrl`) coincide y baja
+ * a tiempo; si no lo genera (candado en memoria y en BD, plazo de 90 s), lo sube reemplazando al anterior y
+ * actualiza la fila. En inglés, con comentarios pendientes, completa traducciones cuando no hay fila o cambió
+ * la huella (con DeepL solo si no hubo intento en los últimos 15 min; si no, solo diccionario) o cuando toca
+ * el reintento de 15 min; si no, usa las traducciones vigentes guardadas sin llamar a DeepL.
  */
 export async function getReport(input: ReportInput, deps: ReportDeps): Promise<ReportResult> {
   const { inspectionId, lang, format } = input;
   const { db } = deps;
   const now = deps.now();
+  const siteUrl = deps.siteUrl.trim().replace(/\/+$/, "");
+  // Los enlaces «Ver imagen completa» llevan el dominio: si cambia SITE_URL, el archivo guardado ya no sirve.
+  const hashExtra = { siteUrl };
+  const downloadMs = deps.timeouts?.downloadMs ?? DOWNLOAD_TIMEOUT_MS;
+  const budgetMs = deps.timeouts?.generationMs ?? GENERATION_BUDGET_MS;
 
   const base = await (deps.loadRaw ?? loadReportRaw)(db, inspectionId);
   if (!base) throw new ReportNotFound();
   const projectId = base.inspection.projectId;
   const row = await readRow(db, inspectionId, lang, format);
 
+  let rowId: string | null = row?.id ?? null;
+  /** La fila (inspección, idioma, formato) debe existir para registrar el intento y tomar el candado. */
+  const ensureRow = async (): Promise<string> => {
+    if (rowId) return rowId;
+    const { error } = await db
+      .from("inspection_reports")
+      .upsert(
+        { inspection_id: inspectionId, project_id: projectId, language: lang, format },
+        { onConflict: "inspection_id,language,format", ignoreDuplicates: true },
+      );
+    if (error) throw error;
+    rowId = (await readRow(db, inspectionId, lang, format))?.id ?? null;
+    if (!rowId) throw new Error("No se pudo crear la fila del reporte");
+    return rowId;
+  };
+
   let raw: ReportRaw = { ...base, translations: {} };
   let untranslated = 0;
-  let attempted = false;
   if (lang === "en") {
     raw = { ...base, translations: await storedTranslations(db, base.findings) };
     untranslated = withNotes(base.findings).filter((f) => !raw.translations[f.id]).length;
-    const retryDue =
-      row !== null &&
-      row.untranslated_count > 0 &&
-      (!row.last_translate_attempt_at || Date.parse(row.last_translate_attempt_at) <= now.getTime() - RETRY_TRANSLATE_MS);
-    if (!row || row.data_hash !== reportHash(raw, "en", untranslated) || retryDue) {
-      const t = await ensureTranslations(inspectionId, base.findings, { db, translator: deps.translator, now });
+    // DeepL como máximo cada 15 min por (inspección, en, formato). Dentro de ese plazo, si cambiaron los datos,
+    // solo el diccionario (sin DeepL); fuera de él, intento completo con el traductor configurado.
+    const last = row?.last_translate_attempt_at ? Date.parse(row.last_translate_attempt_at) : null;
+    const throttled = last !== null && last > now.getTime() - RETRY_TRANSLATE_MS;
+    const changed = !row || row.data_hash !== reportHash(raw, "en", untranslated, hashExtra);
+    if (untranslated > 0 && (changed || !throttled)) {
+      const translator = throttled ? null : deps.translator;
+      const t = await translateOnce(`${inspectionId}:${throttled ? "dictionary" : "full"}`, () =>
+        ensureTranslations(inspectionId, base.findings, { db, translator, now }),
+      );
       raw = { ...base, translations: t.translations };
       untranslated = t.untranslatedCount;
-      attempted = true;
+      if (!throttled) {
+        // El intento queda registrado en cuanto ocurre, aunque luego falle la generación: el siguiente
+        // reintento espera sus 15 min. Un fallo al registrarlo no impide la descarga.
+        try {
+          const id = await ensureRow();
+          const { error } = await db
+            .from("inspection_reports")
+            .update({ last_translate_attempt_at: now.toISOString() })
+            .eq("id", id);
+          if (error) throw error;
+        } catch (e) {
+          log.warn("reports.mark_attempt_failed", { inspectionId, lang, format, message: messageOf(e) });
+        }
+      }
     }
   }
 
-  const hash = reportHash(raw, lang, untranslated);
+  const hash = reportHash(raw, lang, untranslated, hashExtra);
   const code = reportCode(raw.park.name, raw.turbine.name, hash);
   const path = reportPath(projectId, inspectionId, lang, format);
   const contentType = CONTENT_TYPES[format];
@@ -208,67 +280,63 @@ export async function getReport(input: ReportInput, deps: ReportDeps): Promise<R
     projectId,
   });
 
-  /** Archivo guardado con esta misma huella, si sigue en Storage. */
-  const cached = async (r: Row | null): Promise<Buffer | null> =>
-    r && r.data_hash === hash ? deps.storage.download(r.storage_path ?? path) : null;
-
-  /** Se entrega uno ya generado: si hubo intento de traducción, se registra igual (reintento cada 15 min). */
-  const serve = async (file: Buffer, rowId: string) => {
-    if (attempted) {
-      const { error } = await db.from("inspection_reports").update({ last_translate_attempt_at: now.toISOString() }).eq("id", rowId);
-      if (error) log.warn("reports.mark_attempt_failed", { inspectionId, lang, format, message: error.message });
-    }
-    return result(file, rowId);
+  /** Archivo guardado con esta misma huella, si sigue en Storage y baja a tiempo (si no, se regenera). */
+  const cached = async (r: Row | null): Promise<Buffer | null> => {
+    if (!r || r.data_hash !== hash) return null;
+    const p = r.storage_path ?? path;
+    return withTimeout(
+      deps.storage.download(p).catch(() => null),
+      downloadMs,
+      () => {
+        log.warn("reports.cache_download_timeout", { inspectionId, lang, format, ms: downloadMs });
+        return null;
+      },
+    );
   };
 
   const hit = await cached(row);
-  if (hit && row) return serve(hit, row.id);
+  if (hit && row) return result(hit, row.id);
 
   const generate = async (): Promise<ReportResult> => {
-    // La fila debe existir para poder tomar el candado.
-    let rowId = row?.id ?? null;
-    if (!rowId) {
-      const { error } = await db
-        .from("inspection_reports")
-        .upsert(
-          { inspection_id: inspectionId, project_id: projectId, language: lang, format },
-          { onConflict: "inspection_id,language,format", ignoreDuplicates: true },
-        );
-      if (error) throw error;
-      rowId = (await readRow(db, inspectionId, lang, format))?.id ?? null;
-      if (!rowId) throw new Error("No se pudo crear la fila del reporte");
-    }
+    const id = await ensureRow();
 
     const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-    let stamp = await tryLock(db, rowId, deps.now());
+    let stamp = await tryLock(db, id, deps.now());
     for (let i = 0; !stamp && i < MAX_POLLS; i++) {
       // Otro proceso lo está generando: se espera a que deje el archivo con esta huella.
       await sleep(POLL_MS);
-      const file = await cached(await readRowById(db, rowId));
-      if (file) return serve(file, rowId);
-      stamp = await tryLock(db, rowId, deps.now());
+      const file = await cached(await readRowById(db, id));
+      if (file) return result(file, id);
+      stamp = await tryLock(db, id, deps.now());
     }
     if (!stamp) throw new ReportBusy();
 
     let done = false;
     try {
       // Pudo terminarlo otro proceso entre la primera lectura y el candado.
-      const file0 = await cached(await readRowById(db, rowId));
-      if (file0) return await serve(file0, rowId);
+      const file0 = await cached(await readRowById(db, id));
+      if (file0) return result(file0, id);
 
       const started = Date.now();
-      const model = buildReportModel(raw, {
-        lang,
-        siteUrl: deps.siteUrl.trim().replace(/\/+$/, ""),
-        generatedAt: deps.now(),
-        reportCode: code,
+      let expired = false;
+      const work = async (): Promise<Buffer> => {
+        const model = buildReportModel(raw, { lang, siteUrl, generatedAt: deps.now(), reportCode: code });
+        const out =
+          format === "pdf"
+            ? await deps.render.pdf(model, await deps.buildImages(model, deps.media, raw.mosaics))
+            : await deps.render.xlsx(model);
+        // Vencido el plazo el candado ya se liberó: no se sube nada (otro proceso puede estar generando).
+        if (expired) throw new TimeoutError("Generación del reporte", budgetMs);
+        await deps.storage.upload(path, out, contentType);
+        return out;
+      };
+      const file = await withTimeout(work(), budgetMs, () => {
+        expired = true;
+        throw new TimeoutError("Generación del reporte", budgetMs);
       });
-      const file =
-        format === "pdf"
-          ? await deps.render.pdf(model, await deps.buildImages(model, deps.media, raw.mosaics))
-          : await deps.render.xlsx(model);
-      await deps.storage.upload(path, file, contentType);
-      const { error } = await db
+
+      // Solo con su propio candado: si caducó y lo tomó otro proceso, no se toca la fila (la actualiza él).
+      const { data: updated, error } = await db
         .from("inspection_reports")
         .update({
           data_hash: hash,
@@ -279,13 +347,17 @@ export async function getReport(input: ReportInput, deps: ReportDeps): Promise<R
           generated_by: input.userId,
           generating_since: null,
           untranslated_count: untranslated,
-          ...(attempted ? { last_translate_attempt_at: now.toISOString() } : {}),
         })
-        .eq("id", rowId);
+        .eq("id", id)
+        .eq("generating_since", stamp)
+        .select("id");
       if (error) throw error;
       done = true;
+      if (!updated || updated.length === 0) {
+        log.warn("reports.lock_lost", { inspectionId, lang, format });
+      }
       log.info("reports.generated", { inspectionId, lang, format, bytes: file.length, ms: Date.now() - started, untranslated });
-      return result(file, rowId);
+      return result(file, id);
     } finally {
       if (!done) {
         // Solo libera su propio candado (si caducó y lo tomó otro proceso, no lo toca). Un fallo aquí no
@@ -294,11 +366,11 @@ export async function getReport(input: ReportInput, deps: ReportDeps): Promise<R
           const { error } = await db
             .from("inspection_reports")
             .update({ generating_since: null })
-            .eq("id", rowId)
+            .eq("id", id)
             .eq("generating_since", stamp);
           if (error) throw error;
         } catch (e) {
-          log.warn("reports.unlock_failed", { inspectionId, lang, format, message: (e as { message?: string }).message ?? String(e) });
+          log.warn("reports.unlock_failed", { inspectionId, lang, format, message: messageOf(e) });
         }
       }
     }
@@ -318,7 +390,7 @@ export function reportStorage(db: SupabaseClient<Database>): ReportStorage {
   return {
     async download(p) {
       try {
-        const { data, error } = await bucket().download(p);
+        const { data, error } = await bucket().download(p, {}, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
         if (error || !data) return null;
         return Buffer.from(await data.arrayBuffer());
       } catch {

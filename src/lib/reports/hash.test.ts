@@ -1,6 +1,8 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { canonicalJson, noteHash, normalizeNote, reportHash } from "./hash";
 import type { ReportRaw } from "./types";
+import { REPORT_TEMPLATE_VERSION } from "./version";
 
 function makeRaw(): ReportRaw {
   return {
@@ -85,5 +87,15 @@ describe("reportHash", () => {
     const a = makeRaw();
     expect(reportHash(a, "es", 2)).toBe(reportHash(a, "es", 0));
     expect(reportHash(a, "en", 2)).not.toBe(reportHash(a, "en", 0));
+  });
+
+  it("extra (p. ej. siteUrl) cambia la huella; sin extra la carga es la de siempre", () => {
+    const a = makeRaw();
+    const legacy = createHash("sha256")
+      .update(canonicalJson({ v: REPORT_TEMPLATE_VERSION, lang: "es", raw: { ...a, translations: {} }, untranslatedCount: 0 }))
+      .digest("hex");
+    expect(reportHash(a, "es", 0)).toBe(legacy);
+    expect(reportHash(a, "es", 0, { siteUrl: "https://a.test" })).not.toBe(reportHash(a, "es", 0, { siteUrl: "https://b.test" }));
+    expect(reportHash(a, "es", 0, { siteUrl: "https://a.test" })).not.toBe(legacy);
   });
 });

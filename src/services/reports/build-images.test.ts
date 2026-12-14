@@ -164,4 +164,12 @@ describe("mediaSource", () => {
     const d = db({ data: null, error: new Error("Object not found") });
     expect(await mediaSource(d.client)("x")).toBeNull();
   });
+  it("pasa una señal de corte a Storage y, si la descarga se cuelga, devuelve null al vencer el plazo", async () => {
+    const download = vi.fn((_p: string, _o: unknown, _params: { signal?: AbortSignal }) => new Promise(() => {}));
+    const client = { storage: { from: () => ({ download }) } } as unknown as SupabaseClient<Database>;
+    const started = Date.now();
+    expect(await mediaSource(client, { timeoutMs: 30 })("o/p/i/c/preview.jpg")).toBeNull();
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(download.mock.calls[0]![2].signal).toBeInstanceOf(AbortSignal);
+  });
 });

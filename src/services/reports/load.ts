@@ -26,7 +26,8 @@ const severity = (n: number) => Math.min(5, Math.max(1, Math.round(n))) as RawFi
 
 /**
  * Datos crudos del reporte de una inspección, leídos con el cliente de SERVICIO (sin RLS: quien llama ya
- * verificó el permiso). null si la inspección no existe, no está aprobada o se está borrando. Solo entran
+ * verificó el permiso). null si la inspección no existe, no es de palas (`wind_blade`), no está aprobada o se
+ * está borrando. Solo entran
  * los daños `confirmed`; pala y cara salen de `blade_captures` (daño en foto) o del mosaico (daño en
  * reconstrucción). Mosaicos del reporte: `blade_strip` RGB. Listas ordenadas por id (huella estable).
  * `translations` va vacío: lo llena el orquestador.
@@ -35,12 +36,13 @@ export async function loadReportRaw(db: SupabaseClient<Database>, inspectionId: 
   const { data: insp, error } = await db
     .from("inspections")
     .select(
-      "id, project_id, asset_id, status, deleting_at, inspected_at, created_at, pilot_name, drone_model, blade_length_m, updated_at, asset_lat, asset_lon",
+      "id, project_id, asset_id, kind, status, deleting_at, inspected_at, created_at, pilot_name, drone_model, blade_length_m, updated_at, asset_lat, asset_lon",
     )
     .eq("id", inspectionId)
     .maybeSingle();
   if (error) throw error;
-  if (!insp || insp.status !== "approved" || insp.deleting_at) return null;
+  // El reporte es de palas: solo inspecciones de aerogenerador.
+  if (!insp || insp.kind !== "wind_blade" || insp.status !== "approved" || insp.deleting_at) return null;
 
   const droneName = insp.drone_model?.trim() ?? "";
   const [assetRes, specRes, findingsRes, mosaicsRes, droneRes] = await Promise.all([

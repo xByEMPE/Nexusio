@@ -35,13 +35,22 @@ export function noteHash(notes: string): string {
   return createHash("sha256").update(normalizeNote(notes)).digest("hex");
 }
 
-/** Huella de los datos que determinan el contenido del reporte; decide si se regenera. */
-export function reportHash(raw: ReportRaw, lang: ReportLanguage, untranslatedCount: number): string {
+/**
+ * Huella de los datos que determinan el contenido del reporte; decide si se regenera. `extra` añade otros
+ * valores que el archivo muestra (p. ej. el `siteUrl` de los enlaces); sin `extra` la huella no cambia.
+ */
+export function reportHash(
+  raw: ReportRaw,
+  lang: ReportLanguage,
+  untranslatedCount: number,
+  extra?: Record<string, string | number | boolean | null>,
+): string {
   const payload = {
     v: REPORT_TEMPLATE_VERSION,
     lang,
     raw: lang === "es" ? { ...raw, translations: {} } : raw,
     untranslatedCount: lang === "es" ? 0 : untranslatedCount,
+    extra,
   };
   return createHash("sha256").update(canonicalJson(payload)).digest("hex");
 }

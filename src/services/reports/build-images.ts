@@ -8,6 +8,7 @@ import type { BladeSection, DamageEntry, Face, RawFinding, RawMosaic, ReportMode
 import { MEDIA_BUCKET } from "@/services/inspections/deletion";
 import type { Database } from "@/services/supabase/database.types";
 import { damageCrop, fullImage, limit, stripWithMarkers, type ImageSource } from "./images";
+import { withTimeout } from "./timeout";
 
 const log = createLogger("api.request");
 const OPEN = { limitInputPixels: false, sequentialRead: true } as const;
@@ -23,19 +24,30 @@ const COVER = path.join(process.cwd(), "public", "images", "reports", "portada.j
 type Region = NonNullable<RawFinding["region"]>;
 type Marker = { number: number; radiusM: number | null; face: Face | null };
 
+/** Plazo por descarga de una imagen de Storage. */
+export const MEDIA_TIMEOUT_MS = 15_000;
+
 /**
  * Lee del bucket privado `inspection-media` (fotos, vistas previas, mosaicos y teselas DZI viven todos ahí)
- * con el cliente de SERVICIO. Cualquier error (404, red) → null: el reporte muestra «Imagen no disponible».
+ * con el cliente de SERVICIO. Cualquier error (404, red) o una descarga que pase de `timeoutMs` → null: el
+ * reporte muestra «Imagen no disponible». La señal corta la petición HTTP; la carrera garantiza el plazo.
  */
-export function mediaSource(db: SupabaseClient<Database>): ImageSource {
-  return async (p) => {
-    try {
-      const { data, error } = await db.storage.from(MEDIA_BUCKET).download(p);
-      if (error || !data) return null;
-      return Buffer.from(await data.arrayBuffer());
-    } catch {
+export function mediaSource(db: SupabaseClient<Database>, opts: { timeoutMs?: number } = {}): ImageSource {
+  const ms = opts.timeoutMs ?? MEDIA_TIMEOUT_MS;
+  return (p) => {
+    const fetchOne = async (): Promise<Buffer | null> => {
+      try {
+        const { data, error } = await db.storage.from(MEDIA_BUCKET).download(p, {}, { signal: AbortSignal.timeout(ms) });
+        if (error || !data) return null;
+        return Buffer.from(await data.arrayBuffer());
+      } catch {
+        return null;
+      }
+    };
+    return withTimeout(fetchOne(), ms, () => {
+      log.warn("reports.image_failed", { fn: "mediaSource", path: p, error: `timeout ${ms} ms` });
       return null;
-    }
+    });
   };
 }
 

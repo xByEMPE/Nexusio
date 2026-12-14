@@ -19,7 +19,7 @@ export function parseReportQuery(params: URLSearchParams): { lang: ReportLanguag
 export function contentDisposition(filename: string): string {
   const ascii = filename
     .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "")
+    .replace(/[\u0300-\u036f]/g, "")
     .replace(/[^A-Za-z0-9._-]/g, "_");
   const encoded = encodeURIComponent(filename).replace(
     /['()*]/g,
