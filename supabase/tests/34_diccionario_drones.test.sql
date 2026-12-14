@@ -1,6 +1,6 @@
 begin;
 \ir helpers.psql
-select plan(21);
+select plan(22);
 
 select w ->> 'project_a' as project_a, w ->> 'project_b' as project_b, w ->> 'inspection_a' as insp_a,
   w ->> 'inspection_b' as insp_b, w ->> 'admin' as admin, w ->> 'tech_b' as tech_b
@@ -12,6 +12,9 @@ select is(private.normalize_drone_name('DJI'), 'dji', '«DJI» solo no pierde el
 select is(private.normalize_drone_name(E'Matrice\t350  RTK + Zenmuse H30T'), 'matrice 350 rtk + zenmuse h30t',
   'colapsa tabuladores y rachas de espacios');
 select is(private.normalize_drone_name('djimatrice'), 'djimatrice', 'solo quita «dji » con espacio');
+
+select ok(exists (select 1 from pg_proc where oid = 'private.normalize_drone_name(text)'::regprocedure
+  and exists (select 1 from unnest(proconfig) c where c like 'search_path=%')), 'normalize_drone_name fija search_path');
 
 -- ---- Semilla -----------------------------------------------------------------------------------------------------------
 select is((select array_agg(name order by name) from public.drone_models),

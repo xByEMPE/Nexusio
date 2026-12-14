@@ -4,6 +4,7 @@ import { TranslationEditor } from "@/components/reports/TranslationEditor";
 import { adminRoutes } from "@/lib/admin/routes";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
+import { createLogger } from "@/lib/observability/logger";
 import { clampPage } from "@/lib/reports/downloads-filters";
 import { noteHash } from "@/lib/reports/hash";
 import { SEVERITY_COLORS, SEVERITY_DARK_TEXT } from "@/lib/reports/i18n";
@@ -11,6 +12,8 @@ import { parseTranslationFilters, type TranslationFilters } from "@/lib/reports/
 import { oneOrNull } from "@/services/inspections/viewer-data";
 import { loadTranslationQueue, TRANSLATION_FINDINGS_CAP, TRANSLATIONS_PAGE_SIZE, type TranslationRow } from "@/services/reports/translation-queue";
 import { createSessionClient } from "@/services/supabase/server";
+
+const log = createLogger("api.request");
 
 export const metadata = { title: "Traducciones de reportes" };
 export const dynamic = "force-dynamic";
@@ -87,7 +90,8 @@ export default async function ReportTranslationsPage({ searchParams }: { searchP
     if (!loadError) {
       try {
         queue = await loadTranslationQueue(sb, filters);
-      } catch {
+      } catch (e) {
+        log.error("translations.queue_failed", { message: e instanceof Error ? e.message : String(e) });
         loadError = true;
       }
     }

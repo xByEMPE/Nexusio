@@ -4,7 +4,7 @@
 -- ---- Normalización del nombre (gemela de la función TS del reporte) ---------------------------------------------------
 -- 1) cada racha de espacios en blanco pasa a un espacio, 2) sin espacio inicial ni final, 3) minúsculas, 4) sin prefijo «dji ».
 create or replace function private.normalize_drone_name(p text) returns text
-language sql immutable as $$
+language sql immutable set search_path = '' as $$
   select regexp_replace(lower(regexp_replace(regexp_replace(p, '[ \t\n\r\f\v]+', ' ', 'g'), '^ | $', '', 'g')), '^dji ', '')
 $$;
 revoke execute on function private.normalize_drone_name(text) from public, anon;
@@ -48,13 +48,16 @@ create trigger drone_models_propagate_rename after update of name on public.dron
 --   enterprise.dji.com/matrice-350-rtk/specs
 --   enterprise.dji.com/matrice-400/specs
 
--- La semilla anterior «DJI Matrice 4E» pasa a la ficha de «Matrice 4E» (cámara tele media).
-update public.drone_models set
-  name = 'Matrice 4E', manufacturer = 'DJI', sensor = 'CMOS 1/1.3"', resolution_mp = 48, aperture = 'f/2.8',
-  shutter = '2–1/8000 s', focal = '70 mm equiv.',
-  notes_es = 'Cámara tele media. Además: gran angular 4/3" de 20 MP (24 mm) y teleobjetivo 1/1.5" de 48 MP (168 mm).',
-  notes_en = 'Medium tele camera. Also: 4/3" 20 MP wide camera (24 mm) and 1/1.5" 48 MP telephoto (168 mm).'
-where name_key = 'matrice 4e';
+-- La semilla anterior «DJI Matrice 4E» pasa a la ficha de «Matrice 4E» (cámara tele media): si la fila existe se renombra
+-- (el trigger propaga el nombre); si no existiera, se crea.
+insert into public.drone_models (name, manufacturer, sensor, resolution_mp, aperture, shutter, focal, notes_es, notes_en)
+values ('Matrice 4E', 'DJI', 'CMOS 1/1.3"', 48, 'f/2.8', '2–1/8000 s', '70 mm equiv.',
+  'Cámara tele media. Además: gran angular 4/3" de 20 MP (24 mm) y teleobjetivo 1/1.5" de 48 MP (168 mm).',
+  'Medium tele camera. Also: 4/3" 20 MP wide camera (24 mm) and 1/1.5" 48 MP telephoto (168 mm).')
+on conflict (name_key) do update set
+  name = excluded.name, manufacturer = excluded.manufacturer, sensor = excluded.sensor,
+  resolution_mp = excluded.resolution_mp, aperture = excluded.aperture, shutter = excluded.shutter,
+  focal = excluded.focal, notes_es = excluded.notes_es, notes_en = excluded.notes_en;
 
 -- Cámara integrada
 insert into public.drone_models (name, manufacturer, sensor, resolution_mp, aperture, shutter, focal, notes_es, notes_en)
