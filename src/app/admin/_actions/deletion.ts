@@ -13,6 +13,7 @@ import { deleteEnabled } from "@/lib/inspections/flag";
 import { dbErrorMessage, requireAdminAction } from "@/lib/inspections/admin-action";
 import { MEDIA_BUCKET } from "@/services/inspections/deletion";
 import { runDeletionStep, type FlowDeps } from "@/services/inspections/deletion-flow";
+import { removeReportFiles } from "@/services/reports/cleanup";
 import { createServiceClient, createSessionClient } from "@/services/supabase/server";
 
 export type PreviewResult = { ok: true; preview: DeletionPreview } | { ok: false; message: string };
@@ -80,6 +81,7 @@ async function step(
     removeObjects: (paths) => svc.storage.from(MEDIA_BUCKET).remove(paths),
     finishOne: (iid) => sb.rpc("finish_inspection_delete", { p_inspection_id: iid }) as never,
     deleteProjectRow: (pid, r) => sb.rpc("delete_project_row", { p_project_id: pid, ...(r ? { p_reason: r } : {}) }) as never,
+    removeReports: (iid) => removeReportFiles(svc, iid),
     mapError: (e, fb) => dbErrorMessage(e, fb, "delete"),
   };
 

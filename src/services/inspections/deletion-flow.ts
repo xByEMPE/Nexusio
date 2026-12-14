@@ -14,6 +14,11 @@ export type FlowDeps = {
   removeObjects: (paths: string[]) => Promise<{ error?: { message?: string; statusCode?: string | number } | null; data?: unknown }>;
   finishOne: (id: string) => Rpc<{ status: string }>;
   deleteProjectRow: (id: string, reason: string | null) => Rpc<{ status: string }>;
+  /**
+   * Borra los archivos de reporte generados de la inspección (otro bucket, regenerables). Se llama antes de cerrar
+   * sus filas; un fallo no detiene el borrado.
+   */
+  removeReports?: (inspectionId: string) => Promise<void>;
   mapError: (error: DbError, fallback: string) => string;
   sleep?: (ms: number) => Promise<void>;
   /** Presupuesto de tiempo de cada llamada (por omisión ~40 s), reloj y concurrencia inyectables. */
@@ -85,6 +90,12 @@ export async function runDeletionStep(
       },
       remove: (paths) => deps.removeObjects(paths),
       finish: async () => {
+        // Reportes generados: con la inspección aún en la base; si fallan quedan huérfanos, no bloquean.
+        try {
+          await deps.removeReports?.(id);
+        } catch {
+          // Quien lo implementa ya registra el fallo.
+        }
         const { data, error } = await deps.finishOne(id);
         if (error || !data) throw error ?? new Error("finish");
         return data;

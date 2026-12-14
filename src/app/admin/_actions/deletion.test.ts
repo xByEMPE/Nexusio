@@ -67,6 +67,22 @@ describe("borrado activo (por defecto)", () => {
     expect(r).toEqual({ ok: true, done: true });
     expect(m.runDeletionStep).toHaveBeenCalledTimes(1);
   });
+  it("el paso recibe removeReports: borra las 4 rutas de reporte de la inspección con la llave de servicio", async () => {
+    const remove = vi.fn(async () => ({ data: [], error: null }));
+    const storageFrom = vi.fn(() => ({ remove }));
+    const lookup = vi.fn(() => ({
+      select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { project_id: "p1" }, error: null }) }) }),
+    }));
+    m.createServiceClient.mockReturnValue({ storage: { from: storageFrom }, from: lookup });
+    await deleteInspection(ID, "Nombre");
+    const deps = m.runDeletionStep.mock.calls[0]![0] as { removeReports?: (id: string) => Promise<void> };
+    await deps.removeReports!(ID);
+    expect(lookup).toHaveBeenCalledWith("inspections");
+    expect(storageFrom).toHaveBeenCalledWith("inspection-reports");
+    expect(remove).toHaveBeenCalledWith(
+      ["es", "en"].flatMap((l) => ["pdf", "xlsx"].map((f) => `p1/${ID}/reporte-${l}.${f}`)).sort(),
+    );
+  });
   it("la vista previa consulta la base", async () => {
     const r = await previewDeletion("inspection", ID, null);
     expect(r.ok).toBe(true);

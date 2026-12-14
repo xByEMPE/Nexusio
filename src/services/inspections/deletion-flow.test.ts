@@ -48,6 +48,27 @@ describe("runDeletionStep", () => {
     expect(d.beginOne).toHaveBeenCalledWith(A, "motivo");
   });
 
+  test("borra los archivos de reporte de la inspección antes de cerrar sus filas", async () => {
+    const { d, calls } = deps();
+    d.removeReports = vi.fn(async (id: string) => {
+      calls.push(`removeReports:${id}`);
+    });
+    const r = await runDeletionStep(d, { kind: "inspection", id: A, projectId: null }, "WTG-01");
+    expect(r).toMatchObject({ ok: true, done: true });
+    expect(calls).toEqual(["beginOne", `removeReports:${A}`, "finishOne"]);
+  });
+
+  test("si borrar los reportes falla, la inspección se borra igual (no es fatal)", async () => {
+    const { d, calls } = deps();
+    d.removeReports = vi.fn(async () => {
+      throw new Error("storage caído");
+    });
+    const r = await runDeletionStep(d, { kind: "inspection", id: A, projectId: null }, "WTG-01");
+    expect(r).toMatchObject({ ok: true, done: true });
+    expect(d.removeReports).toHaveBeenCalledTimes(1);
+    expect(calls).toEqual(["beginOne", "finishOne"]);
+  });
+
   test("máquina: una inspección por paso y avisa cuántas quedan", async () => {
     const { d } = deps({
       preview: vi.fn(async () => ({ data: preview({ kind: "asset_inspections", entity_id: B, inspections: 3 }), error: null })),
