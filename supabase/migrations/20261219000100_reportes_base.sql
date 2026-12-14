@@ -26,8 +26,8 @@ create policy drone_models_insert on public.drone_models for insert to authentic
 create policy drone_models_update on public.drone_models for update to authenticated
   using (private.is_staff()) with check (private.is_staff());
 create policy drone_models_delete on public.drone_models for delete to authenticated using (private.is_staff());
-revoke all on public.drone_models from anon;
-revoke truncate on public.drone_models from authenticated;
+revoke all on public.drone_models from anon, authenticated;
+grant select, insert, update, delete on public.drone_models to authenticated;
 
 insert into public.drone_models (name, manufacturer, sensor, resolution_mp, aperture, shutter, updated_by)
 values ('DJI Matrice 4E', 'DJI', 'CMOS 4/3"', 20, 'f/2.8–f/11', 'Mecánico / Mechanical', null);
@@ -37,6 +37,7 @@ create table public.translation_glossary (
   id uuid primary key default gen_random_uuid(),
   source_es text not null check (length(btrim(source_es)) > 0),
   target_en text not null check (length(btrim(target_en)) > 0),
+  check (source_es = btrim(source_es) and target_en = btrim(target_en)),
   kind text not null default 'term' check (kind in ('term', 'phrase')),
   notes text,
   updated_at timestamptz not null default now(),
@@ -52,8 +53,8 @@ create policy translation_glossary_insert on public.translation_glossary for ins
 create policy translation_glossary_update on public.translation_glossary for update to authenticated
   using (private.is_staff()) with check (private.is_staff());
 create policy translation_glossary_delete on public.translation_glossary for delete to authenticated using (private.is_staff());
-revoke all on public.translation_glossary from anon;
-revoke truncate on public.translation_glossary from authenticated;
+revoke all on public.translation_glossary from anon, authenticated;
+grant select, insert, update, delete on public.translation_glossary to authenticated;
 
 -- ---- Ajustes del servidor (sin políticas: solo service role) -----------------------------------------------------
 -- Claves: deepl_glossary = {id: string|null, dirty: boolean}
@@ -120,12 +121,20 @@ create trigger finding_translations_updated_at before update on public.finding_t
   for each row execute function private.set_updated_at();
 
 alter table public.finding_translations enable row level security;
-create policy finding_translations_select on public.finding_translations for select to authenticated using (private.is_staff());
-create policy finding_translations_insert on public.finding_translations for insert to authenticated with check (private.is_staff());
+-- Personal NEXUS que ve el daño (admin o técnico asignado al proyecto), con la misma regla que findings
+create policy finding_translations_select on public.finding_translations for select to authenticated
+  using (exists (select 1 from public.findings f where f.id = finding_id
+    and private.is_staff() and private.can_see_finding(f.project_id, f.inspection_id, f.status)));
+create policy finding_translations_insert on public.finding_translations for insert to authenticated
+  with check (exists (select 1 from public.findings f where f.id = finding_id
+    and private.is_staff() and private.can_see_finding(f.project_id, f.inspection_id, f.status)));
 create policy finding_translations_update on public.finding_translations for update to authenticated
-  using (private.is_staff()) with check (private.is_staff());
-revoke all on public.finding_translations from anon;
-revoke delete, truncate on public.finding_translations from authenticated;
+  using (exists (select 1 from public.findings f where f.id = finding_id
+    and private.is_staff() and private.can_see_finding(f.project_id, f.inspection_id, f.status)))
+  with check (exists (select 1 from public.findings f where f.id = finding_id
+    and private.is_staff() and private.can_see_finding(f.project_id, f.inspection_id, f.status)));
+revoke all on public.finding_translations from anon, authenticated;
+grant select, insert, update on public.finding_translations to authenticated;
 
 -- ---- Reportes guardados (uno por inspección, idioma y formato) ------------------------------------------------------
 create table public.inspection_reports (
@@ -146,10 +155,12 @@ create table public.inspection_reports (
   unique (inspection_id, language, format)
 );
 alter table public.inspection_reports enable row level security;
-create policy inspection_reports_select on public.inspection_reports for select to authenticated using (private.is_staff());
+-- El admin ve todo; el técnico, solo los proyectos que lee
+create policy inspection_reports_select on public.inspection_reports for select to authenticated
+  using ((select private.is_admin()) or ((select private.is_staff()) and private.can_read_project(project_id)));
 -- Sin políticas de escritura: solo el service role
-revoke all on public.inspection_reports from anon;
-revoke insert, update, delete, truncate on public.inspection_reports from authenticated;
+revoke all on public.inspection_reports from anon, authenticated;
+grant select on public.inspection_reports to authenticated;
 
 -- ---- Registro de descargas (solo lo lee el personal NEXUS) ----------------------------------------------------------
 create table public.report_downloads (
@@ -165,11 +176,14 @@ create table public.report_downloads (
 );
 create index report_downloads_downloaded_at_idx on public.report_downloads (downloaded_at desc);
 create index report_downloads_report_idx on public.report_downloads (report_id);
+create index report_downloads_inspection_idx on public.report_downloads (inspection_id, downloaded_at desc);
 alter table public.report_downloads enable row level security;
-create policy report_downloads_select on public.report_downloads for select to authenticated using (private.is_staff());
+-- El admin ve el registro completo; el técnico, solo el de los proyectos que lee. Los clientes nunca.
+create policy report_downloads_select on public.report_downloads for select to authenticated
+  using ((select private.is_admin()) or ((select private.is_staff()) and private.can_read_project(project_id)));
 -- Sin políticas de escritura: solo el service role
-revoke all on public.report_downloads from anon;
-revoke insert, update, delete, truncate on public.report_downloads from authenticated;
+revoke all on public.report_downloads from anon, authenticated;
+grant select on public.report_downloads to authenticated;
 
 -- ---- Storage: bucket privado, sin políticas para usuarios (lo lee y escribe el service role) ------------------------
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
@@ -181,13 +195,13 @@ on conflict (id) do update set
   allowed_mime_types = excluded.allowed_mime_types;
 
 -- ---- Acceso a la descarga ------------------------------------------------------------------------------------------
--- Inspección aprobada y visible; personal NEXUS que lee el proyecto, o lector del cliente (Gerente o Lector
--- registrado; el piloto del cliente no). Nadie más.
+-- Inspección aprobada y no en borrado (para nadie, ni el admin); personal NEXUS que lee el proyecto, o lector
+-- del cliente (Gerente o Lector registrado; el piloto del cliente no). Nadie más.
 create or replace function private.can_download_report(i uuid) returns boolean
 language sql stable security definer set search_path = '' as $$
   select coalesce((
     select n.status = 'approved'
-      and not private.inspection_hidden(n.id)
+      and not private.inspection_is_deleting(n.id)
       and ((private.is_staff() and private.can_read_project(n.project_id))
         or private.is_client_reader(n.project_id))
     from public.inspections n where n.id = i), false);

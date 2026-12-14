@@ -1,6 +1,6 @@
 begin;
 \ir helpers.psql
-select plan(54);
+select plan(68);
 
 select w ->> 'org_a' as org_a, w ->> 'project_a' as project_a, w ->> 'project_b' as project_b,
   w ->> 'inspection_a' as insp_a, w ->> 'inspection_b' as insp_b, w ->> 'capture_a' as cap_a,
@@ -26,6 +26,12 @@ select id as t_crack from public.finding_types where code = 'crack' \gset
 insert into public.findings (project_id, inspection_id, capture_id, type_id, severity, region, status)
   values (:'project_a', :'insp_a', :'cap_a', :'t_crack', 3, '{"type":"box","points":[[0.1,0.1],[0.2,0.2]]}', 'confirmed')
   returning id as f_a \gset
+insert into public.findings (project_id, inspection_id, capture_id, type_id, severity, region, status)
+  values (:'project_a', :'insp_a', :'cap_a', :'t_crack', 2, '{"type":"box","points":[[0.3,0.3],[0.4,0.4]]}', 'detected')
+  returning id as f_a2 \gset
+insert into public.findings (project_id, inspection_id, capture_id, type_id, severity, region, status)
+  values (:'project_a', :'insp_a', :'cap_a', :'t_crack', 1, '{"type":"box","points":[[0.5,0.5],[0.6,0.6]]}', 'confirmed')
+  returning id as f_a3 \gset
 insert into public.finding_translations (finding_id, language, source_hash, text, origin)
   values (:'f_a', 'en', repeat('c', 64), 'Crack on the leading edge', 'dictionary');
 
@@ -33,12 +39,22 @@ insert into public.inspection_reports (inspection_id, project_id, language, form
   values (:'insp_a', :'project_a', 'es', 'pdf', repeat('d', 64), 'x/y.pdf', 'PA-WTG-01', 1000, now()) returning id as rep_a \gset
 insert into public.report_downloads (report_id, inspection_id, project_id, user_id, language, format, data_hash)
   values (:'rep_a', :'insp_a', :'project_a', :'mgr_a', 'es', 'pdf', repeat('d', 64));
+-- Lo mismo en el proyecto B (para comprobar que el técnico solo ve sus proyectos y el admin todo)
+insert into public.inspection_reports (inspection_id, project_id, language, format, data_hash, storage_path, report_code, size_bytes, generated_at)
+  values (:'insp_b', :'project_b', 'en', 'xlsx', repeat('e', 64), 'x/z.xlsx', 'PB-WTG-01', 2000, now()) returning id as rep_b \gset
+insert into public.report_downloads (report_id, inspection_id, project_id, user_id, language, format, data_hash)
+  values (:'rep_b', :'insp_b', :'project_b', :'mgr_b', 'en', 'xlsx', repeat('e', 64));
+
+-- Lector del cliente A sin registrar en el proyecto
+select tests.create_user('viewer_a2@w.test') as viewer_a2 \gset
+select tests.add_member(:'org_a', :'viewer_a2', 'client_viewer');
 
 -- ---- report_access ------------------------------------------------------------------------------------------------
 select tests.login_as(:'admin');
 select is(public.report_access(:'insp_a'), true, 'admin: inspección aprobada');
 select is(public.report_access(:'insp_review'), false, 'admin: inspección en revisión no');
 select is(public.report_access(gen_random_uuid()), false, 'admin: inspección inexistente no');
+select is(public.report_access(:'insp_deleting'), false, 'admin: inspección en borrado no (ni el admin)');
 select tests.logout();
 
 select tests.login_as(:'tech_a');
@@ -65,6 +81,10 @@ select tests.login_as(:'viewer_a');
 select is(public.report_access(:'insp_a'), true, 'client_viewer registrado: inspección aprobada');
 select tests.logout();
 
+select tests.login_as(:'viewer_a2');
+select is(public.report_access(:'insp_a'), false, 'client_viewer no registrado en el proyecto no');
+select tests.logout();
+
 select tests.login_as(:'pilot_a');
 select is(public.report_access(:'insp_a'), false, 'client_pilot no');
 select tests.logout();
@@ -73,6 +93,13 @@ select tests.login_as(:'mgr_b');
 select is(public.report_access(:'insp_a'), false, 'usuario de otra organización no');
 select is(public.report_access(:'insp_b'), true, 'mgr_b: su propia inspección aprobada');
 select tests.logout();
+
+-- Cliente «solo apps»: su Gerente no descarga
+update public.organizations set service_mode = 'app_only' where id = (select organization_id from public.projects where id = :'project_b');
+select tests.login_as(:'mgr_b');
+select is(public.report_access(:'insp_b'), false, 'client_manager de un cliente app_only no');
+select tests.logout();
+update public.organizations set service_mode = 'full_platform' where id = (select organization_id from public.projects where id = :'project_b');
 
 select tests.login_anon();
 select throws_ok(format('select public.report_access(%L)', :'insp_a'), '42501', null, 'anon no ejecuta report_access');
@@ -91,19 +118,35 @@ select is((select count(*) from public.finding_translations), 0::bigint, 'client
 select tests.logout();
 
 select tests.login_as(:'admin');
-select is((select count(*) from public.inspection_reports), 1::bigint, 'admin ve inspection_reports');
-select is((select count(*) from public.report_downloads), 1::bigint, 'admin ve report_downloads');
+select is((select count(*) from public.inspection_reports), 2::bigint, 'admin ve todos los inspection_reports');
+select is((select count(*) from public.report_downloads), 2::bigint, 'admin ve todo el registro de descargas');
 select throws_ok(format('insert into public.report_downloads (inspection_id, project_id, user_id, language, format) values (%L, %L, %L, ''es'', ''pdf'')',
   :'insp_a', :'project_a', :'admin'), '42501', null, 'ni el admin inserta en report_downloads');
 select throws_ok(format('update public.inspection_reports set size_bytes = 1 where id = %L', :'rep_a'), '42501', null,
   'ni el admin actualiza inspection_reports');
 select is((select count(*) from public.finding_translations), 1::bigint, 'admin ve finding_translations');
+select throws_ok(format('delete from public.finding_translations where finding_id = %L', :'f_a'), '42501', null,
+  'ni el admin borra traducciones');
 select tests.logout();
 
 select tests.login_as(:'tech_a');
-select is((select count(*) from public.report_downloads), 1::bigint, 'técnico (personal) ve report_downloads');
-select lives_ok(format('update public.finding_translations set text = ''Crack'', origin = ''manual'' where finding_id = %L', :'f_a'),
-  'personal corrige una traducción');
+select is((select count(*) from public.inspection_reports), 1::bigint, 'técnico asignado: solo los reportes de su proyecto');
+select is((select count(*) from public.report_downloads), 1::bigint, 'técnico asignado: solo las descargas de su proyecto');
+select is((select count(*) from public.finding_translations), 1::bigint, 'técnico asignado ve la traducción');
+select is(tests.affected(format('update public.finding_translations set text = ''Crack'', origin = ''manual'' where finding_id = %L', :'f_a')),
+  1::bigint, 'técnico asignado corrige una traducción');
+select lives_ok(format('insert into public.finding_translations (finding_id, language, source_hash, text, origin) values (%L, ''en'', ''h'', ''Erosion'', ''manual'')', :'f_a2'),
+  'técnico asignado inserta una traducción');
+select tests.logout();
+
+select tests.login_as(:'tech_b');
+select is((select count(*) from public.inspection_reports where project_id = :'project_a'), 0::bigint, 'técnico no asignado: 0 reportes del proyecto A');
+select is((select count(*) from public.report_downloads where project_id = :'project_a'), 0::bigint, 'técnico no asignado: 0 descargas del proyecto A');
+select is((select count(*) from public.finding_translations), 0::bigint, 'técnico no asignado: 0 traducciones');
+select is(tests.affected(format('update public.finding_translations set text = ''x'' where finding_id = %L', :'f_a')), 0::bigint,
+  'técnico no asignado no corrige traducciones');
+select throws_ok(format('insert into public.finding_translations (finding_id, language, source_hash, text, origin) values (%L, ''en'', ''h'', ''x'', ''manual'')', :'f_a3'),
+  '42501', null, 'técnico no asignado no inserta traducciones');
 select tests.logout();
 
 -- ---- translation_glossary --------------------------------------------------------------------------------------------
@@ -150,6 +193,8 @@ select is((select (value ->> 'dirty')::boolean from public.report_settings where
 
 select throws_ok($$insert into public.translation_glossary (source_es, target_en, kind) values ('RAÍZ', 'root', 'term')$$,
   '23505', null, 'un término por (tipo, minúsculas)');
+select throws_ok($$insert into public.translation_glossary (source_es, target_en, kind) values (' ala ', 'wing', 'term')$$,
+  '23514', null, 'el glosario no guarda espacios al inicio o al final');
 
 -- ---- drone_models ------------------------------------------------------------------------------------------------------
 select tests.login_as(:'mgr_a');
@@ -179,6 +224,10 @@ select ok((select bool_and(c.relrowsecurity) from pg_class c
   where c.oid in ('public.drone_models'::regclass, 'public.translation_glossary'::regclass, 'public.finding_translations'::regclass,
     'public.inspection_reports'::regclass, 'public.report_downloads'::regclass, 'public.report_settings'::regclass)),
   'RLS activado en las seis tablas');
+select ok((select bool_and(not has_table_privilege(r, c, 'truncate') and not has_table_privilege('anon', c, 'select'))
+  from unnest(array['public.drone_models', 'public.translation_glossary', 'public.finding_translations',
+    'public.inspection_reports', 'public.report_downloads', 'public.report_settings']) c, unnest(array['anon', 'authenticated']) r),
+  'anon sin acceso y nadie con truncate en las seis tablas');
 
 select * from finish();
 rollback;
