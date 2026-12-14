@@ -52,15 +52,17 @@ export default async function InspectionPage({
     .maybeSingle();
   if (!inspection) notFound();
 
-  const data = await loadInspectionViewer(sb, id, inspectionId);
+  // Los datos de campo los edita solo el admin (técnicos y clientes los ven en solo lectura); los daños, aparte.
+  const canEdit = isAdmin;
+  const [data, droneOptions] = await Promise.all([
+    loadInspectionViewer(sb, id, inspectionId),
+    canEdit ? loadDroneOptions() : Promise.resolve([]),
+  ]);
   if (!data) notFound();
   const tab = resolveTab(tabParam);
   const basePath = adminRoutes.inspection(id, inspectionId);
 
   const approved = inspection.status === "approved";
-  // Los datos de campo los edita solo el admin (técnicos y clientes los ven en solo lectura); los daños, aparte.
-  const canEdit = isAdmin;
-  const droneOptions = canEdit ? await loadDroneOptions() : [];
   let canDownload = false;
   if (approved && inspection.kind === "wind_blade") {
     const { data: allowed, error: accessError } = await sb.rpc("report_access", { p_inspection: inspectionId });

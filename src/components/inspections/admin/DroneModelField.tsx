@@ -59,19 +59,19 @@ export function DroneModelField({
         <option value={DRONE_MODEL_OTHER}>Otro</option>
       </select>
       {select === DRONE_MODEL_OTHER && (
-        <TextInput
-          aria-label="Otro modelo de dron"
-          required
-          maxLength={120}
-          placeholder="Escribe el modelo"
-          value={other}
-          onChange={(e) => setOther(e.target.value)}
-        />
-      )}
-      {select === DRONE_MODEL_OTHER && (
-        <p className="text-xs text-foreground-subtle">
-          Este dron no está en el diccionario: el reporte no mostrará su ficha técnica. Agrégalo en Reportes → Drones.
-        </p>
+        <>
+          <TextInput
+            aria-label="Otro modelo de dron"
+            required
+            maxLength={120}
+            placeholder="Escribe el modelo"
+            value={other}
+            onChange={(e) => setOther(e.target.value)}
+          />
+          <p className="text-xs text-foreground-subtle">
+            Este dron no está en el diccionario: el reporte no mostrará su ficha técnica. Agrégalo en Reportes → Drones.
+          </p>
+        </>
       )}
       <input type="hidden" name={name} value={droneModelValue(select, other)} />
     </div>

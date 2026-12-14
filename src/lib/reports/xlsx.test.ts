@@ -103,8 +103,9 @@ describe("renderReportXlsx", () => {
     const ws = (await render(raw(three()))).getWorksheet("Resumen")!;
     const labels: string[] = [];
     ws.eachRow((row) => labels.push(String(row.getCell(1).value)));
-    const cats = labels.filter((l) => l.startsWith("Cat. "));
-    expect(cats.map((l) => l.charAt(5))).toEqual(["5", "4", "3", "2", "1"]);
+    // La categoría es el número de la etiqueta, sin depender del prefijo «Cat. » ni de su posición.
+    const cats = labels.filter((l) => /\d/.test(l));
+    expect(cats.map((l) => /\d/.exec(l)![0])).toEqual(["5", "4", "3", "2", "1"]);
   });
 
   it("hipervínculo en la columna Imagen", async () => {

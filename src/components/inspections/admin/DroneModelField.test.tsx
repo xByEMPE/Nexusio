@@ -22,6 +22,9 @@ describe("droneModelChoice", () => {
   it("valor ajeno a la lista: abre «Otro» con ese texto", () => {
     expect(droneModelChoice("DJI Phantom 4", OPTS)).toEqual({ select: DRONE_MODEL_OTHER, other: "DJI Phantom 4" });
   });
+  it("sin opciones en el diccionario: cualquier valor guardado abre «Otro» con su texto", () => {
+    expect(droneModelChoice("Matrice 4E", [])).toEqual({ select: "__other__", other: "Matrice 4E" });
+  });
   it("vacío o ausente: sin elegir", () => {
     expect(droneModelChoice(undefined, OPTS)).toEqual({ select: "", other: "" });
     expect(droneModelChoice(null, OPTS)).toEqual({ select: "", other: "" });
@@ -31,7 +34,7 @@ describe("droneModelChoice", () => {
 
 describe("droneModelValue", () => {
   it("de la lista se envía el nombre; con «Otro», el texto escrito", () => {
-    expect(droneModelValue("Matrice 30T", "")).toBe("Matrice 30T");
+    expect(droneModelValue("Matrice 4E", "")).toBe("Matrice 4E");
     expect(droneModelValue(DRONE_MODEL_OTHER, "  Mi dron  ")).toBe("Mi dron");
     expect(droneModelValue("", "ignorado")).toBe("");
   });
@@ -60,6 +63,13 @@ describe("DroneModelField", () => {
     expect(html).toContain(
       "Este dron no está en el diccionario: el reporte no mostrará su ficha técnica. Agrégalo en Reportes → Drones.",
     );
+  });
+
+  it("sin opciones: un valor guardado abre «Otro» y el campo oculto lo conserva", () => {
+    const html = renderToStaticMarkup(<DroneModelField name="drone_model" defaultValue="Matrice 4E" options={[]} />);
+    expect(html).toMatch(new RegExp(`<option value="${DRONE_MODEL_OTHER}" selected="">Otro</option>`));
+    expect(html).toMatch(/<input[^>]*value="Matrice 4E"[^>]*maxLength="120"|<input[^>]*maxLength="120"[^>]*value="Matrice 4E"/i);
+    expect(html).toMatch(/<input type="hidden" name="drone_model" value="Matrice 4E"/);
   });
 
   it("solo el campo oculto lleva el name", () => {
