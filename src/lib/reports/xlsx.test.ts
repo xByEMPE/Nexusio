@@ -90,9 +90,21 @@ describe("renderReportXlsx", () => {
   it("la celda de categoría lleva el color de severidad", async () => {
     const ws = (await render(raw(three()))).getWorksheet("Daños")!;
     const cell = ws.getRow(2).getCell(5);
-    expect(cell.fill).toMatchObject({ type: "pattern", fgColor: { argb: "FFC62828" } });
+    expect(cell.fill).toMatchObject({ type: "pattern", fgColor: { argb: "FFFF0000" } });
     expect(cell.font?.color?.argb).toBe("FFFFFFFF");
-    expect(ws.getRow(3).getCell(5).font?.color?.argb).toBe("FF0B0D12");
+    // Cat 2: verde oscuro, texto blanco. Cat 3: amarillo, texto oscuro.
+    expect(ws.getRow(3).getCell(5).fill).toMatchObject({ fgColor: { argb: "FF008000" } });
+    expect(ws.getRow(3).getCell(5).font?.color?.argb).toBe("FFFFFFFF");
+    expect(ws.getRow(4).getCell(5).fill).toMatchObject({ fgColor: { argb: "FFFFFF00" } });
+    expect(ws.getRow(4).getCell(5).font?.color?.argb).toBe("FF0B0D12");
+  });
+
+  it("el resumen lista las categorías de la 5 a la 1", async () => {
+    const ws = (await render(raw(three()))).getWorksheet("Resumen")!;
+    const labels: string[] = [];
+    ws.eachRow((row) => labels.push(String(row.getCell(1).value)));
+    const cats = labels.filter((l) => l.startsWith("Cat. "));
+    expect(cats.map((l) => l.charAt(5))).toEqual(["5", "4", "3", "2", "1"]);
   });
 
   it("hipervínculo en la columna Imagen", async () => {

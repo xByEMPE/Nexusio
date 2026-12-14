@@ -3,7 +3,8 @@ import { SEVERITY_COLORS, fill } from "../../i18n";
 import { COLORS, onSeverity, s } from "../theme";
 import type { SectionProps } from "../types";
 
-const CATEGORIES = [1, 2, 3, 4, 5] as const;
+/** De la más crítica a la más leve. */
+export const GLOSSARY_CATEGORIES = [5, 4, 3, 2, 1] as const;
 
 export function Glossary({ t }: Pick<SectionProps, "t">) {
   const g = t.glossary;
@@ -29,7 +30,7 @@ export function Glossary({ t }: Pick<SectionProps, "t">) {
         <Text style={[s.cell, { flex: 1 }]}>{g.descriptionHeader}</Text>
         <Text style={[s.cell, { flex: 1.1 }]}>{g.actionHeader}</Text>
       </View>
-      {CATEGORIES.map((n, i) => (
+      {GLOSSARY_CATEGORIES.map((n, i) => (
         <View key={n} style={[s.tr, i % 2 === 1 ? s.trAlt : {}]} wrap={false}>
           <View style={[s.cell, { width: 90 }]}>
             <Text style={[s.chip, { backgroundColor: SEVERITY_COLORS[n], color: onSeverity(n), alignSelf: "flex-start" }]}>

@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { Font, StyleSheet } from "@react-pdf/renderer";
+import { SEVERITY_DARK_TEXT } from "../i18n";
 import { longWordParts } from "./format";
 
 export const FONT_FAMILY = "Geist";
@@ -50,9 +51,9 @@ export const PAGE = {
   bottom: 58,
 };
 
-/** Texto sobre el color de una categoría (2 y 3 son claros: texto oscuro). */
+/** Texto sobre el color de una categoría (oscuro en las claras, ver SEVERITY_DARK_TEXT). */
 export function onSeverity(severity: 1 | 2 | 3 | 4 | 5): string {
-  return severity === 2 || severity === 3 ? COLORS.ink : COLORS.white;
+  return SEVERITY_DARK_TEXT[severity] ? COLORS.ink : COLORS.white;
 }
 
 export const s = StyleSheet.create({

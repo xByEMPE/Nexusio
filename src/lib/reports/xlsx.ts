@@ -1,5 +1,5 @@
 import ExcelJS from "exceljs";
-import { fill, REPORT_TEXT, SEVERITY_COLORS, type ReportText } from "./i18n";
+import { fill, REPORT_TEXT, SEVERITY_COLORS, SEVERITY_DARK_TEXT, type ReportText } from "./i18n";
 import { bladeLabel, droneName, orDash, turbineModel, unassignedCount, userText } from "./pdf/format";
 import type { DamageEntry, ReportModel } from "./types";
 
@@ -18,8 +18,8 @@ export function safeText(value: string): string {
  */
 const cellText = (v: string) => safeText(userText(safeText(v)));
 
-/** Texto negro sobre las categorías claras (2 y 3), blanco sobre el resto. */
-const onSeverityArgb = (sev: 1 | 2 | 3 | 4 | 5) => (sev === 2 || sev === 3 ? "FF0B0D12" : "FFFFFFFF");
+/** Texto oscuro sobre las categorías claras (SEVERITY_DARK_TEXT), blanco sobre el resto. */
+const onSeverityArgb = (sev: 1 | 2 | 3 | 4 | 5) => (SEVERITY_DARK_TEXT[sev] ? "FF0B0D12" : "FFFFFFFF");
 const argb = (hex: string) => `FF${hex.replace("#", "").toUpperCase()}`;
 
 function commentText(entry: DamageEntry, t: ReportText): string {
@@ -45,7 +45,7 @@ function buildSummary(ws: ExcelJS.Worksheet, model: ReportModel, t: ReportText) 
   text(t.xlsx.generatedAt, model.generatedAt);
   text(t.equipment.drone, model.drone ? droneName(model.drone) : "—");
   count(t.summary.totalDamages, model.totals.all);
-  for (const sev of [1, 2, 3, 4, 5] as const) {
+  for (const sev of [5, 4, 3, 2, 1] as const) {
     count(fill(t.labels.categoryNamed, { cat: sev, name: t.categories[sev].name }), model.totals.bySeverity[sev]);
   }
   for (const b of ["A", "B", "C"] as const) count(bladeLabel(b, t), model.totals.byBlade[b]);

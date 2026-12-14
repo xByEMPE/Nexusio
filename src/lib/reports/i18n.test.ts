@@ -92,6 +92,6 @@ describe("fill", () => {
 
 describe("SEVERITY_COLORS", () => {
   it("colores de la marca por categoría", () => {
-    expect(SEVERITY_COLORS).toEqual({ 1: "#2E7D32", 2: "#9E9D24", 3: "#F9A825", 4: "#EF6C00", 5: "#C62828" });
+    expect(SEVERITY_COLORS).toEqual({ 1: "#4CAF50", 2: "#008000", 3: "#FFFF00", 4: "#FFA600", 5: "#FF0000" });
   });
 });

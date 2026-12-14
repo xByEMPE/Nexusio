@@ -12,11 +12,20 @@ export function fill(template: string, vars: Record<string, string | number>): s
 
 /** Color por categoría de severidad (1 estético … 5 crítico). */
 export const SEVERITY_COLORS: Record<1 | 2 | 3 | 4 | 5, string> = {
-  1: "#2E7D32",
-  2: "#9E9D24",
-  3: "#F9A825",
-  4: "#EF6C00",
-  5: "#C62828",
+  1: "#4CAF50",
+  2: "#008000",
+  3: "#FFFF00",
+  4: "#FFA600",
+  5: "#FF0000",
+};
+
+/** Texto oscuro sobre el color de la categoría (true) o blanco (false). */
+export const SEVERITY_DARK_TEXT: Record<1 | 2 | 3 | 4 | 5, boolean> = {
+  1: true,
+  2: false,
+  3: true,
+  4: true,
+  5: false,
 };
 
 const es = {

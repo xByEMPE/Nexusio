@@ -2,7 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { registerReportFonts } from "./theme";
+import { COLORS, onSeverity, registerReportFonts } from "./theme";
 
 // Archivo propio: el estado «fuentes registradas» es del módulo y vitest aísla cada archivo.
 describe("registerReportFonts", () => {
@@ -17,5 +17,13 @@ describe("registerReportFonts", () => {
     );
     vi.spyOn(process, "cwd").mockReturnValue(realCwd);
     expect(() => registerReportFonts()).not.toThrow();
+  });
+});
+
+describe("onSeverity", () => {
+  it("texto oscuro sobre las Cat 1, 3 y 4; blanco sobre las 2 y 5", () => {
+    expect([1, 2, 3, 4, 5].map((n) => onSeverity(n as 1 | 2 | 3 | 4 | 5))).toEqual([
+      COLORS.ink, COLORS.white, COLORS.ink, COLORS.ink, COLORS.white,
+    ]);
   });
 });
