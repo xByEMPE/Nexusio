@@ -1,6 +1,6 @@
 begin;
 \ir helpers.psql
-select plan(22);
+select plan(33);
 
 select w ->> 'project_a' as project_a, w ->> 'project_b' as project_b, w ->> 'inspection_a' as insp_a,
   w ->> 'inspection_b' as insp_b, w ->> 'admin' as admin, w ->> 'tech_b' as tech_b
@@ -12,6 +12,11 @@ select is(private.normalize_drone_name('DJI'), 'dji', '«DJI» solo no pierde el
 select is(private.normalize_drone_name(E'Matrice\t350  RTK + Zenmuse H30T'), 'matrice 350 rtk + zenmuse h30t',
   'colapsa tabuladores y rachas de espacios');
 select is(private.normalize_drone_name('djimatrice'), 'djimatrice', 'solo quita «dji » con espacio');
+
+select is(private.normalize_drone_name(E'Matrice\r\r4E'), 'matrice 4e', 'colapsa retornos de carro');
+select is(private.normalize_drone_name(E'Matrice\f\f4E'), 'matrice 4e', 'colapsa saltos de página');
+select is(private.normalize_drone_name(E'Matrice\v\v4E'), 'matrice 4e', 'colapsa tabuladores verticales');
+select is(private.normalize_drone_name(E'dji\tMatrice 4E'), 'matrice 4e', 'el prefijo dji también se quita con tabulador');
 
 select ok(exists (select 1 from pg_proc where oid = 'private.normalize_drone_name(text)'::regprocedure
   and exists (select 1 from unnest(proconfig) c where c like 'search_path=%')), 'normalize_drone_name fija search_path');
@@ -50,6 +55,7 @@ select is((select drone_model from public.inspections where id = :'insp_b'), 'Ma
 
 -- ---- Renombre de técnico (no lee project_a) ------------------------------------------------------------------------------
 update public.inspections set drone_model = 'dji matrice 30' where id = :'insp_a';
+update public.projects set default_drone_model = 'DJI  matrice 30' where id = :'project_a';
 select tests.login_as(:'tech_b');
 select is((select count(*) from public.inspections where id = :'insp_a'), 0::bigint, 'tech_b no lee la inspección de project_a');
 select is(tests.affected($$update public.drone_models set name = 'Matrice 30 Plus' where name = 'Matrice 30'$$), 1::bigint,
@@ -57,6 +63,8 @@ select is(tests.affected($$update public.drone_models set name = 'Matrice 30 Plu
 select tests.logout();
 select is((select drone_model from public.inspections where id = :'insp_a'), 'Matrice 30 Plus',
   'renombre de técnico: actualiza la inspección de un proyecto que no lee');
+select is((select default_drone_model from public.projects where id = :'project_a'), 'Matrice 30 Plus',
+  'renombre de técnico: actualiza el dron por defecto de un proyecto que no lee');
 
 -- ---- Renombre que choca --------------------------------------------------------------------------------------------------
 select tests.login_as(:'admin');
@@ -64,6 +72,29 @@ select throws_ok($$update public.drone_models set name = 'matrice 4e enterprise'
   'un renombre que choca con otra entrada se rechaza');
 select tests.logout();
 select is((select drone_model from public.inspections where id = :'insp_b'), 'Matrice 4T', 'el renombre rechazado no toca inspecciones');
+
+-- ---- Renombre que solo cambia mayúsculas o el prefijo «DJI » (mismo name_key) -----------------------------------------
+update public.projects set default_drone_model = 'matrice 4t' where id = :'project_a';
+update public.inspections set drone_model = 'Matrice 4T' where id = :'insp_b';
+select tests.login_as(:'admin');
+select is(tests.affected($$update public.drone_models set name = 'DJI MATRICE 4T' where name = 'Matrice 4T'$$), 1::bigint,
+  'admin renombra «Matrice 4T» solo en mayúsculas y prefijo');
+select tests.logout();
+select is((select drone_model from public.inspections where id = :'insp_b'), 'DJI MATRICE 4T',
+  'mismo name_key: la inspección toma la nueva grafía');
+select is((select default_drone_model from public.projects where id = :'project_a'), 'DJI MATRICE 4T',
+  'mismo name_key: el proyecto toma la nueva grafía');
+
+-- ---- Borrar una entrada no toca proyectos ni inspecciones -----------------------------------------------------------------
+update public.projects set default_drone_model = 'Mavic 3E' where id = :'project_a';
+update public.inspections set drone_model = 'Mavic 3E' where id = :'insp_b';
+select tests.login_as(:'admin');
+select is(tests.affected($$delete from public.drone_models where name = 'Mavic 3E'$$), 1::bigint, 'admin borra «Mavic 3E»');
+select tests.logout();
+select is((select default_drone_model from public.projects where id = :'project_a'), 'Mavic 3E',
+  'borrar una entrada deja intacto el dron por defecto del proyecto');
+select is((select drone_model from public.inspections where id = :'insp_b'), 'Mavic 3E',
+  'borrar una entrada deja intacto el dron de la inspección');
 
 -- ---- Permisos ------------------------------------------------------------------------------------------------------------
 select ok(not has_function_privilege('anon', 'private.propagate_drone_rename()', 'execute')

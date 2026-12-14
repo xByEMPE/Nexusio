@@ -9,6 +9,13 @@ describe("normalizeDroneName", () => {
     expect(normalizeDroneName("Mavic 3 Enterprise")).toBe("mavic 3 enterprise");
   });
 
+  it("colapsa también \\r, \\f y \\v, y quita «dji» seguido de tabulador", () => {
+    expect(normalizeDroneName("Matrice\r\r4E")).toBe("matrice 4e");
+    expect(normalizeDroneName("Matrice\f\f4E")).toBe("matrice 4e");
+    expect(normalizeDroneName("Matrice\v\v4E")).toBe("matrice 4e");
+    expect(normalizeDroneName("dji\tMatrice 4E")).toBe("matrice 4e");
+  });
+
   it("conserva el resto del nombre", () => {
     expect(normalizeDroneName("Matrice 350 RTK + Zenmuse H30T")).toBe("matrice 350 rtk + zenmuse h30t");
   });
