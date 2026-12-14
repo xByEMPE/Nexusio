@@ -19,6 +19,9 @@ export const adminRoutes = {
   team: "/admin/equipo",
   changes: "/admin/cambios",
   requests: "/admin/solicitudes",
+  reports: "/admin/reportes",
+  reportsGlossary: "/admin/reportes/diccionario",
+  reportsDrones: "/admin/reportes/drones",
 } as const;
 
 /**

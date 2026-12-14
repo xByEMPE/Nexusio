@@ -6,6 +6,7 @@ import { ActionForm } from "@/components/inspections/admin/ActionForm";
 import { DeleteDialog } from "@/components/inspections/admin/DeleteDialog";
 import { adminRoutes } from "@/lib/admin/routes";
 import { deleteEnabled } from "@/lib/inspections/flag";
+import { InspectionReportSections } from "@/components/reports/InspectionReportSections";
 import { ReportDownloadButtons } from "@/components/reports/ReportDownloadButtons";
 import { unconfirmedNotice } from "@/components/reports/report-links";
 import { InspectionTabContent } from "@/components/inspections/viewer/InspectionTabContent";
@@ -176,6 +177,8 @@ export default async function InspectionPage({
           </dl>
         )}
       </section>
+
+      {approved && inspection.kind === "wind_blade" && <InspectionReportSections inspectionId={inspectionId} />}
 
       <div className="mt-8">
         <InspectionTabs basePath={basePath} active={tab} />

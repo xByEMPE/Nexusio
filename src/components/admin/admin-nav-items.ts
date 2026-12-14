@@ -8,6 +8,7 @@ const ITEMS: NavItem[] = [
   { href: adminRoutes.projects, label: "Proyectos" },
   { href: adminRoutes.parks, label: "Parques", adminOnly: true },
   { href: adminRoutes.team, label: "Equipo NEXUS", adminOnly: true },
+  { href: adminRoutes.reports, label: "Reportes" },
   { href: adminRoutes.requests, label: "Solicitudes", ownerOnly: true },
   { href: adminRoutes.changes, label: "Registro de cambios", ownerOnly: true },
 ];
