@@ -12,6 +12,10 @@ describe("adminRoutes", () => {
     expect(adminRoutes.park("s1")).toBe("/admin/parques/s1");
     expect(adminRoutes.client("c1")).toBe("/admin/clientes/c1");
   });
+  it("reports tabs", () => {
+    expect(adminRoutes.reports).toBe("/admin/reportes");
+    expect(adminRoutes.reportsTranslations).toBe("/admin/reportes/traducciones");
+  });
   it("old paths redirect to their new equivalent", () => {
     const m = Object.fromEntries(LEGACY_ADMIN_REDIRECTS.map((r) => [r.source, r.destination]));
     expect(m["/admin/inspecciones"]).toBe("/admin/clientes");

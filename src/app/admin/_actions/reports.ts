@@ -173,6 +173,7 @@ export async function saveManualTranslation(input: {
     revalidatePath(adminRoutes.reportsGlossary);
   }
   revalidatePath(adminRoutes.inspection(finding.project_id, finding.inspection_id));
+  revalidatePath(adminRoutes.reportsTranslations);
   return notice ? { ok: true, message: notice } : { ok: true };
 }
 

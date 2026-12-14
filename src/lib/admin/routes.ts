@@ -20,6 +20,7 @@ export const adminRoutes = {
   changes: "/admin/cambios",
   requests: "/admin/solicitudes",
   reports: "/admin/reportes",
+  reportsTranslations: "/admin/reportes/traducciones",
   reportsGlossary: "/admin/reportes/diccionario",
   reportsDrones: "/admin/reportes/drones",
 } as const;

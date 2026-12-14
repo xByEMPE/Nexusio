@@ -1,0 +1,252 @@
+import { describe, expect, it } from "vitest";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Database } from "@/services/supabase/database.types";
+import { noteHash } from "@/lib/reports/hash";
+import { loadTranslationQueue } from "./translation-queue";
+
+type Call = { table: string; method: string; args: unknown[] };
+type Row = Record<string, unknown>;
+
+/**
+ * Cliente falso: cada tabla devuelve sus filas (la forma de PostgREST); registra filtros y llamadas. `eq`, `in` e
+ * `is` filtran solo por columnas que las filas tienen (las de tablas embebidas se ignoran); `order` y `range` se
+ * aplican como en PostgREST.
+ */
+function fakeDb(data: Record<string, Row[]>) {
+  const calls: Call[] = [];
+  const db = {
+    from(table: string) {
+      const filters: ((r: Row) => boolean)[] = [];
+      const orders: { col: string; asc: boolean }[] = [];
+      let range: [number, number] | null = null;
+      let limit: number | null = null;
+      const result = () => {
+        const rows = (data[table] ?? []).filter((r) => filters.every((f) => f(r)));
+        rows.sort((a, b) => {
+          for (const { col, asc } of orders) {
+            if (!(col in a) || !(col in b) || a[col] === b[col]) continue;
+            if (a[col] === null) return 1;
+            if (b[col] === null) return -1;
+            return (String(a[col]) < String(b[col]) ? -1 : 1) * (asc ? 1 : -1);
+          }
+          return 0;
+        });
+        let out = range ? rows.slice(range[0], range[1] + 1) : rows;
+        if (limit !== null) out = out.slice(0, limit);
+        return { data: structuredClone(out), error: null };
+      };
+      const b: Record<string, unknown> = {};
+      for (const method of ["select", "eq", "in", "is", "order", "limit", "range"]) {
+        b[method] = (...args: unknown[]) => {
+          calls.push({ table, method, args });
+          const col = args[0] as string;
+          if (method === "eq" || method === "is") filters.push((r) => !(col in r) || r[col] === args[1]);
+          if (method === "in") filters.push((r) => !(col in r) || (args[1] as unknown[]).includes(r[col]));
+          if (method === "order") orders.push({ col, asc: (args[1] as { ascending?: boolean } | undefined)?.ascending !== false });
+          if (method === "range") range = [args[0] as number, args[1] as number];
+          if (method === "limit" && !args[1]) limit = args[0] as number;
+          return b;
+        };
+      }
+      b.then = (res: (v: unknown) => unknown, rej?: (e: unknown) => unknown) => Promise.resolve(result()).then(res, rej);
+      return b;
+    },
+  };
+  return { db: db as unknown as SupabaseClient<Database>, calls };
+}
+
+const inspection = (id: string, p: { project: [string, string]; turbine: string; park?: string; approvedAt?: string; status?: string }) => ({
+  id,
+  project_id: p.project[0],
+  kind: "wind_blade",
+  status: p.status ?? "approved",
+  deleting_at: null,
+  approved_at: p.approvedAt ?? "2026-12-10T00:00:00Z",
+  projects: { name: p.project[1] },
+  assets: { name: p.turbine, code: null, sites: { name: p.park ?? "Zopiloapan" } },
+});
+
+type FindingInput = {
+  id: string;
+  inspection: string;
+  severity?: number;
+  radius?: number | null;
+  notes?: string | null;
+  blade?: "A" | "B" | "C";
+  face?: "LE" | "TE" | "PS" | "SS";
+  mosaic?: { id: string; blade: string; face: string };
+  translation?: { source_hash: string; text: string; origin: string };
+  status?: string;
+};
+
+const finding = (f: FindingInput) => ({
+  id: f.id,
+  inspection_id: f.inspection,
+  status: f.status ?? "confirmed",
+  capture_id: f.mosaic ? null : `c-${f.id}`,
+  mosaic_id: f.mosaic?.id ?? null,
+  severity: f.severity ?? 3,
+  width_mm: null,
+  length_mm: null,
+  radius_m: f.radius ?? null,
+  region: { type: "box", points: [[0.1, 0.1], [0.2, 0.2]] },
+  notes: f.notes ?? null,
+  finding_types: { label_es: "Fisura", label_en: "Crack" },
+  captures: f.mosaic
+    ? null
+    : { preview_path: null, original_path: "o.jpg", width_px: 10, height_px: 10, blade_captures: { blade: f.blade ?? "A", face: f.face ?? "PS" } },
+  mosaic: f.mosaic ?? null,
+  finding_translations: f.translation ? [f.translation] : [],
+});
+
+const P1: [string, string] = ["p1", "Beta"];
+const P2: [string, string] = ["p2", "Alfa"];
+
+const base = () => ({
+  inspections: [
+    inspection("i1", { project: P1, turbine: "45", approvedAt: "2026-12-12T00:00:00Z" }),
+    inspection("i2", { project: P2, turbine: "7", park: "La Venta" }),
+    inspection("i3", { project: P1, turbine: "9" }),
+    // No aprobada: fuera de la cola.
+    inspection("i9", { project: P1, turbine: "1", status: "in_review" }),
+  ],
+  findings: [
+    // Pala A de i1: el daño sin comentario (Nº 2) queda entre dos con comentario.
+    finding({ id: "f1", inspection: "i1", severity: 5, notes: "Grieta profunda  ", translation: { source_hash: noteHash("Grieta profunda"), text: "Deep crack", origin: "dictionary" } }),
+    finding({ id: "f2", inspection: "i1", severity: 4, notes: null }),
+    finding({ id: "f3", inspection: "i1", severity: 3, notes: "Erosión", translation: { source_hash: noteHash("Erosión previa"), text: "Old", origin: "manual" } }),
+    finding({ id: "f4", inspection: "i1", severity: 2, notes: "   " }),
+    // Daño sobre reconstrucción: pala y cara del mosaico.
+    finding({ id: "f5", inspection: "i1", severity: 1, notes: "Impacto", mosaic: { id: "m1", blade: "B", face: "SS" } }),
+    finding({ id: "g1", inspection: "i2", severity: 3, notes: "Suciedad", blade: "C", face: "LE" }),
+    finding({ id: "h1", inspection: "i3", severity: 3, notes: "Pintura", blade: "A", face: "TE" }),
+    // No confirmado y de una inspección no aprobada: fuera.
+    finding({ id: "f6", inspection: "i1", severity: 5, notes: "Propuesta de la IA", status: "pending" }),
+    finding({ id: "z1", inspection: "i9", severity: 3, notes: "No aprobada" }),
+  ],
+});
+
+const all = { status: "all" as const, page: 1 };
+
+describe("loadTranslationQueue", () => {
+  it("un daño sin comentario entre dos con comentario no se lista, pero cuenta para la numeración", async () => {
+    const { db } = fakeDb(base());
+    const { rows } = await loadTranslationQueue(db, { ...all, inspectionId: "i1", projectId: "p1" });
+    expect(rows.map((r) => [r.findingId, r.blade, r.face, r.number])).toEqual([
+      ["f1", "A", "PS", 1],
+      ["f3", "A", "PS", 3],
+      ["f5", "B", "SS", 1],
+    ]);
+    expect(rows[0]).toEqual({
+      findingId: "f1",
+      projectId: "p1",
+      projectName: "Beta",
+      inspectionId: "i1",
+      parkName: "Zopiloapan",
+      turbineName: "45",
+      blade: "A",
+      face: "PS",
+      number: 1,
+      typeLabel: "Fisura",
+      severity: 5,
+      notes: "Grieta profunda",
+      state: { kind: "fresh", text: "Deep crack", origin: "dictionary" },
+    });
+  });
+
+  it("«pending» excluye las traducciones vigentes; «all» las muestra con su estado", async () => {
+    const pending = await loadTranslationQueue(fakeDb(base()).db, { projectId: "p1", inspectionId: "i1", status: "pending", page: 1 });
+    expect(pending.rows.map((r) => [r.findingId, r.state.kind])).toEqual([
+      ["f3", "stale"],
+      ["f5", "missing"],
+    ]);
+    expect(pending.total).toBe(2);
+    const everything = await loadTranslationQueue(fakeDb(base()).db, { projectId: "p1", inspectionId: "i1", ...all });
+    expect(everything.rows.map((r) => [r.findingId, r.state.kind])).toEqual([
+      ["f1", "fresh"],
+      ["f3", "stale"],
+      ["f5", "missing"],
+    ]);
+  });
+
+  it("ordena por proyecto, aerogenerador (9 antes que 45) y número; solo inspecciones aprobadas y daños confirmados", async () => {
+    const { db, calls } = fakeDb(base());
+    const { rows, total, capped } = await loadTranslationQueue(db, all);
+    expect(rows.map((r) => [r.projectName, r.turbineName, r.findingId])).toEqual([
+      ["Alfa", "7", "g1"],
+      ["Beta", "9", "h1"],
+      ["Beta", "45", "f1"],
+      ["Beta", "45", "f3"],
+      ["Beta", "45", "f5"],
+    ]);
+    expect([total, capped]).toEqual([5, false]);
+    expect(calls).toContainEqual({ table: "inspections", method: "eq", args: ["kind", "wind_blade"] });
+    expect(calls).toContainEqual({ table: "inspections", method: "eq", args: ["status", "approved"] });
+    expect(calls).toContainEqual({ table: "inspections", method: "is", args: ["deleting_at", null] });
+    expect(calls).toContainEqual({ table: "findings", method: "eq", args: ["status", "confirmed"] });
+    expect(calls).toContainEqual({ table: "findings", method: "eq", args: ["finding_translations.language", "en"] });
+  });
+
+  it("el filtro de proyecto (y el de inspección) se aplica en la consulta de inspecciones", async () => {
+    const { db, calls } = fakeDb(base());
+    const { rows } = await loadTranslationQueue(db, { ...all, projectId: "p2" });
+    expect(calls).toContainEqual({ table: "inspections", method: "eq", args: ["project_id", "p2"] });
+    expect(rows.map((r) => r.findingId)).toEqual(["g1"]);
+    // Los daños se piden solo de las inspecciones que quedaron.
+    expect(calls.filter((c) => c.table === "findings" && c.method === "in")).toEqual([
+      { table: "findings", method: "in", args: ["inspection_id", ["i2"]] },
+    ]);
+
+    const byInspection = fakeDb(base());
+    await loadTranslationQueue(byInspection.db, { ...all, projectId: "p1", inspectionId: "i3" });
+    expect(byInspection.calls).toContainEqual({ table: "inspections", method: "eq", args: ["id", "i3"] });
+  });
+
+  it("la página 2 empieza en la fila 51; una página fuera de rango muestra la última", async () => {
+    const many = Array.from({ length: 60 }, (_, i) => finding({ id: `g-${String(i).padStart(2, "0")}`, inspection: "i1", notes: `Nota ${i}` }));
+    const data = { inspections: [inspection("i1", { project: P1, turbine: "45" })], findings: many };
+    const page1 = await loadTranslationQueue(fakeDb(data).db, { ...all, page: 1 });
+    expect(page1.rows).toHaveLength(50);
+    expect(page1.total).toBe(60);
+    const page2 = await loadTranslationQueue(fakeDb(data).db, { ...all, page: 2 });
+    expect(page2.rows).toHaveLength(10);
+    expect(page2.rows[0]!.number).toBe(51);
+    expect(page2.rows[0]!.findingId).toBe("g-50");
+    const page9 = await loadTranslationQueue(fakeDb(data).db, { ...all, page: 9 });
+    expect(page9.rows.map((r) => r.findingId)).toEqual(page2.rows.map((r) => r.findingId));
+  });
+
+  it("hasta 2000 daños en páginas de 1000; con el tope, capped y fuera la última inspección (pudo quedar a medias)", async () => {
+    const make = (insp: string, n: number) =>
+      Array.from({ length: n }, (_, i) => finding({ id: `${insp}-${String(i).padStart(4, "0")}`, inspection: insp, notes: `N${i}` }));
+    const data = {
+      inspections: [inspection("i1", { project: P1, turbine: "45", approvedAt: "2026-12-12T00:00:00Z" }), inspection("i2", { project: P1, turbine: "46" })],
+      findings: [...make("i1", 1500), ...make("i2", 1000)],
+    };
+    const { db, calls } = fakeDb(data);
+    const { total, capped, rows } = await loadTranslationQueue(db, all);
+    expect(capped).toBe(true);
+    expect(total).toBe(1500);
+    expect(rows.every((r) => r.inspectionId === "i1")).toBe(true);
+    expect(calls.filter((c) => c.table === "findings" && c.method === "range").map((c) => c.args)).toEqual([
+      [0, 999],
+      [1000, 1999],
+    ]);
+  });
+
+  it("muchas inspecciones: los daños se piden por grupos de inspecciones (URL acotada)", async () => {
+    const insps = Array.from({ length: 150 }, (_, i) => inspection(`i${String(i).padStart(3, "0")}`, { project: P1, turbine: String(i) }));
+    const findings = insps.map((x) => finding({ id: `f-${x.id}`, inspection: x.id, notes: "Nota" }));
+    const { db, calls } = fakeDb({ inspections: insps, findings });
+    const { total, capped } = await loadTranslationQueue(db, all);
+    expect([total, capped]).toEqual([150, false]);
+    const groups = calls.filter((c) => c.table === "findings" && c.method === "in").map((c) => (c.args[1] as string[]).length);
+    expect(groups).toEqual([100, 50]);
+  });
+
+  it("sin inspecciones aprobadas: vacía y sin consultar daños", async () => {
+    const { db, calls } = fakeDb({ inspections: [], findings: [] });
+    expect(await loadTranslationQueue(db, { status: "pending", page: 1 })).toEqual({ rows: [], total: 0, capped: false });
+    expect(calls.some((c) => c.table === "findings")).toBe(false);
+  });
+});

@@ -4,6 +4,7 @@ import { cn } from "@/lib/cn";
 
 const TABS = [
   { key: "descargas", href: adminRoutes.reports, label: "Descargas" },
+  { key: "traducciones", href: adminRoutes.reportsTranslations, label: "Traducciones" },
   { key: "diccionario", href: adminRoutes.reportsGlossary, label: "Diccionario" },
   { key: "drones", href: adminRoutes.reportsDrones, label: "Drones" },
 ] as const;
