@@ -1,4 +1,4 @@
-import sharp from "sharp";
+import sharp, { type OverlayOptions } from "sharp";
 import { createLogger } from "@/lib/observability/logger";
 import type { Face, RawMosaic } from "@/lib/reports/types";
 
@@ -225,7 +225,7 @@ async function dziCompose(
     const base = dziPath.replace(/\.dzi$/i, "");
     const cols = Math.ceil(lw / tile), rows = Math.ceil(lh / tile);
 
-    const parts: sharp.OverlayOptions[] = [];
+    const parts: OverlayOptions[] = [];
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
         const buf = await read(src, `${base}_files/${level}/${c}_${r}.${format}`);
