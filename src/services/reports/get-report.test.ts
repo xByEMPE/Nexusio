@@ -14,6 +14,7 @@ import {
   QUEUE_WAIT_MS,
   ReportBusy,
   ReportNotFound,
+  UPLOAD_TIMEOUT_MS,
   type ReportDeps,
 } from "./get-report";
 import { createLimiter } from "./limiter";
@@ -578,10 +579,52 @@ describe("getReport", () => {
   });
 
   describe("plazos", () => {
-    it("el plazo de generación es menor que la caducidad del candado; la cola espera 25 s", () => {
+    it("el plazo de generación es menor que la caducidad del candado; la cola espera 25 s; la subida, 30 s", () => {
       expect(GENERATION_BUDGET_MS).toBe(90_000);
       expect(GENERATION_BUDGET_MS).toBeLessThan(LOCK_STALE_MS);
       expect(QUEUE_WAIT_MS).toBe(25_000);
+      expect(UPLOAD_TIMEOUT_MS).toBe(30_000);
+      expect(UPLOAD_TIMEOUT_MS).toBeLessThan(GENERATION_BUDGET_MS);
+    });
+
+    it("la subida se cuelga: entrega el archivo a tiempo, no toca la fila y suelta el hueco", async () => {
+      const s = setup();
+      s.storage.upload.mockImplementationOnce(() => new Promise<void>(() => {}));
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const started = Date.now();
+        const out = await getReport(input(), { ...s.deps, timeouts: { uploadMs: 20, generationMs: 500 } });
+        expect(Date.now() - started).toBeLessThan(400);
+        expect(out.file.toString()).toBe("PDF-1");
+        expect(s.db.report()).toMatchObject({ generating_since: null, data_hash: null, storage_path: null });
+        expect(logged.mock.calls.some(([l]) => String(l).includes("reports.cache_upload_failed"))).toBe(true);
+      } finally {
+        logged.mockRestore();
+      }
+      // El hueco quedó libre: otra inspección no espera en la cola.
+      const other = await getReport(input({ inspectionId: "i2" }), { ...s.deps, timeouts: { queueMs: 10 } });
+      expect(other.file.toString()).toBe("PDF-2");
+    });
+
+    it("vence el plazo a mitad de las imágenes: no empieza las descargas en cola, no renderiza y suelta el hueco enseguida", async () => {
+      const findings = Array.from({ length: 9 }, (_, i) =>
+        finding({
+          id: `f${i}`, captureId: `c${i}`,
+          capture: { previewPath: `o/c${i}/preview.jpg`, originalPath: `o/c${i}/original.jpg`, widthPx: 4000, heightPx: 3000 },
+        }),
+      );
+      const s = setup({ raw: raw({ findings }) });
+      // Cada descarga tarda lo que su propio plazo por imagen (aquí 300 ms) y termina en null.
+      const media = vi.fn((_p: string) => new Promise<Buffer | null>((r) => setTimeout(() => r(null), 300)));
+      await expect(
+        getReport(input(), { ...s.deps, media, buildImages: buildReportImages, timeouts: { generationMs: 30 } }),
+      ).rejects.toBeInstanceOf(TimeoutError);
+      // Hueco libre poco después del plazo, no tras 3 rondas de 300 ms.
+      const other = await getReport(input({ inspectionId: "i2" }), { ...s.deps, timeouts: { queueMs: 100 } });
+      expect(other.file.toString()).toBe("PDF-1");
+      // Solo las 3 primeras descargas (CONCURRENCY) llegaron a empezar; el render del reporte vencido no corrió.
+      expect(media).toHaveBeenCalledTimes(3);
+      expect(s.pdf).toHaveBeenCalledTimes(1);
     });
 
     it("una descarga de imagen que se cuelga: la generación termina con la imagen en null", async () => {
@@ -752,6 +795,23 @@ describe("getReport", () => {
       await expect(getReport(input({ inspectionId: "i1" }), s.deps)).rejects.toThrow("render roto");
       const out = await getReport(input({ inspectionId: "i2" }), { ...s.deps, timeouts: { queueMs: 10 } });
       expect(out.file.toString()).toBe("PDF-1");
+    });
+
+    it("el Excel no usa el hueco de generación: se genera mientras un PDF lo ocupa", async () => {
+      const s = setup();
+      const gate = deferred();
+      s.pdf.mockImplementationOnce(async () => {
+        await gate.promise;
+        return Buffer.from("PDF-lento");
+      });
+      const slow = getReport(input({ inspectionId: "i1" }), s.deps);
+      await tick(10);
+      const x = await getReport(input({ inspectionId: "i2", format: "xlsx" }), { ...s.deps, timeouts: { queueMs: 10 } });
+      expect(x.contentType).toMatch(/spreadsheetml/);
+      expect(s.storage.uploads.map((u) => u.path)).toEqual(["p1/i2/reporte-es.xlsx"]);
+      expect(s.db.tables.inspection_reports.find((r) => r.inspection_id === "i2")).toMatchObject({ generating_since: null, data_hash: x.dataHash });
+      gate.resolve();
+      expect((await slow).file.toString()).toBe("PDF-lento");
     });
 
     it("un reporte guardado se entrega sin pasar por la cola", async () => {

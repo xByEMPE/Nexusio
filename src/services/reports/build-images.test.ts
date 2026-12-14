@@ -183,6 +183,35 @@ describe("buildReportImages", () => {
     // Solo falla la tira DZI sin teselas; los daños sobre DZI o mosaico desconocido no tienen fuente.
     expect(out.missing).toBe(1);
   });
+
+  it("señal abortada (plazo vencido): las descargas en curso dan null al momento y las de la cola no empiezan", async () => {
+    const ctrl = new AbortController();
+    const src = vi.fn((_p: string, _k?: string, _s?: AbortSignal) => new Promise<Buffer | null>(() => {}));
+    const pm = mosaic({ id: "ps", face: "PS" });
+    const model = buildReportModel(raw(
+      Array.from({ length: 6 }, (_, i) => finding({ id: `f${i}`, captureId: `c${i}`, capture: cap(`c${i}`, `o/c${i}/preview.jpg`), region: box })),
+      [pm],
+    ), opts);
+    const built = buildReportImages(model, src, [pm], { signal: ctrl.signal });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(src).toHaveBeenCalledTimes(3);
+    // La fuente recibe la señal (para cortar la petición HTTP).
+    expect(src.mock.calls[0]![2]).toBe(ctrl.signal);
+    ctrl.abort();
+    const out = await built;
+    expect(src).toHaveBeenCalledTimes(3);
+    expect(out.damages.f0).toEqual({ full: null, crop: null });
+    expect(out.damages.f5).toEqual({ full: null, crop: null });
+    expect(out.strips).toEqual({ ps: null });
+  });
+
+  it("señal ya abortada: no descarga nada", async () => {
+    const src = vi.fn(async () => gray(10, 10));
+    const model = buildReportModel(raw([finding({ id: "f1", captureId: "c1", capture: cap("c1", "x.jpg"), region: box })]), opts);
+    const out = await buildReportImages(model, src, [], { signal: AbortSignal.abort() });
+    expect(src).not.toHaveBeenCalled();
+    expect(out.damages.f1).toEqual({ full: null, crop: null });
+  });
 });
 
 describe("sharedSource", () => {
@@ -243,6 +272,24 @@ describe("mediaSource", () => {
     const d = db({ data: null, error: new Error("Object not found") });
     expect(await mediaSource(d.client)("x")).toBeNull();
   });
+  it("con la señal de la generación: abortarla corta la descarga en curso y una señal ya abortada no descarga", async () => {
+    const download = vi.fn((_p: string, _o: unknown, params: { signal?: AbortSignal }) =>
+      new Promise((_r, reject) => params.signal?.addEventListener("abort", () => reject(new Error("aborted")))),
+    );
+    const client = { storage: { from: () => ({ download }) } } as unknown as SupabaseClient<Database>;
+    const media = mediaSource(client, { timeoutMs: 10_000 });
+    const ctrl = new AbortController();
+    const pending = media("o/p/i/c/preview.jpg", "photo", ctrl.signal);
+    await new Promise((r) => setTimeout(r, 5));
+    const started = Date.now();
+    ctrl.abort();
+    expect(await pending).toBeNull();
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(download.mock.calls[0]![2].signal!.aborted).toBe(true);
+    expect(await media("o/p/i/c/otra.jpg", "photo", ctrl.signal)).toBeNull();
+    expect(download).toHaveBeenCalledTimes(1);
+  });
+
   it("pasa una señal de corte a Storage y, si la descarga se cuelga, devuelve null al vencer el plazo", async () => {
     const download = vi.fn((_p: string, _o: unknown, _params: { signal?: AbortSignal }) => new Promise(() => {}));
     const client = { storage: { from: () => ({ download }) } } as unknown as SupabaseClient<Database>;

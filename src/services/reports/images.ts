@@ -26,9 +26,10 @@ function warn(fn: string, path: string | null, err: unknown) {
 
 /**
  * null = no disponible. `kind` permite a la fuente dar más plazo a los mosaicos (archivos grandes) que a las
- * fotos; las funciones de este módulo no lo usan.
+ * fotos; `signal` (plazo de la generación vencido) le permite cortar la descarga. Las funciones de este módulo no
+ * los usan.
  */
-export type ImageSource = (path: string, kind?: "photo" | "mosaic") => Promise<Buffer | null>;
+export type ImageSource = (path: string, kind?: "photo" | "mosaic", signal?: AbortSignal) => Promise<Buffer | null>;
 
 const RED = "#E10600";
 

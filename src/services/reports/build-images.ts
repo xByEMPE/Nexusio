@@ -38,21 +38,29 @@ export type BuiltImages = ReportImages & {
   missing: number;
 };
 
+export type BuildImagesOptions = {
+  /** Se aborta al vencer el plazo de la generación: corta las descargas pendientes y evita las que faltan. */
+  signal?: AbortSignal;
+};
+
 /**
  * Lee del bucket privado `inspection-media` (fotos, vistas previas, mosaicos y teselas DZI viven todos ahí)
  * con el cliente de SERVICIO. Cualquier error (404, red) o una descarga que pase del plazo → null: el reporte
  * muestra «Imagen no disponible». Plazo: `mosaicTimeoutMs` para `kind = "mosaic"`, si no `timeoutMs`. La señal
- * corta la petición HTTP; la carrera garantiza el plazo.
+ * corta la petición HTTP (al vencer el plazo o al abortarse `stop`, el plazo de la generación); la carrera
+ * garantiza el plazo. Con `stop` ya abortada no descarga.
  */
 export function mediaSource(
   db: SupabaseClient<Database>,
   opts: { timeoutMs?: number; mosaicTimeoutMs?: number } = {},
 ): ImageSource {
-  return (p, kind) => {
+  return (p, kind, stop) => {
+    if (stop?.aborted) return Promise.resolve(null);
     const ms = kind === "mosaic" ? (opts.mosaicTimeoutMs ?? MOSAIC_TIMEOUT_MS) : (opts.timeoutMs ?? MEDIA_TIMEOUT_MS);
+    const signal = stop ? AbortSignal.any([AbortSignal.timeout(ms), stop]) : AbortSignal.timeout(ms);
     const fetchOne = async (): Promise<Buffer | null> => {
       try {
-        const { data, error } = await db.storage.from(MEDIA_BUCKET).download(p, {}, { signal: AbortSignal.timeout(ms) });
+        const { data, error } = await db.storage.from(MEDIA_BUCKET).download(p, {}, { signal });
         if (error || !data) return null;
         return Buffer.from(await data.arrayBuffer());
       } catch {
@@ -179,6 +187,25 @@ export function sharedSource(src: ImageSource) {
   };
 }
 
+/**
+ * Fuente que deja de trabajar al abortarse `signal` (plazo de la generación vencido): lo que está bajando da null en
+ * el acto y lo que aún no empezó ni se pide. La señal pasa a la fuente para que corte la petición HTTP.
+ */
+function untilAborted(src: ImageSource, signal: AbortSignal | undefined): ImageSource {
+  if (!signal) return src;
+  return (p, kind) => {
+    if (signal.aborted) return Promise.resolve(null);
+    return new Promise<Buffer | null>((resolve, reject) => {
+      const stop = () => resolve(null);
+      signal.addEventListener("abort", stop, { once: true });
+      Promise.resolve()
+        .then(() => src(p, kind, signal))
+        .then(resolve, reject)
+        .finally(() => signal.removeEventListener("abort", stop));
+    });
+  };
+}
+
 /** Fuente que descarga cada ruta una sola vez (la promesa se comparte entre quienes la piden). */
 function memoSource(src: ImageSource): ImageSource {
   const cache = new Map<string, Promise<Buffer | null>>();
@@ -207,17 +234,20 @@ async function readOptional(file: string): Promise<Buffer | null> {
  * recorte de la región (sin región, sin recorte). Por daño en reconstrucción: la franja de ±2 m y el recorte
  * sobre el mosaico (`mosaics` = los del reporte; si el mosaico no está o es DZI, sin imágenes). Tiras de
  * cada pala con sus marcadores. Todo lo que falle queda en null, se cuenta en `missing` y el reporte se genera
- * igual; el logo sí es obligatorio. Hasta 3 descargas/procesos a la vez.
+ * igual; el logo sí es obligatorio. Hasta 3 descargas/procesos a la vez. Con `signal` abortada (plazo de la
+ * generación vencido) ya no se descarga nada: lo pendiente sale en null y el resultado se descarta.
  */
 export async function buildReportImages(
   model: ReportModel,
   src: ImageSource,
   mosaics: RawMosaic[] = [],
+  opts: BuildImagesOptions = {},
 ): Promise<BuiltImages> {
   const run = limit(CONCURRENCY);
+  const source = untilAborted(src, opts.signal);
   // Los mosaicos se comparten entre la tira y los daños marcados en ella: se descargan una vez y se sueltan al
   // terminar su último consumidor.
-  const shared = sharedSource((p) => src(p, "mosaic"));
+  const shared = sharedSource((p) => source(p, "mosaic"));
   const mosaicById = new Map<string, RawMosaic>(mosaics.map((m) => [m.id, m]));
   for (const b of model.blades) for (const st of b.strips) mosaicById.set(st.mosaic.id, st.mosaic);
   let missing = 0;
@@ -239,7 +269,7 @@ export async function buildReportImages(
     const f = d.finding;
     if (f.capture) {
       const p = f.capture.previewPath ?? f.capture.originalPath;
-      const one = memoSource((path) => src(path, "photo"));
+      const one = memoSource((path) => source(path, "photo"));
       const [full, crop] = await Promise.all([
         fullImage(one, p),
         f.region ? damageCrop(one, p, f.region, f.capture.widthPx, f.capture.heightPx) : Promise.resolve(null),

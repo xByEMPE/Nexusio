@@ -7,7 +7,7 @@ import type { RawFinding, RawMosaic, ReportFormat, ReportLanguage, ReportModel, 
 import { renderReportXlsx } from "@/lib/reports/xlsx";
 import { SITE } from "@/lib/seo";
 import type { Database } from "@/services/supabase/database.types";
-import { buildReportImages, mediaSource, type BuiltImages } from "./build-images";
+import { buildReportImages, mediaSource, type BuildImagesOptions, type BuiltImages } from "./build-images";
 import { deeplFromEnv, type Translator } from "./deepl";
 import type { ImageSource } from "./images";
 import { createLimiter, maxConcurrentFromEnv, type Limiter } from "./limiter";
@@ -31,9 +31,14 @@ const RETRY_TRANSLATE_MS = 15 * 60_000;
 const RETRY_MISSING_IMAGES_MS = RETRY_TRANSLATE_MS;
 /**
  * Espera máxima por un hueco de generación del proceso (REPORTS_MAX_CONCURRENT); pasada, «se está generando»
- * (503). Corre antes del candado y del plazo de 90 s.
+ * (503). Corre antes del candado y del plazo de 90 s. Solo la espera el PDF.
  */
 export const QUEUE_WAIT_MS = 25_000;
+/**
+ * Plazo de la subida del archivo generado a Storage (storage-js no acepta señal en `upload`: es una carrera).
+ * Vencido, cuenta como subida fallida: se entrega el archivo sin tocar la fila.
+ */
+export const UPLOAD_TIMEOUT_MS = 30_000;
 /** Un candado de generación más viejo que esto se da por abandonado. */
 export const LOCK_STALE_MS = 120_000;
 /**
@@ -79,14 +84,22 @@ export type ReportDeps = {
   siteUrl: string;
   now: () => Date;
   render: { pdf: typeof renderReportPdf; xlsx: typeof renderReportXlsx };
-  buildImages: (model: ReportModel, src: ImageSource, mosaics?: RawMosaic[]) => Promise<BuiltImages>;
+  buildImages: (
+    model: ReportModel,
+    src: ImageSource,
+    mosaics?: RawMosaic[],
+    opts?: BuildImagesOptions,
+  ) => Promise<BuiltImages>;
   /** Por defecto `loadReportRaw` (inyectable en pruebas). */
   loadRaw?: (db: SupabaseClient<Database>, inspectionId: string) => Promise<ReportRaw | null>;
   /** Por defecto `setTimeout` (inyectable en pruebas). */
   sleep?: (ms: number) => Promise<void>;
-  /** Plazos (por defecto DOWNLOAD_TIMEOUT_MS, GENERATION_BUDGET_MS y QUEUE_WAIT_MS); inyectables en pruebas. */
-  timeouts?: { downloadMs?: number; generationMs?: number; queueMs?: number };
-  /** Huecos de generación; por defecto los del proceso (REPORTS_MAX_CONCURRENT, 1 si no se define). */
+  /**
+   * Plazos (por defecto DOWNLOAD_TIMEOUT_MS, GENERATION_BUDGET_MS, QUEUE_WAIT_MS y UPLOAD_TIMEOUT_MS); inyectables
+   * en pruebas.
+   */
+  timeouts?: { downloadMs?: number; generationMs?: number; queueMs?: number; uploadMs?: number };
+  /** Huecos de generación del PDF; por defecto los del proceso (REPORTS_MAX_CONCURRENT, 1 si no se define). */
   limiter?: Limiter;
 };
 
@@ -125,8 +138,9 @@ export function reportCode(park: string, turbine: string, hash: string): string 
 const inflight = new Map<string, Promise<ReportResult>>();
 
 /**
- * Huecos de generación del proceso (imágenes + render + subida): acota CPU y memoria cuando varias inspecciones
- * se piden a la vez. Las peticiones del mismo reporte no cuentan aparte (comparten `inflight`).
+ * Huecos de generación de PDF del proceso (imágenes + render + subida): acota CPU y memoria cuando varias
+ * inspecciones se piden a la vez. Las peticiones del mismo reporte no cuentan aparte (comparten `inflight`). El
+ * Excel (sin imágenes, barato) no los usa.
  */
 const generationSlots = createLimiter(maxConcurrentFromEnv());
 
@@ -211,12 +225,12 @@ async function tryLock(db: SupabaseClient<Database>, id: string, now: Date): Pro
 
 /**
  * Entrega el reporte de una inspección aprobada: el guardado si su huella (datos + `siteUrl`) coincide y baja
- * a tiempo (con imágenes fallidas, solo durante 15 min); si no lo genera (hueco del proceso con espera de 25 s,
- * candado en memoria y en BD, plazo de 90 s), lo sube reemplazando al anterior y actualiza la fila; si la subida
- * falla, entrega el archivo sin tocar la fila. En inglés, con comentarios pendientes, completa traducciones
- * cuando no hay fila o cambió la huella (con DeepL solo si no hubo intento en los últimos 15 min; si no, solo
- * diccionario) o cuando toca el reintento de 15 min; si no, usa las traducciones vigentes guardadas sin llamar a
- * DeepL.
+ * a tiempo (con imágenes fallidas, solo durante 15 min); si no lo genera (el PDF, con hueco del proceso y espera de
+ * 25 s; candado en memoria y en BD; plazo de 90 s), lo sube reemplazando al anterior y actualiza la fila; si la
+ * subida falla o pasa de 30 s, entrega el archivo sin tocar la fila. En inglés, con comentarios pendientes,
+ * completa traducciones cuando no hay fila o cambió la huella (con DeepL solo si no hubo intento en los últimos
+ * 15 min; si no, solo diccionario) o cuando toca el reintento de 15 min; si no, usa las traducciones vigentes
+ * guardadas sin llamar a DeepL.
  */
 export async function getReport(input: ReportInput, deps: ReportDeps): Promise<ReportResult> {
   const { inspectionId, lang, format } = input;
@@ -228,6 +242,7 @@ export async function getReport(input: ReportInput, deps: ReportDeps): Promise<R
   const downloadMs = deps.timeouts?.downloadMs ?? DOWNLOAD_TIMEOUT_MS;
   const budgetMs = deps.timeouts?.generationMs ?? GENERATION_BUDGET_MS;
   const queueMs = deps.timeouts?.queueMs ?? QUEUE_WAIT_MS;
+  const uploadMs = deps.timeouts?.uploadMs ?? UPLOAD_TIMEOUT_MS;
   const limiter = deps.limiter ?? generationSlots;
 
   const base = await (deps.loadRaw ?? loadReportRaw)(db, inspectionId);
@@ -323,6 +338,9 @@ export async function getReport(input: ReportInput, deps: ReportDeps): Promise<R
   if (hit && row) return result(hit, row.id);
 
   const generate = async (): Promise<ReportResult> => {
+    // El Excel (sin imágenes, barato) no espera detrás de un PDF largo: sin hueco del proceso, con los mismos
+    // candados en memoria (`inflight`) y en BD.
+    if (format !== "pdf") return generateLocked(() => {});
     // Hueco del proceso ANTES de la fila, el candado y el plazo de 90 s: la espera en cola no consume el plazo
     // ni retiene el candado de BD. Se suelta cuando termina el trabajo real (no al vencer el plazo).
     const release = await limiter.acquire(queueMs);
@@ -340,7 +358,7 @@ export async function getReport(input: ReportInput, deps: ReportDeps): Promise<R
     }
   };
 
-  /** Generación con el hueco ya tomado; `track` recibe el trabajo en curso (imágenes, render y subida). */
+  /** Generación (el PDF ya con su hueco); `track` recibe el trabajo en curso (imágenes, render y subida). */
   const generateLocked = async (track: (p: Promise<unknown>) => void): Promise<ReportResult> => {
     const id = await ensureRow();
 
@@ -363,25 +381,35 @@ export async function getReport(input: ReportInput, deps: ReportDeps): Promise<R
       if (file0) return result(file0, id);
 
       const started = Date.now();
-      let expired = false;
+      // Se aborta al vencer el plazo: las imágenes pendientes salen en null, las de la cola no se descargan y no se
+      // renderiza ni sube nada (el hueco se suelta en cuanto el trabajo se detiene).
+      const budget = new AbortController();
+      const expired = () => budget.signal.aborted;
       const work = async (): Promise<{ out: Buffer; stored: boolean; missing: number }> => {
         const model = buildReportModel(raw, { lang, siteUrl, generatedAt: deps.now(), reportCode: code });
         let out: Buffer;
         let missing = 0;
         if (format === "pdf") {
-          const images = await deps.buildImages(model, deps.media, raw.mosaics);
+          const images = await deps.buildImages(model, deps.media, raw.mosaics, { signal: budget.signal });
           missing = images.missing;
+          if (expired()) throw new TimeoutError("Generación del reporte", budgetMs);
           out = await deps.render.pdf(model, images);
         } else {
           out = await deps.render.xlsx(model);
         }
         // Vencido el plazo el candado ya se liberó: no se sube nada (otro proceso puede estar generando).
-        if (expired) throw new TimeoutError("Generación del reporte", budgetMs);
-        try {
-          await deps.storage.upload(path, out, contentType);
-        } catch (e) {
-          // El archivo ya está hecho: se entrega igual y la próxima descarga lo vuelve a generar.
-          log.warn("reports.cache_upload_failed", { inspectionId, lang, format, message: messageOf(e) });
+        if (expired()) throw new TimeoutError("Generación del reporte", budgetMs);
+        // Subida con plazo propio; un error o el plazo vencido → el archivo ya está hecho: se entrega igual, sin
+        // tocar la fila, y la próxima descarga lo vuelve a generar.
+        const failure = await withTimeout(
+          Promise.resolve()
+            .then(() => deps.storage.upload(path, out, contentType))
+            .then(() => null, (e: unknown) => messageOf(e)),
+          uploadMs,
+          () => `timeout ${uploadMs} ms`,
+        );
+        if (failure !== null) {
+          log.warn("reports.cache_upload_failed", { inspectionId, lang, format, message: failure });
           return { out, stored: false, missing };
         }
         return { out, stored: true, missing };
@@ -389,7 +417,7 @@ export async function getReport(input: ReportInput, deps: ReportDeps): Promise<R
       const job = work();
       track(job);
       const { out: file, stored, missing } = await withTimeout(job, budgetMs, () => {
-        expired = true;
+        budget.abort();
         throw new TimeoutError("Generación del reporte", budgetMs);
       });
       // Sin archivo en Storage la fila no cambia (el finally libera el candado).
@@ -460,6 +488,7 @@ export function reportStorage(db: SupabaseClient<Database>): ReportStorage {
         return null;
       }
     },
+    // Sin señal: storage-js no la acepta en `upload`. El orquestador le pone plazo (UPLOAD_TIMEOUT_MS).
     async upload(p, buf, contentType) {
       const { error } = await bucket().upload(p, buf, { contentType, upsert: true, cacheControl: "0" });
       if (error) throw error;

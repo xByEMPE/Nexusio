@@ -30,7 +30,7 @@ vi.mock("@/services/reports/get-report", () => {
 
 import { createServiceClient } from "@/services/supabase/server";
 import { getReport, ReportBusy, ReportNotFound, reportDeps } from "@/services/reports/get-report";
-import { GET } from "./route";
+import { GET, maxDuration } from "./route";
 
 const call = (id: string, qs = "") =>
   GET(new NextRequest(`http://localhost/api/reportes/${id}${qs}`), { params: Promise.resolve({ inspectionId: id }) });
@@ -60,6 +60,10 @@ beforeEach(() => {
 });
 
 describe("GET /api/reportes/[inspectionId]", () => {
+  it("maxDuration = 300 s: cola (25 s) + DeepL (12 s) + generación (90 s) o espera del candado (60 s), con la carga", () => {
+    expect(maxDuration).toBe(300);
+  });
+
   it("id que no es uuid → 404 sin consultar nada", async () => {
     const res = await call("no-es-uuid");
     expect(res.status).toBe(404);

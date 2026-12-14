@@ -9,6 +9,9 @@ import { createServiceClient, createSessionClient } from "@/services/supabase/se
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+// Peor caso de una descarga: carga de datos + DeepL (12 s) + cola de generación (25 s) + generación (90 s) o espera
+// del candado de otro proceso (60 s). Como en las demás rutas largas, 300 s (la plataforma lo recorta a su máximo).
+export const maxDuration = 300;
 
 const ParamsSchema = z.object({ inspectionId: z.uuid() });
 
