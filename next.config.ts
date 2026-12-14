@@ -2,6 +2,7 @@ import path from "node:path";
 import type { NextConfig } from "next";
 import { LEGACY_ADMIN_REDIRECTS } from "./src/lib/admin/routes";
 import { ACCEPT_MARKDOWN_PATTERN, MARKDOWN_ALIASES, MARKDOWN_SOURCES, markdownDestination } from "./src/lib/agent/md-routes";
+import { siteRedirects } from "./src/lib/site-redirects";
 
 const securityHeaders = [
   { key: "X-Content-Type-Options", value: "nosniff" },
@@ -44,9 +45,10 @@ const nextConfig: NextConfig = {
     // Requerido desde Next.js 16: calidades permitidas para el optimizador.
     qualities: [75],
   },
-  // Rutas viejas del panel (/admin/inspecciones/...) → panel por cliente.
+  // www → dominio principal, rutas de servicios sin página y rutas viejas del panel (/admin/inspecciones/...) → panel
+  // por cliente.
   async redirects() {
-    return LEGACY_ADMIN_REDIRECTS;
+    return [...siteRedirects(), ...LEGACY_ADMIN_REDIRECTS];
   },
   async rewrites() {
     return {
