@@ -113,6 +113,8 @@ export type ReportModel = {
   /** "16.535302, -94.993482" */
   coords: string | null;
   bladesInspected: BladeId[];
+  /** `turbine.bladeLengthM ?? inspection.bladeLengthM` (guía de la ficha). */
+  bladeLengthM: number | null;
   drone: DroneSpec | null;
   totals: {
     all: number;

@@ -199,6 +199,14 @@ describe("buildReportModel", () => {
     expect(m.lang).toBe("es");
   });
 
+  it("longitud de pala: la del aerogenerador, si no la de la inspección, si no null", () => {
+    const r = raw();
+    const withTurbine = { ...r, turbine: { ...r.turbine, bladeLengthM: 40 }, inspection: { ...r.inspection, bladeLengthM: 38 } };
+    expect(buildReportModel(withTurbine, opts).bladeLengthM).toBe(40);
+    expect(buildReportModel({ ...r, inspection: { ...r.inspection, bladeLengthM: 38 } }, opts).bladeLengthM).toBe(38);
+    expect(buildReportModel(r, opts).bladeLengthM).toBeNull();
+  });
+
   it("coords null si falta lat o lon", () => {
     const r = raw();
     expect(buildReportModel({ ...r, turbine: { ...r.turbine, lat: null } }, opts).coords).toBeNull();

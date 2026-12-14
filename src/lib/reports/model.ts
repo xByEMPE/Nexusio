@@ -141,6 +141,7 @@ export function buildReportModel(
     turbine: raw.turbine,
     coords: lat === null || lon === null ? null : `${lat.toFixed(6)}, ${lon.toFixed(6)}`,
     bladesInspected,
+    bladeLengthM: raw.turbine.bladeLengthM ?? raw.inspection.bladeLengthM,
     drone: raw.drone,
     totals: { all: raw.findings.length, bySeverity, byBlade },
     blades,
