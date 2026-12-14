@@ -6,6 +6,8 @@ import { ActionForm } from "@/components/inspections/admin/ActionForm";
 import { DeleteDialog } from "@/components/inspections/admin/DeleteDialog";
 import { adminRoutes } from "@/lib/admin/routes";
 import { deleteEnabled } from "@/lib/inspections/flag";
+import { ReportDownloadButtons } from "@/components/reports/ReportDownloadButtons";
+import { unconfirmedNotice } from "@/components/reports/report-links";
 import { InspectionTabContent } from "@/components/inspections/viewer/InspectionTabContent";
 import { InspectionTabs, resolveTab } from "@/components/inspections/viewer/InspectionTabs";
 import { requireStaff } from "@/lib/auth/viewer";
@@ -55,6 +57,12 @@ export default async function InspectionPage({
   const approved = inspection.status === "approved";
   // Los datos de campo los edita solo el admin (técnicos y clientes los ven en solo lectura); los daños, aparte.
   const canEdit = isAdmin;
+  let canDownload = false;
+  if (approved && inspection.kind === "wind_blade") {
+    const { data: allowed, error: accessError } = await sb.rpc("report_access", { p_inspection: inspectionId });
+    canDownload = !accessError && allowed === true;
+  }
+  const unconfirmed = approved ? unconfirmedNotice(data.findings.filter((f) => f.status === "detected").length) : null;
 
   return (
     <div>
@@ -89,6 +97,18 @@ export default async function InspectionPage({
           </div>
         )}
       </div>
+
+      {canDownload && (
+        <div className="mt-4">
+          <ReportDownloadButtons inspectionId={inspectionId} canDownload={canDownload} />
+        </div>
+      )}
+
+      {unconfirmed && (
+        <p role="status" className="mt-4 rounded-[2px] border border-signal-caution/60 p-3 text-sm text-signal-caution">
+          {unconfirmed}
+        </p>
+      )}
 
       {inspection.deleting_at && isAdmin && !canDelete && (
         <p role="alert" className="mt-6 rounded-[2px] border border-signal-caution/60 p-4 text-sm text-signal-caution">

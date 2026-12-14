@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { z } from "zod";
 import { InspectionTabContent } from "@/components/inspections/viewer/InspectionTabContent";
 import { InspectionTabs, resolveTab } from "@/components/inspections/viewer/InspectionTabs";
+import { ReportDownloadButtons } from "@/components/reports/ReportDownloadButtons";
 import { PortalHeader } from "@/components/inspections/portal/PortalHeader";
 import { requireClient } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
@@ -44,6 +45,11 @@ export default async function PortalInspectionPage({
   const tab = resolveTab(tabParam);
   const basePath = `/portal/proyectos/${id}/inspecciones/${inspectionId}`;
   const approved = inspection.status === "approved";
+  let canDownload = false;
+  if (approved && inspection.kind === "wind_blade") {
+    const { data: allowed, error: accessError } = await sb.rpc("report_access", { p_inspection: inspectionId });
+    canDownload = !accessError && allowed === true;
+  }
 
   return (
     <>
@@ -58,6 +64,12 @@ export default async function PortalInspectionPage({
           {inspection.blade_length_m != null && <span className="tabular"> · pala {inspection.blade_length_m} m</span>}
           <span className="tabular"> · {data.captures.length} fotos</span>
         </p>
+
+        {canDownload && (
+          <div className="mt-4">
+            <ReportDownloadButtons inspectionId={inspectionId} canDownload={canDownload} />
+          </div>
+        )}
 
         {inspection.status !== "approved" && (
           <p className="panel mt-6 p-4 text-sm text-foreground-muted">En revisión por NEXUS</p>
