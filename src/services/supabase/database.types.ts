@@ -209,14 +209,14 @@ isOneToOne: false
                   ]
                 },"drone_models": {
                   Row: {
-                    "aperture": string | null,"focal": string | null,"id": string,"manufacturer": string | null,"name": string,"notes_en": string | null,"notes_es": string | null,"resolution_mp": number | null,"sensor": string | null,"shutter": string | null,"updated_at": string,"updated_by": string | null
+                    "aperture": string | null,"focal": string | null,"id": string,"manufacturer": string | null,"name": string,"name_key": string,"notes_en": string | null,"notes_es": string | null,"resolution_mp": number | null,"sensor": string | null,"shutter": string | null,"updated_at": string,"updated_by": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "aperture"?: string | null,"focal"?: string | null,"id"?: string,"manufacturer"?: string | null,"name": string,"notes_en"?: string | null,"notes_es"?: string | null,"resolution_mp"?: number | null,"sensor"?: string | null,"shutter"?: string | null,"updated_at"?: string,"updated_by"?: string | null
+                    "aperture"?: string | null,"focal"?: string | null,"id"?: string,"manufacturer"?: string | null,"name": string,"name_key"?: never,"notes_en"?: string | null,"notes_es"?: string | null,"resolution_mp"?: number | null,"sensor"?: string | null,"shutter"?: string | null,"updated_at"?: string,"updated_by"?: string | null
                   }
                   Update: {
-                    "aperture"?: string | null,"focal"?: string | null,"id"?: string,"manufacturer"?: string | null,"name"?: string,"notes_en"?: string | null,"notes_es"?: string | null,"resolution_mp"?: number | null,"sensor"?: string | null,"shutter"?: string | null,"updated_at"?: string,"updated_by"?: string | null
+                    "aperture"?: string | null,"focal"?: string | null,"id"?: string,"manufacturer"?: string | null,"name"?: string,"name_key"?: never,"notes_en"?: string | null,"notes_es"?: string | null,"resolution_mp"?: number | null,"sensor"?: string | null,"shutter"?: string | null,"updated_at"?: string,"updated_by"?: string | null
                   }
                   Relationships: [
                     {
@@ -351,14 +351,14 @@ isOneToOne: false
                   ]
                 },"inspections": {
                   Row: {
-                    "approved_at": string | null,"approved_by": string | null,"asset_id": string,"asset_lat": number | null,"asset_lon": number | null,"asset_position_source": string | null,"assistant_name": string | null,"blade_length_m": number | null,"created_at": string,"deleting_at": string | null,"drone_model": string | null,"id": string,"id_capture_id": string | null,"inspected_at": string | null,"kind": Database["public"]['Enums']["inspection_kind"],"notes": string | null,"pilot_name": string | null,"project_id": string,"status": Database["public"]['Enums']["inspection_status"],"updated_at": string
+                    "approved_at": string | null,"approved_by": string | null,"asset_id": string,"asset_lat": number | null,"asset_lon": number | null,"asset_position_source": string | null,"assistant_name": string | null,"blade_length_m": number | null,"created_at": string,"deleting_at": string | null,"drone_model": string | null,"id": string,"id_capture_id": string | null,"inspected_at": string | null,"kind": Database["public"]['Enums']["inspection_kind"],"notes": string | null,"pilot_name": string | null,"project_id": string,"status": Database["public"]['Enums']["inspection_status"],"updated_at": string,"upload_closed_at": string | null,"upload_closed_by": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "approved_at"?: string | null,"approved_by"?: string | null,"asset_id": string,"asset_lat"?: number | null,"asset_lon"?: number | null,"asset_position_source"?: string | null,"assistant_name"?: string | null,"blade_length_m"?: number | null,"created_at"?: string,"deleting_at"?: string | null,"drone_model"?: string | null,"id"?: string,"id_capture_id"?: string | null,"inspected_at"?: string | null,"kind": Database["public"]['Enums']["inspection_kind"],"notes"?: string | null,"pilot_name"?: string | null,"project_id": string,"status"?: Database["public"]['Enums']["inspection_status"],"updated_at"?: string
+                    "approved_at"?: string | null,"approved_by"?: string | null,"asset_id": string,"asset_lat"?: number | null,"asset_lon"?: number | null,"asset_position_source"?: string | null,"assistant_name"?: string | null,"blade_length_m"?: number | null,"created_at"?: string,"deleting_at"?: string | null,"drone_model"?: string | null,"id"?: string,"id_capture_id"?: string | null,"inspected_at"?: string | null,"kind": Database["public"]['Enums']["inspection_kind"],"notes"?: string | null,"pilot_name"?: string | null,"project_id": string,"status"?: Database["public"]['Enums']["inspection_status"],"updated_at"?: string,"upload_closed_at"?: string | null,"upload_closed_by"?: string | null
                   }
                   Update: {
-                    "approved_at"?: string | null,"approved_by"?: string | null,"asset_id"?: string,"asset_lat"?: number | null,"asset_lon"?: number | null,"asset_position_source"?: string | null,"assistant_name"?: string | null,"blade_length_m"?: number | null,"created_at"?: string,"deleting_at"?: string | null,"drone_model"?: string | null,"id"?: string,"id_capture_id"?: string | null,"inspected_at"?: string | null,"kind"?: Database["public"]['Enums']["inspection_kind"],"notes"?: string | null,"pilot_name"?: string | null,"project_id"?: string,"status"?: Database["public"]['Enums']["inspection_status"],"updated_at"?: string
+                    "approved_at"?: string | null,"approved_by"?: string | null,"asset_id"?: string,"asset_lat"?: number | null,"asset_lon"?: number | null,"asset_position_source"?: string | null,"assistant_name"?: string | null,"blade_length_m"?: number | null,"created_at"?: string,"deleting_at"?: string | null,"drone_model"?: string | null,"id"?: string,"id_capture_id"?: string | null,"inspected_at"?: string | null,"kind"?: Database["public"]['Enums']["inspection_kind"],"notes"?: string | null,"pilot_name"?: string | null,"project_id"?: string,"status"?: Database["public"]['Enums']["inspection_status"],"updated_at"?: string,"upload_closed_at"?: string | null,"upload_closed_by"?: string | null
                   }
                   Relationships: [
                     {
@@ -384,6 +384,12 @@ isOneToOne: false
       columns: ["project_id"]
 isOneToOne: false
       referencedRelation: "projects"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "inspections_upload_closed_by_fkey"
+      columns: ["upload_closed_by"]
+isOneToOne: false
+      referencedRelation: "profiles"
       referencedColumns: ["id"]
     }
                   ]
@@ -727,6 +733,38 @@ isOneToOne: false
       referencedColumns: ["id"]
     }
                   ]
+                },"project_turbine_blades": {
+                  Row: {
+                    "asset_id": string,"blades": (Database["public"]['Enums']["blade_position"])[],"project_id": string,"updated_at": string,"updated_by": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "asset_id": string,"blades": (Database["public"]['Enums']["blade_position"])[],"project_id": string,"updated_at"?: string,"updated_by"?: string | null
+                  }
+                  Update: {
+                    "asset_id"?: string,"blades"?: (Database["public"]['Enums']["blade_position"])[],"project_id"?: string,"updated_at"?: string,"updated_by"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "project_turbine_blades_asset_id_fkey"
+      columns: ["asset_id"]
+isOneToOne: false
+      referencedRelation: "assets"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "project_turbine_blades_project_id_fkey"
+      columns: ["project_id"]
+isOneToOne: false
+      referencedRelation: "projects"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "project_turbine_blades_updated_by_fkey"
+      columns: ["updated_by"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
+                  ]
                 },"projects": {
                   Row: {
                     "code": string | null,"contacts": NonNullable<Json>,"created_at": string,"created_by": string | null,"default_assistant_name": string | null,"default_drone_model": string | null,"default_pilot_name": string | null,"end_date": string | null,"id": string,"name": string,"notes": string | null,"organization_id": string,"start_date": string | null,"status": Database["public"]['Enums']["project_status"],"updated_at": string
@@ -901,7 +939,9 @@ isOneToOne: true
 { Args: { "p_controller": string }; Returns: undefined
                            },
 "ai_pending_captures":
-{ Args: { "p_limit"?: number }; Returns: { "asset_id": string,"attempts": number,"blade": Database["public"]['Enums']["blade_position"] | null,"capture_id": string,"face": Database["public"]['Enums']["blade_face"] | null,"file_name": string,"gsd_mm_px": number | null,"height_px": number,"inspection_id": string,"inspection_kind": Database["public"]['Enums']["inspection_kind"],"original_path": string,"project_id": string,"radius_center_m": number | null,"width_px": number }[]
+{ Args: { "p_limit"?: number }; Returns: {
+              "asset_id": string,"attempts": number,"blade": Database["public"]['Enums']["blade_position"],"capture_id": string,"face": Database["public"]['Enums']["blade_face"],"file_name": string,"gsd_mm_px": number,"height_px": number,"inspection_id": string,"inspection_kind": Database["public"]['Enums']["inspection_kind"],"original_path": string,"project_id": string,"radius_center_m": number,"width_px": number
+            }[]
                            },
 "ai_record_run":
 { Args: { "p_capture_id": string,"p_error"?: string,"p_manifest": Json,"p_model": string,"p_version": string }; Returns: Json
@@ -945,17 +985,20 @@ isOneToOne: true
 "deletion_preview":
 { Args: { "p_id": string,"p_kind": string,"p_project_id"?: string }; Returns: Json
                            },
+"desktop_close_inspection":
+{ Args: { "p_inspection": string }; Returns: Json
+                           },
+"desktop_open_inspection":
+{ Args: { "p_asset": string,"p_inspection"?: string,"p_project": string }; Returns: Json
+                           },
 "desktop_project_turbines":
 { Args: { "p_project": string }; Returns: Json
                            },
-"reopen_inspection_upload":
-{ Args: { "p_inspection": string }; Returns: undefined
+"desktop_projects":
+{ Args: Record<PropertyKey, never>; Returns: Json
                            },
-"report_access":
-{ Args: { "p_inspection": string }; Returns: boolean
-                           },
-"set_turbine_required_blades":
-{ Args: { "p_project": string,"p_asset": string,"p_blades": string[] }; Returns: undefined
+"desktop_save_position":
+{ Args: { "p_inspection": string,"p_lat": number,"p_lon": number,"p_source": string }; Returns: undefined
                            },
 "finish_inspection_delete":
 { Args: { "p_inspection_id": string }; Returns: Json
@@ -986,6 +1029,15 @@ isOneToOne: true
                            },
 "project_machine_cap":
 { Args: { "p": string }; Returns: number
+                           },
+"reopen_inspection_upload":
+{ Args: { "p_inspection": string }; Returns: undefined
+                           },
+"report_access":
+{ Args: { "p_inspection": string }; Returns: boolean
+                           },
+"set_turbine_required_blades":
+{ Args: { "p_asset": string,"p_blades": (string)[],"p_project": string }; Returns: undefined
                            }
           }
           Enums: {

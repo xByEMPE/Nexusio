@@ -217,7 +217,7 @@ select is((select (value ->> 'dirty')::boolean from public.report_settings where
 
 -- ---- drone_models ------------------------------------------------------------------------------------------------------
 select tests.login_as(:'mgr_a');
-select is((select resolution_mp from public.drone_models where name = 'DJI Matrice 4E'), 20::numeric, 'cliente lee drone_models (semilla)');
+select is((select resolution_mp from public.drone_models where name = 'Matrice 4E'), 48::numeric, 'cliente lee drone_models (semilla)');
 select throws_ok($$insert into public.drone_models (name) values ('Otro dron')$$, '42501', null, 'cliente no inserta en drone_models');
 select tests.logout();
 
