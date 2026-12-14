@@ -15,8 +15,10 @@ function fakeDb(data: Record<string, unknown>) {
   const db = {
     from(table: string) {
       const eqs: [string, unknown][] = [];
+      let select = "";
       const result = () => {
-        const d = data[table];
+        // Las palas fotografiadas se piden a `inspections` con embebidos de `captures` (otra consulta a la tabla).
+        const d = table === "inspections" && select.includes("blade_captures") ? data.inspection_blades : data[table];
         const rows = Array.isArray(d)
           ? d.filter((r: Record<string, unknown>) => eqs.every(([c, v]) => !(c in r) || r[c] === v))
           : d;
@@ -27,6 +29,7 @@ function fakeDb(data: Record<string, unknown>) {
         b[method] = (...args: unknown[]) => {
           calls.push({ table, method, args });
           if (method === "eq") eqs.push([args[0] as string, args[1]]);
+          if (method === "select") select = String(args[0]);
           return b;
         };
       }
@@ -48,6 +51,10 @@ const inspection = {
   asset_lat: 16.1, asset_lon: -94.1,
 };
 
+/** Respuesta de PostgREST a la consulta de palas fotografiadas: un alias por pala con 0 o 1 foto. */
+const blades = (list: ("A" | "B" | "C")[]) =>
+  Object.fromEntries((["A", "B", "C"] as const).map((b) => [b.toLowerCase(), list.includes(b) ? [{ blade_captures: { blade: b } }] : []]));
+
 const base = () => ({
   inspections: inspection,
   assets: { name: "45", code: "WTG-45", lat: null, lon: null, site_id: "s1" },
@@ -57,8 +64,8 @@ const base = () => ({
     name: "DJI Matrice 4E", manufacturer: "DJI", sensor: "CMOS", resolution_mp: 20, aperture: "f/2.8",
     shutter: "Mecánico", focal: null, notes_es: null, notes_en: null,
   }],
-  // Fotos de pala: A (con daños en otra parte del base) y C, repetidas como en la tabla real.
-  blade_captures: [{ blade: "C" }, { blade: "A" }, { blade: "C" }],
+  // Palas fotografiadas (una foto como mucho por pala): A (con daños en otra parte del base) y C.
+  inspection_blades: blades(["A", "C"]),
   mosaics: [
     { id: "m2", kind: "blade_strip", spectrum: "rgb", blade: "A", face: "PS", format: "image", path: "o/m2.jpg", width_px: 200, height_px: 4000, root_row_px: 10, tip_row_px: 3990, root_at_top: true, mm_per_px: 5, updated_at: "2026-12-02T00:00:00Z" },
     { id: "m1", kind: "blade_strip", spectrum: "thermal", blade: "B", face: "LE", format: "dzi", path: "o/m1.dzi", width_px: 100, height_px: 9000, root_row_px: null, tip_row_px: null, root_at_top: null, mm_per_px: null, updated_at: "2026-12-02T00:00:00Z" },
@@ -124,13 +131,40 @@ describe("loadReportRaw", () => {
     expect(raw!.translations).toEqual({});
     // Palas fotografiadas de la inspección, sin repetir y en orden.
     expect(raw!.capturedBlades).toEqual(["A", "C"]);
-    expect(calls).toContainEqual({ table: "blade_captures", method: "eq", args: ["captures.inspection_id", "i1"] });
+  });
+
+  it("palas fotografiadas: una sola consulta desde la inspección por sus capturas, una foto como mucho por pala", async () => {
+    const { db, calls } = fakeDb(base());
+    await loadReportRaw(db, "i1");
+    // Nada desde blade_captures (sin índice por pala): se parte de captures por inspection_id.
+    expect(calls.some((c) => c.table === "blade_captures" || c.table === "captures")).toBe(false);
+    const bladeSelect = calls
+      .filter((c) => c.table === "inspections" && c.method === "select")
+      .map((c) => String(c.args[0]))
+      .find((s) => s.includes("blade_captures"));
+    expect(bladeSelect).toBe(
+      "a:captures!captures_inspection_id_fkey(blade_captures!inner(blade)), " +
+        "b:captures!captures_inspection_id_fkey(blade_captures!inner(blade)), " +
+        "c:captures!captures_inspection_id_fkey(blade_captures!inner(blade))",
+    );
+    for (const b of ["A", "B", "C"]) {
+      const alias = b.toLowerCase();
+      expect(calls).toContainEqual({ table: "inspections", method: "eq", args: [`${alias}.blade_captures.blade`, b] });
+      expect(calls).toContainEqual({ table: "inspections", method: "limit", args: [1, { referencedTable: alias }] });
+    }
+    expect(calls.filter((c) => c.table === "inspections" && c.method === "eq" && c.args[0] === "id")).toHaveLength(2);
+  });
+
+  it("palas fotografiadas: embebido como objeto o como lista, y una pala sin fotos", async () => {
+    const asList = { a: [{ blade_captures: [{ blade: "A" }] }], b: [{ blade_captures: { blade: "B" } }], c: [] };
+    expect((await loadReportRaw(fakeDb({ ...base(), inspection_blades: asList }).db, "i1"))!.capturedBlades).toEqual(["A", "B"]);
+    expect((await loadReportRaw(fakeDb({ ...base(), inspection_blades: null }).db, "i1"))!.capturedBlades).toEqual([]);
   });
 
   it("pala fotografiada: entra en la huella (una pala limpia nueva cambia el reporte)", async () => {
-    const none = await loadReportRaw(fakeDb({ ...base(), blade_captures: [] }).db, "i1");
+    const none = await loadReportRaw(fakeDb({ ...base(), inspection_blades: blades([]) }).db, "i1");
     expect(none!.capturedBlades).toEqual([]);
-    const withB = await loadReportRaw(fakeDb({ ...base(), blade_captures: [{ blade: "B" }] }).db, "i1");
+    const withB = await loadReportRaw(fakeDb({ ...base(), inspection_blades: blades(["B"]) }).db, "i1");
     expect(withB!.capturedBlades).toEqual(["B"]);
     expect(reportHash(withB!, "es", 0)).not.toBe(reportHash(none!, "es", 0));
   });

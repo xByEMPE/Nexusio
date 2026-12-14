@@ -179,9 +179,64 @@ describe("buildReportImages", () => {
     // El mosaico de la tira y el del daño se descargan una sola vez cada uno, como «mosaic» (plazo largo).
     expect(src.mock.calls.filter(([p]) => p === "m/ps.jpg")).toHaveLength(1);
     expect(src.mock.calls.filter(([p]) => p === "m/le.jpg")).toHaveLength(1);
-    expect(src.mock.calls.filter(([p]) => p.startsWith("m/")).every((c) => (c as unknown[])[1] === "mosaic")).toBe(true);
+    expect(src.mock.calls.filter(([p]) => p.endsWith(".jpg")).every((c) => (c as unknown[])[1] === "mosaic")).toBe(true);
     // Solo falla la tira DZI sin teselas; los daños sobre DZI o mosaico desconocido no tienen fuente.
     expect(out.missing).toBe(1);
+  });
+
+  it("DZI: el XML y cada tesela con el plazo corto de las fotos; el mosaico imagen con el largo", async () => {
+    const xml = Buffer.from(
+      '<?xml version="1.0"?><Image TileSize="256" Overlap="0" Format="jpg" xmlns="http://schemas.microsoft.com/deepzoom/2008"><Size Width="200" Height="400"/></Image>',
+    );
+    const ps = mosaic({ id: "ps", face: "PS", mmPerPx: 10 });
+    const ss = mosaic({ id: "ss", face: "SS", format: "dzi", path: "m/ss.dzi", widthPx: 200, heightPx: 400 });
+    // Nivel completo (200×400) en teselas de 256: 0_0 de 200×256 y 0_1 de 200×144.
+    const src = vi.fn(async (p: string, _kind?: string) =>
+      p.endsWith(".dzi") ? xml : p.endsWith("0_0.jpg") ? gray(200, 256) : p.endsWith("0_1.jpg") ? gray(200, 144) : gray(200, 4000),
+    );
+    const model = buildReportModel(raw([], [ps, ss]), opts);
+    const out = await buildReportImages(model, src, [ps, ss]);
+    expect(out.strips.ss).toBeInstanceOf(Buffer);
+    expect(out.strips.ps).toBeInstanceOf(Buffer);
+    const kindOf = (p: string) => src.mock.calls.filter(([q]) => q === p).map(([, k]) => k);
+    expect(kindOf("m/ps.jpg")).toEqual(["mosaic"]);
+    expect(kindOf("m/ss.dzi")).toEqual(["photo"]);
+    const tiles = src.mock.calls.filter(([p]) => p.startsWith("m/ss_files/"));
+    expect(tiles.map(([p]) => p)).toEqual(["m/ss_files/9/0_0.jpg", "m/ss_files/9/0_1.jpg"]);
+    expect(tiles.every(([, k]) => k === "photo")).toBe(true);
+  });
+
+  it("mosaico por mosaico (sus daños y luego su tira): a lo sumo 3 mosaicos en memoria a la vez", async () => {
+    // 3 palas × PS/SS: 6 tiras, cada una con un daño sobre su mosaico.
+    const ms = (["A", "B", "C"] as const).flatMap((b) =>
+      (["PS", "SS"] as const).map((f) => mosaic({ id: `${b}${f}`, blade: b, face: f, mmPerPx: 10 })),
+    );
+    const region = { type: "box" as const, points: [[0.2, 0.5], [0.8, 0.51]] as [number, number][] };
+    const findings = ms.map((m) => finding({ id: `f${m.id}`, mosaicId: m.id, blade: m.blade, face: m.face, region }));
+    const events: string[] = [];
+    let resident = 0;
+    let maxResident = 0;
+    const src = vi.fn(async (p: string) => {
+      resident++;
+      maxResident = Math.max(maxResident, resident);
+      events.push(`load ${p}`);
+      return gray(200, 4000);
+    });
+    const onMosaicRelease = (p: string) => {
+      resident--;
+      events.push(`release ${p}`);
+    };
+    const out = await buildReportImages(buildReportModel(raw(findings, ms), opts), src, ms, { onMosaicRelease });
+    expect(Object.keys(out.strips).sort()).toEqual(ms.map((m) => m.id).sort());
+    expect(Object.values(out.damages).every((d) => d.full && d.crop)).toBe(true);
+    expect(out.missing).toBe(0);
+    // Cada mosaico se descarga una vez y se suelta una vez.
+    expect(src).toHaveBeenCalledTimes(6);
+    expect(events.filter((e) => e.startsWith("release"))).toHaveLength(6);
+    expect(maxResident).toBeLessThanOrEqual(3);
+    // El primero se suelta antes de que se pida el cuarto.
+    expect(events.indexOf("release m/APS.jpg")).toBeGreaterThan(-1);
+    expect(events.indexOf("release m/APS.jpg")).toBeLessThan(events.indexOf("load m/BSS.jpg"));
   });
 
   it("señal abortada (plazo vencido): las descargas en curso dan null al momento y las de la cola no empiezan", async () => {
@@ -229,6 +284,17 @@ describe("sharedSource", () => {
     // Sin consumidores pendientes ya no se guarda: otra petición vuelve a descargar.
     await s.src("m.jpg");
     expect(src).toHaveBeenCalledTimes(2);
+  });
+
+  it("avisa una vez al soltar una ruta (al terminar su último consumidor)", async () => {
+    const released: string[] = [];
+    const s = sharedSource(async () => Buffer.from("x"), (p) => released.push(p));
+    s.claim("m.jpg");
+    s.claim("m.jpg");
+    await s.use("m.jpg", () => s.src("m.jpg"));
+    expect(released).toEqual([]);
+    await s.use("m.jpg", () => s.src("m.jpg"));
+    expect(released).toEqual(["m.jpg"]);
   });
 
   it("rutas sin consumidor anotado (teselas DZI) no se guardan; un consumidor que falla también libera", async () => {

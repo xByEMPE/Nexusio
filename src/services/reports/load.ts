@@ -49,17 +49,24 @@ export async function loadReportRaw(db: SupabaseClient<Database>, inspectionId: 
   if (!insp || insp.kind !== "wind_blade" || insp.status !== "approved" || insp.deleting_at) return null;
 
   const droneName = insp.drone_model?.trim() ?? "";
-  // Palas fotografiadas: una consulta por pala con limit 1 (una inspección puede tener miles de fotos).
-  const bladeQueries = Promise.all(
-    BLADES.map((blade) =>
-      db
-        .from("blade_captures")
-        .select("blade, captures!inner(inspection_id)")
-        .eq("captures.inspection_id", inspectionId)
-        .eq("blade", blade)
-        .limit(1),
-    ),
-  );
+  // Palas fotografiadas en UNA consulta que parte de las capturas de la inspección (índice por inspection_id; nada
+  // desde blade_captures, sin índice por pala): un alias por pala con como mucho una foto. Traer todas las capturas
+  // y quitar repetidas no sirve: una inspección puede tener miles de fotos y PostgREST corta en max_rows (1000).
+  const bladeQuery = db
+    .from("inspections")
+    .select(
+      "a:captures!captures_inspection_id_fkey(blade_captures!inner(blade)), " +
+        "b:captures!captures_inspection_id_fkey(blade_captures!inner(blade)), " +
+        "c:captures!captures_inspection_id_fkey(blade_captures!inner(blade))",
+    )
+    .eq("id", inspectionId)
+    .eq("a.blade_captures.blade", "A")
+    .eq("b.blade_captures.blade", "B")
+    .eq("c.blade_captures.blade", "C")
+    .limit(1, { referencedTable: "a" })
+    .limit(1, { referencedTable: "b" })
+    .limit(1, { referencedTable: "c" })
+    .maybeSingle();
   const [assetRes, specRes, findingsRes, mosaicsRes, droneRes, bladeRes] = await Promise.all([
     db.from("assets").select("name, code, lat, lon, site_id").eq("id", insp.asset_id).maybeSingle(),
     db.from("wind_turbine_specs").select("manufacturer, model, blade_length_m").eq("asset_id", insp.asset_id).maybeSingle(),
@@ -84,11 +91,12 @@ export async function loadReportRaw(db: SupabaseClient<Database>, inspectionId: 
           .order("name")
           .limit(1)
       : Promise.resolve({ data: [], error: null }),
-    bladeQueries,
+    bladeQuery,
   ]);
-  for (const r of [assetRes, specRes, findingsRes, mosaicsRes, droneRes, ...bladeRes]) if (r.error) throw r.error;
-  const photographed = new Set(bladeRes.flatMap((r) => (r.data ?? []).map((row) => row.blade as BladeId)));
-  const capturedBlades = BLADES.filter((b) => photographed.has(b));
+  for (const r of [assetRes, specRes, findingsRes, mosaicsRes, droneRes, bladeRes]) if (r.error) throw r.error;
+  // Con foto si su alias trae alguna captura (el filtro `!inner` ya dejó solo las de esa pala).
+  const photos = (bladeRes.data ?? {}) as Partial<Record<"a" | "b" | "c", unknown[] | null>>;
+  const capturedBlades = BLADES.filter((b) => (photos[b.toLowerCase() as "a" | "b" | "c"]?.length ?? 0) > 0);
 
   const asset = assetRes.data;
   if (!asset) return null;

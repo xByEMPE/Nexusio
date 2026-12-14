@@ -41,6 +41,8 @@ export type BuiltImages = ReportImages & {
 export type BuildImagesOptions = {
   /** Se aborta al vencer el plazo de la generación: corta las descargas pendientes y evita las que faltan. */
   signal?: AbortSignal;
+  /** Aviso al soltar el buffer de un mosaico (terminó su último consumidor); para medir memoria en pruebas. */
+  onMosaicRelease?: (path: string) => void;
 };
 
 /**
@@ -153,9 +155,10 @@ export async function mosaicBand(
  * Fuente compartida de los mosaicos: cada ruta se descarga una sola vez mientras tenga consumidores pendientes (la
  * tira y los daños sobre ese mosaico) y el buffer se suelta al terminar el último, en vez de guardarlo hasta el
  * final de la generación. `claim` anota un consumidor antes de empezar; `use` lo ejecuta y lo da por terminado
- * (también si falla). Una ruta sin consumidor anotado (XML y teselas DZI) no se guarda.
+ * (también si falla). Una ruta sin consumidor anotado (teselas DZI) no se guarda. `onRelease` avisa al soltar una
+ * ruta.
  */
-export function sharedSource(src: ImageSource) {
+export function sharedSource(src: ImageSource, onRelease?: (path: string) => void) {
   const cache = new Map<string, Promise<Buffer | null>>();
   const users = new Map<string, number>();
   return {
@@ -171,6 +174,7 @@ export function sharedSource(src: ImageSource) {
         else {
           users.delete(path);
           cache.delete(path);
+          onRelease?.(path);
         }
       }
     },
@@ -234,8 +238,9 @@ async function readOptional(file: string): Promise<Buffer | null> {
  * recorte de la región (sin región, sin recorte). Por daño en reconstrucción: la franja de ±2 m y el recorte
  * sobre el mosaico (`mosaics` = los del reporte; si el mosaico no está o es DZI, sin imágenes). Tiras de
  * cada pala con sus marcadores. Todo lo que falle queda en null, se cuenta en `missing` y el reporte se genera
- * igual; el logo sí es obligatorio. Hasta 3 descargas/procesos a la vez. Con `signal` abortada (plazo de la
- * generación vencido) ya no se descarga nada: lo pendiente sale en null y el resultado se descarta.
+ * igual; el logo sí es obligatorio. Hasta 3 descargas/procesos a la vez, mosaico por mosaico (a lo sumo 3 en
+ * memoria). Con `signal` abortada (plazo de la generación vencido) ya no se descarga nada: lo pendiente sale en
+ * null y el resultado se descarta.
  */
 export async function buildReportImages(
   model: ReportModel,
@@ -245,11 +250,14 @@ export async function buildReportImages(
 ): Promise<BuiltImages> {
   const run = limit(CONCURRENCY);
   const source = untilAborted(src, opts.signal);
-  // Los mosaicos se comparten entre la tira y los daños marcados en ella: se descargan una vez y se sueltan al
-  // terminar su último consumidor.
-  const shared = sharedSource((p) => source(p, "mosaic"));
   const mosaicById = new Map<string, RawMosaic>(mosaics.map((m) => [m.id, m]));
   for (const b of model.blades) for (const st of b.strips) mosaicById.set(st.mosaic.id, st.mosaic);
+  // Solo un mosaico imagen (un archivo grande) lleva el plazo largo; el XML y cada tesela de un DZI son archivos
+  // pequeños, con el de las fotos.
+  const imageMosaics = new Set([...mosaicById.values()].filter((m) => m.format === "image").map((m) => m.path));
+  // Los mosaicos se comparten entre la tira y los daños marcados en ella: se descargan una vez y se sueltan al
+  // terminar su último consumidor.
+  const shared = sharedSource((p) => source(p, imageMosaics.has(p) ? "mosaic" : "photo"), opts.onMosaicRelease);
   let missing = 0;
   /** Una imagen que debía salir y es null cuenta como fallida. */
   const wanted = (img: Buffer | null) => {
@@ -292,31 +300,52 @@ export async function buildReportImages(
   const strips = model.blades.flatMap((b) =>
     b.strips.map((st) => ({ id: st.mosaic.id, mosaic: st.mosaic, markers: stripMarkers(b, st.face) })),
   );
-  // Consumidores de cada mosaico, anotados antes de empezar: así el buffer vive hasta que termina el último.
-  for (const d of entries) {
-    const m = bandMosaic(d);
-    if (m) shared.claim(m.path);
-  }
-  for (const st of strips) shared.claim(st.mosaic.path);
 
-  const [logo, cover, damageList, stripList] = await Promise.all([
+  // Orden de trabajo: primero los daños en foto; luego mosaico por mosaico, sus daños y al final su tira. Con la cola
+  // en orden de llegada de 3, un mosaico solo sigue en memoria mientras corre alguna de sus tareas: a lo sumo 3 a la
+  // vez (antes, todos los daños iban antes que todas las tiras y cada mosaico esperaba a su tira hasta el final).
+  // Los consumidores de cada mosaico se anotan antes de empezar: así el buffer vive hasta que termina el último.
+  type Task = () => Promise<void>;
+  const damageOut = new Map<string, { full: Buffer | null; crop: Buffer | null }>();
+  const stripOut = new Map<string, Buffer | null>();
+  const photoTasks: Task[] = [];
+  const byMosaic = new Map<string, Task[]>();
+  const mosaicTasks = (path: string): Task[] => {
+    shared.claim(path);
+    let list = byMosaic.get(path);
+    if (!list) byMosaic.set(path, (list = []));
+    return list;
+  };
+  for (const d of entries) {
+    const task: Task = async () => {
+      damageOut.set(d.findingId, await damageImages(d));
+    };
+    const m = bandMosaic(d);
+    (m ? mosaicTasks(m.path) : photoTasks).push(task);
+  }
+  for (const st of strips) {
+    mosaicTasks(st.mosaic.path).push(async () => {
+      const img = await shared.use(st.mosaic.path, () =>
+        stripWithMarkers(shared.src, st.mosaic, st.markers, model.bladeLengthM),
+      );
+      stripOut.set(st.id, wanted(img));
+    });
+  }
+  const tasks = [...photoTasks, ...[...byMosaic.values()].flat()];
+
+  const [logo, cover] = await Promise.all([
     readFile(LOGO),
     readOptional(COVER),
-    Promise.all(entries.map((d) => run(() => damageImages(d)).then((img) => [d.findingId, img] as const))),
-    Promise.all(
-      strips.map((st) =>
-        run(() =>
-          shared.use(st.mosaic.path, () => stripWithMarkers(shared.src, st.mosaic, st.markers, model.bladeLengthM)),
-        ).then((img) => [st.id, wanted(img)] as const),
-      ),
-    ),
+    Promise.all(tasks.map((t) => run(t))),
   ]);
 
   return {
     logo,
     cover,
-    damages: Object.fromEntries(damageList),
-    strips: Object.fromEntries(stripList),
+    damages: Object.fromEntries(
+      entries.map((d) => [d.findingId, damageOut.get(d.findingId) ?? { full: null, crop: null }]),
+    ),
+    strips: Object.fromEntries(strips.map((st) => [st.id, stripOut.get(st.id) ?? null])),
     missing,
   };
 }
