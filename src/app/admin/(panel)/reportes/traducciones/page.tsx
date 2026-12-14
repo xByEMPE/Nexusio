@@ -181,9 +181,13 @@ export default async function ReportTranslationsPage({ searchParams }: { searchP
       )}
       {capped && (
         <p role="status" className="mt-6 text-sm text-signal-caution">
-          {filters.projectId
-            ? `Hay más de ${TRANSLATION_FINDINGS_CAP} daños en este proyecto: filtra por inspección para ver todos.`
-            : `Hay más de ${TRANSLATION_FINDINGS_CAP} daños: filtra por proyecto para ver todos.`}
+          {capped === "inspections"
+            ? filters.projectId
+              ? "Hay más de 1000 inspecciones aprobadas en este proyecto: filtra por inspección para ver todas."
+              : "Hay más de 1000 inspecciones aprobadas: filtra por proyecto para ver todas."
+            : filters.projectId
+              ? `Hay más de ${TRANSLATION_FINDINGS_CAP} daños en este proyecto: filtra por inspección para ver todos.`
+              : `Hay más de ${TRANSLATION_FINDINGS_CAP} daños: filtra por proyecto para ver todos.`}
         </p>
       )}
       {!loadError && rows.length === 0 && (

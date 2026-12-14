@@ -20,6 +20,9 @@ const INSPECTION_SELECT = "id, project_id, projects(name), assets(name, sites(na
 const QUEUE_FINDING_SELECT =
   `inspection_id, ${FINDING_SELECT}, mosaic:mosaics!findings_mosaic_id_fkey(id, blade, face), finding_translations(source_hash, text, origin)` as const;
 
+/** Por qué la cola quedó incompleta: daños sin leer (tope de daños) o inspecciones sin leer; con ambas, «findings». */
+export type QueueCapped = false | "findings" | "inspections";
+
 export type TranslationRow = {
   findingId: string;
   projectId: string;
@@ -64,7 +67,7 @@ const bladeRank = (b: BladeId | null) => (b ? "ABC".indexOf(b) : 3);
 export async function loadTranslationQueue(
   sb: SupabaseClient<Database>,
   filters: TranslationFilters,
-): Promise<{ rows: TranslationRow[]; total: number; capped: boolean }> {
+): Promise<{ rows: TranslationRow[]; total: number; capped: QueueCapped }> {
   let inspQuery = sb.from("inspections").select(INSPECTION_SELECT, { count: "exact" }).eq("kind", "wind_blade").eq("status", "approved").is("deleting_at", null);
   if (filters.projectId) inspQuery = inspQuery.eq("project_id", filters.projectId);
   if (filters.inspectionId) inspQuery = inspQuery.eq("id", filters.inspectionId);
@@ -75,7 +78,7 @@ export async function loadTranslationQueue(
   if (inspError) throw inspError;
   if (!insps?.length) return { rows: [], total: 0, capped: false };
   // Quedaron inspecciones del filtro sin leer (por el límite pedido o por el `max_rows` del servidor).
-  let capped = (inspCount ?? insps.length) > insps.length;
+  let capped: QueueCapped = (inspCount ?? insps.length) > insps.length ? "inspections" : false;
 
   const meta = new Map<string, InspectionMeta>(
     insps.map((i, rank) => {
@@ -122,7 +125,7 @@ export async function loadTranslationQueue(
       for (const f of page) {
         if (f.inspection_id !== current) {
           if (found.length >= TRANSLATION_FINDINGS_CAP) {
-            capped = true;
+            capped = "findings";
             break reading;
           }
           current = f.inspection_id;
