@@ -25,6 +25,7 @@ export type RawFinding = {
   widthMm: number | null;
   lengthMm: number | null;
   radiusM: number | null;
+  /** Coordenadas normalizadas 0..1 sobre el ancho y el alto de la foto (no px). */
   region: { type: "box" | "polygon"; points: [number, number][] } | null;
   notes: string | null;
   updatedAt: string;
