@@ -70,6 +70,11 @@ export type ReportRaw = {
   drone: DroneSpec | null;
   findings: RawFinding[];
   mosaics: RawMosaic[];
+  /**
+   * Palas con al menos una foto en la inspección (sin repetir, en orden A..C): una pala fotografiada sin daños ni
+   * tira también cuenta como inspeccionada y tiene su sección («No se localizaron daños en esta pala»).
+   */
+  capturedBlades: BladeId[];
   /** Por id de daño. */
   translations: Record<string, { text: string; sourceHash: string }>;
 };

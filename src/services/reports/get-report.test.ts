@@ -163,6 +163,7 @@ const raw = (over: Partial<ReportRaw> = {}): ReportRaw => ({
   drone: null,
   findings: [finding({ id: "f1", notes: "Erosión leve" })],
   mosaics: [],
+  capturedBlades: ["A"],
   translations: {},
   ...over,
 });

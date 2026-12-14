@@ -24,7 +24,7 @@ function raw(findings: RawFinding[], parkName = "Parque Prueba"): ReportRaw {
       name: "Matrice 4E", manufacturer: "DJI", sensor: null, resolutionMp: 20, aperture: null, shutter: null,
       focal: null, notesEs: null, notesEn: null,
     },
-    findings, mosaics: [], translations: {},
+    findings, mosaics: [], capturedBlades: [], translations: {},
   };
 }
 

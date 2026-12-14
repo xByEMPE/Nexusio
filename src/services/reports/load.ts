@@ -6,6 +6,7 @@ import { oneOrNull } from "@/services/inspections/viewer-data";
 type Region = NonNullable<RawFinding["region"]>;
 
 const byId = <T extends { id: string }>(a: T, b: T) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+const BLADES: BladeId[] = ["A", "B", "C"];
 
 /** Comodines de LIKE escapados: el nombre se compara literal (solo sin distinguir mayúsculas). */
 const escapeLike = (s: string) => s.replace(/[\\%_]/g, "\\$&");
@@ -31,7 +32,8 @@ const severity = (n: number) => Math.min(5, Math.max(1, Math.round(n))) as RawFi
  * los daños `confirmed`; pala y cara salen de `blade_captures` (daño en foto) o del mosaico (daño en
  * reconstrucción). Mosaicos del reporte: `blade_strip` RGB. Listas ordenadas por id (huella estable).
  * Sin `updated_at` de daños ni inspección: cambia sin tocar el contenido (p. ej. «Marcar como revisado») y
- * movería la huella; el del mosaico sí entra (el modelo elige la tira más reciente con él).
+ * movería la huella; el del mosaico sí entra (el modelo elige la tira más reciente con él). `capturedBlades`:
+ * palas con alguna foto en `blade_captures`, para reportar también una pala limpia sin tira.
  * `translations` va vacío: lo llena el orquestador.
  */
 export async function loadReportRaw(db: SupabaseClient<Database>, inspectionId: string): Promise<ReportRaw | null> {
@@ -47,7 +49,18 @@ export async function loadReportRaw(db: SupabaseClient<Database>, inspectionId: 
   if (!insp || insp.kind !== "wind_blade" || insp.status !== "approved" || insp.deleting_at) return null;
 
   const droneName = insp.drone_model?.trim() ?? "";
-  const [assetRes, specRes, findingsRes, mosaicsRes, droneRes] = await Promise.all([
+  // Palas fotografiadas: una consulta por pala con limit 1 (una inspección puede tener miles de fotos).
+  const bladeQueries = Promise.all(
+    BLADES.map((blade) =>
+      db
+        .from("blade_captures")
+        .select("blade, captures!inner(inspection_id)")
+        .eq("captures.inspection_id", inspectionId)
+        .eq("blade", blade)
+        .limit(1),
+    ),
+  );
+  const [assetRes, specRes, findingsRes, mosaicsRes, droneRes, bladeRes] = await Promise.all([
     db.from("assets").select("name, code, lat, lon, site_id").eq("id", insp.asset_id).maybeSingle(),
     db.from("wind_turbine_specs").select("manufacturer, model, blade_length_m").eq("asset_id", insp.asset_id).maybeSingle(),
     db
@@ -71,8 +84,11 @@ export async function loadReportRaw(db: SupabaseClient<Database>, inspectionId: 
           .order("name")
           .limit(1)
       : Promise.resolve({ data: [], error: null }),
+    bladeQueries,
   ]);
-  for (const r of [assetRes, specRes, findingsRes, mosaicsRes, droneRes]) if (r.error) throw r.error;
+  for (const r of [assetRes, specRes, findingsRes, mosaicsRes, droneRes, ...bladeRes]) if (r.error) throw r.error;
+  const photographed = new Set(bladeRes.flatMap((r) => (r.data ?? []).map((row) => row.blade as BladeId)));
+  const capturedBlades = BLADES.filter((b) => photographed.has(b));
 
   const asset = assetRes.data;
   if (!asset) return null;
@@ -170,6 +186,7 @@ export async function loadReportRaw(db: SupabaseClient<Database>, inspectionId: 
     drone,
     findings,
     mosaics,
+    capturedBlades,
     translations: {},
   };
 }

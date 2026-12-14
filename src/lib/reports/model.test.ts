@@ -40,6 +40,7 @@ function raw(over: Partial<ReportRaw> = {}): ReportRaw {
     drone: null,
     findings: [],
     mosaics: [],
+    capturedBlades: [],
     translations: {},
     ...over,
   };
@@ -95,6 +96,16 @@ describe("buildReportModel", () => {
     const m = buildReportModel(raw(), opts);
     expect(m.blades).toEqual([]);
     expect(m.bladesInspected).toEqual([]);
+  });
+
+  it("pala fotografiada sin daños ni tira: cuenta como inspeccionada y tiene su sección (limpia)", () => {
+    const m = buildReportModel(
+      raw({ capturedBlades: ["A", "C"], findings: [finding({ id: "f1", blade: "A" })], mosaics: [mosaic("m1", "B", "PS")] }),
+      opts,
+    );
+    expect(m.bladesInspected).toEqual(["A", "B", "C"]);
+    expect(m.blades.map((b) => b.blade)).toEqual(["A", "B", "C"]);
+    expect(m.blades[2]).toEqual({ blade: "C", damages: [], strips: [] });
   });
 
   it("conserva nulos en medidas, radio y región", () => {

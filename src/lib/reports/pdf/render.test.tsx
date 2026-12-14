@@ -58,6 +58,7 @@ function raw(findings: RawFinding[], mosaics: RawMosaic[] = []): ReportRaw {
     },
     findings,
     mosaics,
+    capturedBlades: [],
     translations: {},
   };
 }
@@ -138,6 +139,14 @@ describe("renderReportPdf", () => {
     const buf = await renderReportPdf(model, imagesFor(r, { cover: null }));
     expect(buf.subarray(0, 4).toString("latin1")).toBe("%PDF");
     expect(await pageCount(buf)).toBe(5);
+  }, 60_000);
+
+  it("pala fotografiada limpia, sin tira: tiene su página de sección (y cuenta en la portada)", async () => {
+    const r = { ...raw([]), capturedBlades: ["B" as const] };
+    const model = buildReportModel(r, opts("es"));
+    expect(model.bladesInspected).toEqual(["B"]);
+    const buf = await renderReportPdf(model, imagesFor(r, { cover: null }));
+    expect(await pageCount(buf)).toBe(4 + 1 + 1);
   }, 60_000);
 
   it("daño con imágenes, medidas, radio, región y comentario nulos: genera", async () => {

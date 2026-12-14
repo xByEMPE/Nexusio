@@ -36,6 +36,7 @@ function makeRaw(): ReportRaw {
       },
     ],
     mosaics: [],
+    capturedBlades: ["A"],
     translations: { f1: { text: "Loss of dust cover", sourceHash: "abc" } },
   };
 }
@@ -62,8 +63,15 @@ describe("reportHash", () => {
   it("no depende del orden de claves", () => {
     const a = makeRaw();
     const b = JSON.parse(JSON.stringify(a)) as ReportRaw;
-    const reordered = { translations: b.translations, mosaics: b.mosaics, findings: b.findings, drone: b.drone, turbine: b.turbine, park: b.park, inspection: b.inspection } as ReportRaw;
+    const reordered = { translations: b.translations, capturedBlades: b.capturedBlades, mosaics: b.mosaics, findings: b.findings, drone: b.drone, turbine: b.turbine, park: b.park, inspection: b.inspection } as ReportRaw;
     expect(reportHash(reordered, "en", 0)).toBe(reportHash(a, "en", 0));
+  });
+
+  it("cambia si cambian las palas fotografiadas (una pala limpia aparece en el reporte)", () => {
+    const a = makeRaw();
+    const b = makeRaw();
+    b.capturedBlades = ["A", "B"];
+    expect(reportHash(b, "es", 0)).not.toBe(reportHash(a, "es", 0));
   });
 
   it("cambia si cambian las notas de un daño", () => {

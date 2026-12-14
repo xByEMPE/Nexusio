@@ -6,19 +6,27 @@ import { loadReportRaw } from "./load";
 
 type Call = { table: string; method: string; args: unknown[] };
 
-/** Cliente falso: cada tabla devuelve lo que se le dé (la forma de PostgREST); registra filtros y llamadas. */
+/**
+ * Cliente falso: cada tabla devuelve lo que se le dé (la forma de PostgREST); registra filtros y llamadas. En una
+ * lista, `eq` filtra solo por columnas que las filas tienen (las demás se ignoran).
+ */
 function fakeDb(data: Record<string, unknown>) {
   const calls: Call[] = [];
   const db = {
     from(table: string) {
+      const eqs: [string, unknown][] = [];
       const result = () => {
         const d = data[table];
-        return { data: d === undefined ? null : structuredClone(d), error: null };
+        const rows = Array.isArray(d)
+          ? d.filter((r: Record<string, unknown>) => eqs.every(([c, v]) => !(c in r) || r[c] === v))
+          : d;
+        return { data: rows === undefined ? null : structuredClone(rows), error: null };
       };
       const b: Record<string, unknown> = {};
       for (const method of ["select", "eq", "in", "ilike", "order", "limit"]) {
         b[method] = (...args: unknown[]) => {
           calls.push({ table, method, args });
+          if (method === "eq") eqs.push([args[0] as string, args[1]]);
           return b;
         };
       }
@@ -49,6 +57,8 @@ const base = () => ({
     name: "DJI Matrice 4E", manufacturer: "DJI", sensor: "CMOS", resolution_mp: 20, aperture: "f/2.8",
     shutter: "Mecánico", focal: null, notes_es: null, notes_en: null,
   }],
+  // Fotos de pala: A (con daños en otra parte del base) y C, repetidas como en la tabla real.
+  blade_captures: [{ blade: "C" }, { blade: "A" }, { blade: "C" }],
   mosaics: [
     { id: "m2", kind: "blade_strip", spectrum: "rgb", blade: "A", face: "PS", format: "image", path: "o/m2.jpg", width_px: 200, height_px: 4000, root_row_px: 10, tip_row_px: 3990, root_at_top: true, mm_per_px: 5, updated_at: "2026-12-02T00:00:00Z" },
     { id: "m1", kind: "blade_strip", spectrum: "thermal", blade: "B", face: "LE", format: "dzi", path: "o/m1.dzi", width_px: 100, height_px: 9000, root_row_px: null, tip_row_px: null, root_at_top: null, mm_per_px: null, updated_at: "2026-12-02T00:00:00Z" },
@@ -112,6 +122,17 @@ describe("loadReportRaw", () => {
       rootRowPx: 10, tipRowPx: 3990, rootAtTop: true, mmPerPx: 5, updatedAt: "2026-12-02T00:00:00Z",
     }]);
     expect(raw!.translations).toEqual({});
+    // Palas fotografiadas de la inspección, sin repetir y en orden.
+    expect(raw!.capturedBlades).toEqual(["A", "C"]);
+    expect(calls).toContainEqual({ table: "blade_captures", method: "eq", args: ["captures.inspection_id", "i1"] });
+  });
+
+  it("pala fotografiada: entra en la huella (una pala limpia nueva cambia el reporte)", async () => {
+    const none = await loadReportRaw(fakeDb({ ...base(), blade_captures: [] }).db, "i1");
+    expect(none!.capturedBlades).toEqual([]);
+    const withB = await loadReportRaw(fakeDb({ ...base(), blade_captures: [{ blade: "B" }] }).db, "i1");
+    expect(withB!.capturedBlades).toEqual(["B"]);
+    expect(reportHash(withB!, "es", 0)).not.toBe(reportHash(none!, "es", 0));
   });
 
   it("inspección no aprobada, en borrado, que no es de palas o inexistente → null", async () => {

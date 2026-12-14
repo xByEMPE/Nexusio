@@ -124,12 +124,14 @@ export function buildReportModel(
     });
 
   const mosaics = latestMosaics(raw.mosaics);
+  const photographed = new Set(raw.capturedBlades);
   const blades: BladeSection[] = [];
   const bladesInspected: BladeId[] = [];
   for (const blade of BLADES) {
     const damages = toEntries(grouped.get(blade) ?? []);
     const strips = pickStrips(mosaics.get(blade));
-    if (damages.length === 0 && strips.length === 0) continue;
+    // Inspeccionada: con daños, con tira o con fotos (una pala limpia sin reconstrucción también se reporta).
+    if (damages.length === 0 && strips.length === 0 && !photographed.has(blade)) continue;
     bladesInspected.push(blade);
     blades.push({ blade, damages, strips });
   }

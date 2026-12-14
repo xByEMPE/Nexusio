@@ -36,7 +36,7 @@ function raw(findings: RawFinding[], mosaics: RawMosaic[] = []): ReportRaw {
     inspection: { id: "i1", projectId: "p1", inspectedAt: "2026-12-05T15:00:00Z", pilotName: null, droneModel: null, bladeLengthM: 40 },
     park: { name: "P" },
     turbine: { name: "T", code: null, lat: null, lon: null, manufacturer: null, model: null, bladeLengthM: null },
-    drone: null, findings, mosaics, translations: {},
+    drone: null, findings, mosaics, capturedBlades: [], translations: {},
   };
 }
 const opts = { lang: "es" as const, siteUrl: "https://x.test", generatedAt: new Date("2026-12-14T00:00:00Z"), reportCode: "R" };
