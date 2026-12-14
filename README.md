@@ -252,11 +252,11 @@ En una inspección **aprobada** de palas (`kind = wind_blade`), el portal y el a
 **Despliegue**
 
 1. Aplicar la migración `20261219000100_reportes_base` en producción (crea tablas, bucket `inspection-reports`, RLS y funciones). Reversión: `supabase/rollbacks/20261219000100_reportes_base.down.sql` (antes vacía el bucket desde la API de Storage).
-2. Node ≥ 20.9 (lo exige `sharp` 0.35). Tras el redeploy, comprobar que `sharp` carga: abrir cualquier imagen servida por `/_next/image` y una descarga de reporte.
-3. Las fuentes del PDF (`public/fonts/reportes/`) y el logo (`public/images/email/nexus-logo.png`) se leen de `public/` con `process.cwd()`: el proceso debe arrancar en la raíz de la app.
-4. Prueba manual en Chrome, Safari y Firefox: descargar PDF y Excel en ES y EN de una inspección aprobada; revisar que las tiras PS/SS salgan limpias (sin marcas ni números); repetir la descarga (debe ser inmediata); entrar como piloto del cliente (no ve botones; la URL directa da 404).
-5. Más pruebas manuales: la ficha del dron muestra 48 MP / 70 mm para «Matrice 4E»; colores y orden de severidad 5→1; abrir `/admin/reportes/traducciones` como admin y como técnico; los formularios preseleccionan «Matrice 4E».
-6. Diccionario de drones: aplicar la migración `20261220000100_diccionario_drones` **antes** de desplegar el build (el reporte consulta `drone_models.name_key` en cada descarga y falla si la columna no existe). Tras aplicarla, comprobar que `drone_models` tiene 16 filas y correr los advisors de Supabase. Reversión: `supabase/rollbacks/20261220000100_diccionario_drones.down.sql`.
+2. Diccionario de drones: aplicar la migración `20261220000100_diccionario_drones` **antes** de desplegar el build (el reporte consulta `drone_models.name_key` en cada descarga y falla si la columna no existe). Tras aplicarla, comprobar que `drone_models` tiene 16 filas y correr los advisors de Supabase. Reversión: `supabase/rollbacks/20261220000100_diccionario_drones.down.sql`.
+3. Node ≥ 20.9 (lo exige `sharp` 0.35). Tras el redeploy, comprobar que `sharp` carga: abrir cualquier imagen servida por `/_next/image` y una descarga de reporte.
+4. Las fuentes del PDF (`public/fonts/reportes/`) y el logo (`public/images/email/nexus-logo.png`) se leen de `public/` con `process.cwd()`: el proceso debe arrancar en la raíz de la app.
+5. Prueba manual en Chrome, Safari y Firefox: descargar PDF y Excel en ES y EN de una inspección aprobada; revisar que las tiras PS/SS salgan limpias (sin marcas ni números); repetir la descarga (debe ser inmediata); entrar como piloto del cliente (no ve botones; la URL directa da 404).
+6. Más pruebas manuales: la ficha del dron muestra 48 MP / 70 mm para «Matrice 4E»; colores y orden de severidad 5→1; abrir `/admin/reportes/traducciones` como admin y como técnico; los formularios preseleccionan «Matrice 4E».
 
 **Cambios de plantilla**
 
