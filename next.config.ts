@@ -23,6 +23,8 @@ function agentLinkHeader(markdownPath: string): string {
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  // Paquetes con binarios/nativos: no se empaquetan, se cargan desde node_modules.
+  serverExternalPackages: ["sharp", "@react-pdf/renderer"],
   poweredByHeader: false,
   // Oculta el indicador "N" de Next.js en desarrollo (no existe en producción).
   devIndicators: false,

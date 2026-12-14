@@ -16,9 +16,11 @@
     "thermal-demo": "tsx scripts/thermal-demo.ts"
   },
   "dependencies": {
+    "@react-pdf/renderer": "^4.9.2",
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.0.0",
     "clsx": "^2.1.1",
+    "exceljs": "^4.4.0",
     "fast-png": "^8.0.0",
     "maplibre-gl": "^6.18.0",
     "motion": "^14.10.1",
@@ -27,6 +29,7 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "server-only": "^0.0.1",
+    "sharp": "^0.34.5",
     "tailwind-merge": "^3.3.1",
     "zod": "^4.6.7"
   },
