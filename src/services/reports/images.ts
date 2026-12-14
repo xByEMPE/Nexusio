@@ -1,5 +1,13 @@
 import sharp from "sharp";
+import { createLogger } from "@/lib/observability/logger";
 import type { Face, RawMosaic } from "@/lib/reports/types";
+
+const log = createLogger("api.request");
+const OPEN = { limitInputPixels: false, sequentialRead: true } as const;
+
+function warn(fn: string, path: string | null, err: unknown) {
+  log.warn("reports.image_failed", { fn, path, error: err instanceof Error ? err.message : String(err) });
+}
 
 /** null = no disponible. */
 export type ImageSource = (path: string) => Promise<Buffer | null>;
@@ -27,7 +35,7 @@ export function limit(concurrency: number): <T>(fn: () => Promise<T>) => Promise
     new Promise<T>((resolve, reject) => {
       const run = () => {
         active++;
-        fn().then(resolve, reject).finally(next);
+        Promise.resolve().then(fn).then(resolve, reject).finally(next);
       };
       if (active < concurrency) run();
       else queue.push(run);
@@ -39,11 +47,12 @@ export async function fullImage(src: ImageSource, path: string | null): Promise<
   try {
     const buf = await read(src, path);
     if (!buf) return null;
-    return await sharp(buf)
+    return await sharp(buf, OPEN)
       .resize(1600, 1600, { fit: "inside", withoutEnlargement: true })
       .jpeg({ quality: 80 })
       .toBuffer();
-  } catch {
+  } catch (e) {
+    warn("fullImage", path, e);
     return null;
   }
 }
@@ -63,7 +72,7 @@ export async function damageCrop(
     if (!region || region.points.length === 0) return null;
     const buf = await read(src, path);
     if (!buf) return null;
-    const meta = await sharp(buf).metadata();
+    const meta = await sharp(buf, OPEN).metadata();
     const W = meta.width ?? imgW;
     const H = meta.height ?? imgH;
     if (!W || !H) return null;
@@ -72,13 +81,12 @@ export async function damageCrop(
     const xs = pts.map((p) => p[0]);
     const ys = pts.map((p) => p[1]);
     const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
-    const cw = Math.min(W, Math.max(600, (x1 - x0) * 3));
-    const ch = Math.min(H, Math.max(600, (y1 - y0) * 3));
-    const left = Math.round(Math.min(Math.max((x0 + x1) / 2 - cw / 2, 0), W - cw));
-    const top = Math.round(Math.min(Math.max((y0 + y1) / 2 - ch / 2, 0), H - ch));
-    const w = Math.round(cw), h = Math.round(ch);
+    const w = Math.round(Math.min(W, Math.max(600, (x1 - x0) * 3)));
+    const h = Math.round(Math.min(H, Math.max(600, (y1 - y0) * 3)));
+    const left = Math.min(Math.max(Math.round((x0 + x1) / 2 - w / 2), 0), W - w);
+    const top = Math.min(Math.max(Math.round((y0 + y1) / 2 - h / 2), 0), H - h);
 
-    const cropped = await sharp(buf).extract({ left, top, width: w, height: h }).toBuffer();
+    const cropped = await sharp(buf, OPEN).extract({ left, top, width: w, height: h }).toBuffer();
     const k = Math.min(1, 1200 / Math.max(w, h));
     const base = k < 1 ? await sharp(cropped).resize(Math.round(w * k), Math.round(h * k)).toBuffer() : cropped;
     const ow = Math.round(w * k), oh = Math.round(h * k);
@@ -94,7 +102,8 @@ export async function damageCrop(
     }
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${ow}" height="${oh}">${shape}</svg>`;
     return await sharp(base).composite([{ input: Buffer.from(svg) }]).jpeg({ quality: 85, chromaSubsampling: "4:4:4" }).toBuffer();
-  } catch {
+  } catch (e) {
+    warn("damageCrop", path, e);
     return null;
   }
 }
@@ -109,15 +118,24 @@ export async function stripWithMarkers(
   bladeLengthM: number | null,
 ): Promise<Buffer | null> {
   try {
-    const raw =
-      mosaic.format === "dzi" ? await dziSource(src, mosaic.path, 1800) : await read(src, mosaic.path);
+    let raw: Buffer | null;
+    let fullW: number | null = null;
+    let fullH: number | null = null;
+    if (mosaic.format === "dzi") {
+      const d = await dziCompose(src, mosaic.path, 1800);
+      raw = d?.buffer ?? null;
+      fullW = d?.width ?? null;
+      fullH = d?.height ?? null;
+    } else {
+      raw = await read(src, mosaic.path);
+    }
     if (!raw) return null;
-    const m0 = await sharp(raw).metadata();
+    const m0 = await sharp(raw, OPEN).metadata();
     if (!m0.width || !m0.height) return null;
     const vertical = m0.height > m0.width;
     const rootAtTop = mosaic.rootAtTop !== false;
 
-    let pipeline = sharp(raw);
+    let pipeline = sharp(raw, OPEN);
     if (vertical) pipeline = pipeline.rotate(rootAtTop ? 270 : 90);
     const oriented = await pipeline
       .resize(1800, undefined, { fit: "inside", withoutEnlargement: true })
@@ -125,7 +143,9 @@ export async function stripWithMarkers(
     const W = oriented.info.width, H = oriented.info.height;
 
     // Largo del eje de la tira en las unidades de fila del mosaico.
-    const longMosaic = vertical ? (mosaic.heightPx ?? m0.height) : (mosaic.widthPx ?? m0.width);
+    const longMosaic = vertical
+      ? (mosaic.heightPx ?? fullH ?? m0.height)
+      : (mosaic.widthPx ?? fullW ?? m0.width);
     const calibrated = mosaic.rootRowPx != null && mosaic.tipRowPx != null;
 
     const circles: string[] = [];
@@ -153,13 +173,23 @@ export async function stripWithMarkers(
       out = out.composite([{ input: Buffer.from(svg) }]);
     }
     return await out.jpeg({ quality: 85, chromaSubsampling: "4:4:4" }).toBuffer();
-  } catch {
+  } catch (e) {
+    warn("stripWithMarkers", mosaic.path, e);
     return null;
   }
 }
 
 /** Reconstruye desde un .dzi el nivel más pequeño cuyo lado mayor sea >= targetPx. */
 export async function dziSource(src: ImageSource, dziPath: string, targetPx: number): Promise<Buffer | null> {
+  return (await dziCompose(src, dziPath, targetPx))?.buffer ?? null;
+}
+
+/** Como dziSource, con el tamaño a resolución completa (del XML) para calcular posiciones. */
+async function dziCompose(
+  src: ImageSource,
+  dziPath: string,
+  targetPx: number,
+): Promise<{ buffer: Buffer; width: number; height: number } | null> {
   try {
     const xmlBuf = await read(src, dziPath);
     if (!xmlBuf) return null;
@@ -202,11 +232,13 @@ export async function dziSource(src: ImageSource, dziPath: string, targetPx: num
         parts.push({ input: piece, left: c * tile, top: r * tile });
       }
     }
-    return await sharp({ create: { width: lw, height: lh, channels: 3, background: "#000" } })
+    const buffer = await sharp({ create: { width: lw, height: lh, channels: 3, background: "#000" } })
       .composite(parts)
       .jpeg({ quality: 90 })
       .toBuffer();
-  } catch {
+    return { buffer, width, height };
+  } catch (e) {
+    warn("dziSource", dziPath, e);
     return null;
   }
 }

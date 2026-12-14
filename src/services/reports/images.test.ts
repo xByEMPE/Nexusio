@@ -54,6 +54,14 @@ describe("damageCrop", () => {
     expect(await damageCrop(serve(null), "a.jpg", region, 100, 100)).toBeNull();
     expect(await damageCrop(serve(Buffer.from("xx")), "a.jpg", region, 100, 100)).toBeNull();
   });
+  it("caja de tamaño fraccionario .5 pegada al borde derecho no devuelve null", async () => {
+    // ancho 600/3 -> 3*bw=601.5 -> w=602 (round); borde derecho de la imagen.
+    const r = { type: "box" as const, points: [[1 - 200.5 / 1000, 0.4], [1, 0.45]] as [number, number][] };
+    const out = await damageCrop(serve(await gray(1000, 1000)), "a.jpg", r, 1000, 1000);
+    expect(out).not.toBeNull();
+    const m = await sharp(out!).metadata();
+    expect(m.width).toBe(602);
+  });
   it("recorta a los bordes en una caja pegada a la esquina", async () => {
     const r = { type: "box" as const, points: [[0, 0], [0.01, 0.01]] as [number, number][] };
     const out = await damageCrop(serve(await gray(2000, 2000)), "a.jpg", r, 2000, 2000);
@@ -66,6 +74,22 @@ describe("damageCrop", () => {
 const mosaic = (o: Partial<RawMosaic>): RawMosaic => ({
   id: "m", blade: "A", face: "PS", format: "image", path: "m.jpg", widthPx: null, heightPx: null,
   rootRowPx: null, tipRowPx: null, rootAtTop: null, mmPerPx: null, updatedAt: "", ...o,
+});
+
+describe("stripWithMarkers (DZI)", () => {
+  it("con widthPx/heightPx nulos usa el tamaño completo del XML", async () => {
+    // Imagen 3600x400 (horizontal), tile 512; objetivo 1800 -> nivel con 1800 de ancho.
+    const dzi = `<Image TileSize="512" Overlap="0" Format="jpg"><Size Width="3600" Height="400"/></Image>`;
+    // maxLevel=12; nivel 11 = 1800x200 -> 4 teselas de 512 (la última 264)
+    const files: Record<string, Buffer> = { "d/s.dzi": Buffer.from(dzi) };
+    for (let c = 0; c < 4; c++) files[`d/s_files/11/${c}_0.jpg`] = await gray(c < 3 ? 512 : 264, 200, 190);
+    const src: ImageSource = async (p) => files[p] ?? null;
+    const m = mosaic({ format: "dzi", path: "d/s.dzi", rootRowPx: 0, tipRowPx: 3600 });
+    const out = await stripWithMarkers(src, m, [{ number: 1, radiusM: 10, face: null }], 40);
+    // radio 10/40 -> 25% de 1800 = 450 (con el tamaño del compuesto sería 50%)
+    expect(isRed(await pixel(out!, 450 + 10, 100))).toBe(true);
+    expect(isRed(await pixel(out!, 900, 100))).toBe(false);
+  });
 });
 
 describe("stripWithMarkers", () => {
@@ -138,6 +162,13 @@ describe("dziSource", () => {
 });
 
 describe("limit", () => {
+  it("un callback que lanza de forma síncrona rechaza y libera el hueco", async () => {
+    const run = limit(1);
+    const bad = run((() => { throw new Error("boom"); }) as () => Promise<number>);
+    const next = run(async () => 7);
+    await expect(bad).rejects.toThrow("boom");
+    await expect(next).resolves.toBe(7);
+  });
   it("respeta la concurrencia", async () => {
     const run = limit(2);
     let active = 0, peak = 0;
