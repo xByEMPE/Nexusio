@@ -110,13 +110,22 @@ describe("renderReportXlsx", () => {
     expect(cell.type).not.toBe(ExcelJS.ValueType.Formula);
     expect(cell.formula).toBeUndefined();
     expect(String(cell.value).startsWith("'=")).toBe(true);
-    for (const bad of ["+1", "-1", "@SUM(1)", "\tx", "\rx"]) {
+    for (const bad of ["+1", "-1", "@SUM(1)", "\tx", "\rx", "\u0000=cmd", "\u0001+1"]) {
       const w = (await render(raw([finding("f1", "A", { notes: bad })]))).getWorksheet("Daños")!;
       expect(String(w.getRow(2).getCell(9).value).startsWith("'")).toBe(true);
     }
   });
 
   it("parque que empieza con = no es fórmula, en ambas hojas", async () => {
+    for (const evil of ["\u0000=cmd", "\u0001+1"]) {
+      const w = await render(raw(three(), evil));
+      w.eachSheet((ws) =>
+        ws.eachRow((row) => row.eachCell((c) => {
+          if (typeof c.value === "string") expect(/^[=+\-@\t\r]/.test(c.value)).toBe(false);
+        })),
+      );
+      expect(String(w.getWorksheet("Resumen")!.getRow(2).getCell(2).value).startsWith("'")).toBe(true);
+    }
     const wb = await render(raw(three(), "=cmd|' /C calc'!A0"));
     const summary = wb.getWorksheet("Resumen")!;
     const parkCell = summary.getRow(2).getCell(2);

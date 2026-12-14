@@ -12,8 +12,11 @@ export function safeText(value: string): string {
   return /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
 }
 
-/** Guard sobre el texto original (antes de normalizar tab/CR, que si no dejarían de coincidir). */
-const cellText = (v: string) => userText(safeText(v));
+/**
+ * Guard antes Y después de normalizar: antes, para que tab/CR queden marcados; después, porque quitar
+ * controles (p. ej. «\u0000=cmd» → «=cmd») puede dejar un inicio peligroso. Idempotente si ya empieza con `'`.
+ */
+const cellText = (v: string) => safeText(userText(safeText(v)));
 
 /** Texto negro sobre las categorías claras (2 y 3), blanco sobre el resto. */
 const onSeverityArgb = (sev: 1 | 2 | 3 | 4 | 5) => (sev === 2 || sev === 3 ? "FF0B0D12" : "FFFFFFFF");
