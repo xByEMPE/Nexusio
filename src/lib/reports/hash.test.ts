@@ -104,4 +104,15 @@ describe("reportHash", () => {
     expect(reportHash(a, "es", 0, { siteUrl: "https://a.test" })).not.toBe(reportHash(a, "es", 0, { siteUrl: "https://b.test" }));
     expect(reportHash(a, "es", 0, { siteUrl: "https://a.test" })).not.toBe(legacy);
   });
+
+  it("la plantilla es la versión 2 y la huella cambia con la versión", () => {
+    expect(REPORT_TEMPLATE_VERSION).toBe(2);
+    const a = makeRaw();
+    const withVersion = (v: number) =>
+      createHash("sha256")
+        .update(canonicalJson({ v, lang: "es", raw: { ...a, translations: {} }, untranslatedCount: 0 }))
+        .digest("hex");
+    expect(reportHash(a, "es", 0)).toBe(withVersion(2));
+    expect(reportHash(a, "es", 0)).not.toBe(withVersion(1));
+  });
 });

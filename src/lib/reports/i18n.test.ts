@@ -95,3 +95,84 @@ describe("SEVERITY_COLORS", () => {
     expect(SEVERITY_COLORS).toEqual({ 1: "#4CAF50", 2: "#008000", 3: "#FFFF00", 4: "#FFA600", 5: "#FF0000" });
   });
 });
+
+describe("textos propios (plantilla 2)", () => {
+  const expected = {
+    es: {
+      summary: {
+        priority5: "Categoría 5, atención urgente: hay daños críticos. Se recomienda detener el aerogenerador hasta evaluarlos y repararlos.",
+        priority4: "Categoría 4, prioridad alta: programar a corto plazo el mantenimiento de los daños severos.",
+        priority3: "Categoría 3, seguimiento: vigilar los daños moderados en las próximas inspecciones para detectar si avanzan.",
+        regular: "Mantener inspecciones periódicas para seguir la evolución de las palas.",
+        review: "Consultar la ficha de cada daño para decidir la acción puntual que requiere.",
+      },
+      actions: [
+        "Sin intervención. Registrar y revisar en la siguiente inspección.",
+        "Sin intervención inmediata. Dar seguimiento en la siguiente inspección.",
+        "El aerogenerador puede seguir operando. Incluir la reparación en el próximo mantenimiento programado.",
+        "Limitar la carga cuando sea posible y reparar en un paro programado dentro de 1 a 2 meses.",
+        "Detener el aerogenerador de inmediato y no reanudar la operación hasta evaluar y reparar el daño.",
+      ],
+      intro: "Esta inspección fue visual y desde el exterior de la pala. La norma DNV-ST-0376 sugiere complementar la evaluación con la revisión de los siguientes aspectos:",
+      lead: "Para detectar daños que no se ven desde fuera, conviene programar una inspección interior de las palas y una revisión del sistema de protección contra rayos (LPS) que cubra:",
+      items: [
+        "Estado de los laminados, por fuera y por dentro.",
+        "Uniones adhesivas de los bordes de ataque y de salida.",
+        "Uniones adhesivas interiores, como las del alma de cortante.",
+        "Componentes montados en la pala, como los del sistema de protección contra rayos.",
+        "Huellas de impactos de rayo.",
+        "Corrosión y precarga de los pernos.",
+      ],
+    },
+    en: {
+      summary: {
+        priority5: "Category 5, urgent attention: critical damage was found. Stopping the turbine until it is assessed and repaired is recommended.",
+        priority4: "Category 4, high priority: schedule maintenance for the severe damage in the short term.",
+        priority3: "Category 3, follow-up: watch the moderate damage in upcoming inspections to detect any progression.",
+        regular: "Keep periodic inspections to track how the blades evolve.",
+        review: "Check each damage sheet to decide the specific action it needs.",
+      },
+      actions: [
+        "No intervention. Record it and review it at the next inspection.",
+        "No immediate intervention. Follow up at the next inspection.",
+        "The turbine can keep operating. Include the repair in the next scheduled maintenance.",
+        "Limit the load where possible and repair during a scheduled shutdown within 1 to 2 months.",
+        "Stop the turbine immediately and do not resume operation until the damage is assessed and repaired.",
+      ],
+      intro: "This was an external visual inspection of the blade. DNV-ST-0376 suggests complementing the assessment with a review of the following aspects:",
+      lead: "To detect damage that cannot be seen from the outside, plan an internal blade inspection and a review of the lightning protection system (LPS) covering:",
+      items: [
+        "Condition of the laminates, outside and inside.",
+        "Adhesive joints at the leading and trailing edges.",
+        "Internal adhesive bonds, such as the shear web bonds.",
+        "Components mounted on the blade, such as those of the lightning protection system.",
+        "Signs of lightning strikes.",
+        "Corrosion and preload of the bolts.",
+      ],
+    },
+  } as const;
+
+  for (const lang of ["es", "en"] as const) {
+    const t = REPORT_TEXT[lang];
+    const e = expected[lang];
+    it(`${lang}: resumen, acciones y recomendaciones son los textos del spec`, () => {
+      const { priority5, priority4, priority3, regular, review } = t.summary;
+      expect({ priority5, priority4, priority3, regular, review }).toEqual(e.summary);
+      expect([1, 2, 3, 4, 5].map((n) => t.categories[n as 1 | 2 | 3 | 4 | 5].action)).toEqual(e.actions);
+      expect(t.recommendations.intro).toBe(e.intro);
+      expect(t.recommendations.lead).toBe(e.lead);
+      expect(t.recommendations.items).toEqual(e.items);
+      expect(t.recommendations.items).toHaveLength(6);
+    });
+  }
+
+  it("las descripciones de las categorías no cambian", () => {
+    expect([1, 2, 3, 4, 5].map((n) => REPORT_TEXT.es.categories[n as 1 | 2 | 3 | 4 | 5].description)).toEqual([
+      "Daño estético.",
+      "Menor. Sin impacto en la integridad funcional de la pala.",
+      "Funcional. Impacto menor en la integridad funcional de la pala.",
+      "Daño serio. Impacto en la integridad funcional o estructural de la pala.",
+      "Daño crítico. Integridad estructural severamente comprometida.",
+    ]);
+  });
+});

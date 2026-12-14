@@ -64,11 +64,11 @@ const es = {
     maxSeverity: "Máx. cat. {cat}",
     noDamages: "No se localizaron daños en las palas inspeccionadas.",
     recommendationsTitle: "Recomendaciones principales",
-    priority5: "ACCIÓN INMEDIATA: se detectaron daños críticos (Cat. 5). Requieren intervención urgente.",
-    priority4: "ALTA PRIORIDAD: los daños severos (Cat. 4) requieren planificar mantenimiento a corto plazo.",
-    priority3: "PRIORIDAD MEDIA: monitorear los daños moderados (Cat. 3) para prevenir su progresión.",
-    regular: "Continuar con inspecciones regulares para el monitoreo preventivo.",
-    review: "Revisar la información detallada de cada daño para definir acciones específicas.",
+    priority5: "Categoría 5, atención urgente: hay daños críticos. Se recomienda detener el aerogenerador hasta evaluarlos y repararlos.",
+    priority4: "Categoría 4, prioridad alta: programar a corto plazo el mantenimiento de los daños severos.",
+    priority3: "Categoría 3, seguimiento: vigilar los daños moderados en las próximas inspecciones para detectar si avanzan.",
+    regular: "Mantener inspecciones periódicas para seguir la evolución de las palas.",
+    review: "Consultar la ficha de cada daño para decidir la acción puntual que requiere.",
   },
   glossary: {
     title: "2. Glosario",
@@ -119,27 +119,27 @@ const es = {
     1: {
       name: "Estético",
       description: "Daño estético.",
-      action: "No se requiere acción; continuar la operación y monitorear en la próxima inspección.",
+      action: "Sin intervención. Registrar y revisar en la siguiente inspección.",
     },
     2: {
       name: "Menor",
       description: "Menor. Sin impacto en la integridad funcional de la pala.",
-      action: "No se requiere acción; monitorear en la próxima inspección.",
+      action: "Sin intervención inmediata. Dar seguimiento en la siguiente inspección.",
     },
     3: {
       name: "Moderado",
       description: "Funcional. Impacto menor en la integridad funcional de la pala.",
-      action: "Operar normalmente, pero planificar una reparación menor en el próximo paro programado.",
+      action: "El aerogenerador puede seguir operando. Incluir la reparación en el próximo mantenimiento programado.",
     },
     4: {
       name: "Severo",
       description: "Daño serio. Impacto en la integridad funcional o estructural de la pala.",
-      action: "Reducir la carga si es posible y programar un paro preventivo en 1–2 meses para su reparación.",
+      action: "Limitar la carga cuando sea posible y reparar en un paro programado dentro de 1 a 2 meses.",
     },
     5: {
       name: "Crítico",
       description: "Daño crítico. Integridad estructural severamente comprometida.",
-      action: "Paro inmediato del aerogenerador. No reiniciar hasta completar la evaluación y la reparación.",
+      action: "Detener el aerogenerador de inmediato y no reanudar la operación hasta evaluar y reparar el daño.",
     },
   },
   introduction: {
@@ -235,16 +235,16 @@ const es = {
   recommendations: {
     title: "6. Recomendaciones de inspección",
     intro:
-      "Se llevó a cabo una inspección visual externa. Como referencia normativa, la norma DNV-ST-0376 recomienda realizar una evaluación integral de la pala que contemple los siguientes puntos:",
+      "Esta inspección fue visual y desde el exterior de la pala. La norma DNV-ST-0376 sugiere complementar la evaluación con la revisión de los siguientes aspectos:",
     lead:
-      "Planificar inspecciones internas, así como la inspección de los componentes del sistema LPS, para considerar los siguientes puntos y descartar anomalías o daños que no sean visibles mediante esta inspección externa:",
+      "Para detectar daños que no se ven desde fuera, conviene programar una inspección interior de las palas y una revisión del sistema de protección contra rayos (LPS) que cubra:",
     items: [
-      "Integridad estructural de los laminados, tanto en la superficie exterior como en la interior.",
-      "Estado de las juntas adhesivas en los bordes de ataque y de salida.",
-      "Uniones adhesivas internas, como las uniones del alma de corte.",
-      "Elementos adjuntos (por ejemplo, el sistema de protección contra rayos).",
-      "Eventos de rayos.",
-      "Corrosión y nivel de pretensión de los pernos.",
+      "Estado de los laminados, por fuera y por dentro.",
+      "Uniones adhesivas de los bordes de ataque y de salida.",
+      "Uniones adhesivas interiores, como las del alma de cortante.",
+      "Componentes montados en la pala, como los del sistema de protección contra rayos.",
+      "Huellas de impactos de rayo.",
+      "Corrosión y precarga de los pernos.",
     ],
   },
 };
@@ -287,11 +287,11 @@ const en: ReportText = {
     maxSeverity: "Max. cat. {cat}",
     noDamages: "No damage was found on the inspected blades.",
     recommendationsTitle: "Key recommendations",
-    priority5: "IMMEDIATE ACTION: critical damage (Cat. 5) was detected. Urgent intervention is required.",
-    priority4: "HIGH PRIORITY: severe damage (Cat. 4) requires short-term maintenance planning.",
-    priority3: "MEDIUM PRIORITY: monitor moderate damage (Cat. 3) to prevent further progression.",
-    regular: "Continue with regular inspections for preventive monitoring.",
-    review: "Review the detailed information for each damage to define specific actions.",
+    priority5: "Category 5, urgent attention: critical damage was found. Stopping the turbine until it is assessed and repaired is recommended.",
+    priority4: "Category 4, high priority: schedule maintenance for the severe damage in the short term.",
+    priority3: "Category 3, follow-up: watch the moderate damage in upcoming inspections to detect any progression.",
+    regular: "Keep periodic inspections to track how the blades evolve.",
+    review: "Check each damage sheet to decide the specific action it needs.",
   },
   glossary: {
     title: "2. Glossary",
@@ -342,27 +342,27 @@ const en: ReportText = {
     1: {
       name: "Cosmetic",
       description: "Cosmetic damage.",
-      action: "No action required; continue operation and monitor at the next inspection.",
+      action: "No intervention. Record it and review it at the next inspection.",
     },
     2: {
       name: "Minor",
       description: "Minor. No impact on the functional integrity of the blade.",
-      action: "No action required; monitor at the next inspection.",
+      action: "No immediate intervention. Follow up at the next inspection.",
     },
     3: {
       name: "Moderate",
       description: "Functional. Minor impact on the functional integrity of the blade.",
-      action: "Continue normal operation, but plan a minor repair at the next scheduled shutdown.",
+      action: "The turbine can keep operating. Include the repair in the next scheduled maintenance.",
     },
     4: {
       name: "Severe",
       description: "Serious damage. Impact on the functional or structural integrity of the blade.",
-      action: "Reduce load where possible and schedule a preventive shutdown within 1–2 months for repair.",
+      action: "Limit the load where possible and repair during a scheduled shutdown within 1 to 2 months.",
     },
     5: {
       name: "Critical",
       description: "Critical damage. Structural integrity severely compromised.",
-      action: "Stop the turbine immediately. Do not restart until assessment and repair are complete.",
+      action: "Stop the turbine immediately and do not resume operation until the damage is assessed and repaired.",
     },
   },
   introduction: {
@@ -458,16 +458,16 @@ const en: ReportText = {
   recommendations: {
     title: "6. Inspection recommendations",
     intro:
-      "An external visual inspection was carried out. As a normative reference, DNV-ST-0376 recommends a comprehensive assessment of the blade covering the following points:",
+      "This was an external visual inspection of the blade. DNV-ST-0376 suggests complementing the assessment with a review of the following aspects:",
     lead:
-      "Plan internal inspections, as well as an inspection of the lightning protection system (LPS) components, to address the following points and rule out anomalies or damage not visible through this external inspection:",
+      "To detect damage that cannot be seen from the outside, plan an internal blade inspection and a review of the lightning protection system (LPS) covering:",
     items: [
-      "Structural integrity of the laminates, on both the outer and inner surfaces.",
-      "Condition of the adhesive joints at the leading and trailing edges.",
+      "Condition of the laminates, outside and inside.",
+      "Adhesive joints at the leading and trailing edges.",
       "Internal adhesive bonds, such as the shear web bonds.",
-      "Attached components (for example, the lightning protection system).",
-      "Lightning events.",
-      "Corrosion and preload level of the bolts.",
+      "Components mounted on the blade, such as those of the lightning protection system.",
+      "Signs of lightning strikes.",
+      "Corrosion and preload of the bolts.",
     ],
   },
 };
