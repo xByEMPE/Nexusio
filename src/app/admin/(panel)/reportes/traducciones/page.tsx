@@ -44,18 +44,21 @@ export default async function ReportTranslationsPage({ searchParams }: { searchP
   let queue: Awaited<ReturnType<typeof loadTranslationQueue>> = { rows: [], total: 0, capped: false };
   let loadError = false;
 
-  if (sb) {
-    const [proj, insp] = await Promise.all([
-      // Proyectos que lee la sesión con al menos una inspección de palas aprobada.
+  if (!sb) {
+    // Sin cliente de sesión no hay cola: es un error, no una cola vacía.
+    loadError = true;
+  } else {
+    // Proyectos que lee la sesión con al menos una inspección de palas aprobada.
+    const withApproved = () =>
       sb
         .from("projects")
         .select("id, name, inspections!inner(id)")
         .eq("inspections.kind", "wind_blade")
         .eq("inspections.status", "approved")
         .is("inspections.deleting_at", null)
-        .limit(1, { referencedTable: "inspections" })
-        .order("name")
-        .limit(500),
+        .limit(1, { referencedTable: "inspections" });
+    const [proj, insp] = await Promise.all([
+      withApproved().order("name").limit(500),
       parsed.projectId
         ? sb
             .from("inspections")
@@ -70,6 +73,13 @@ export default async function ReportTranslationsPage({ searchParams }: { searchP
     ]);
     if (proj.error || insp.error) loadError = true;
     projects = (proj.data ?? []).map((p) => ({ id: p.id, name: p.name }));
+    // Un proyecto elegido que quedó fuera de las 500 opciones se busca aparte, con los mismos filtros: si la sesión
+    // lo lee, se agrega a las opciones; si no, se ignora.
+    if (!proj.error && parsed.projectId && !projects.some((p) => p.id === parsed.projectId)) {
+      const extra = await withApproved().eq("id", parsed.projectId).maybeSingle();
+      if (extra.error) loadError = true;
+      else if (extra.data) projects = [...projects, { id: extra.data.id, name: extra.data.name }].sort((a, b) => collator.compare(a.name, b.name));
+    }
     inspections = (insp.data ?? [])
       .map((i) => {
         const asset = oneOrNull(i.assets);
@@ -171,7 +181,9 @@ export default async function ReportTranslationsPage({ searchParams }: { searchP
       )}
       {capped && (
         <p role="status" className="mt-6 text-sm text-signal-caution">
-          Hay más de {TRANSLATION_FINDINGS_CAP} daños: filtra por proyecto para ver todos.
+          {filters.projectId
+            ? `Hay más de ${TRANSLATION_FINDINGS_CAP} daños en este proyecto: filtra por inspección para ver todos.`
+            : `Hay más de ${TRANSLATION_FINDINGS_CAP} daños: filtra por proyecto para ver todos.`}
         </p>
       )}
       {!loadError && rows.length === 0 && (

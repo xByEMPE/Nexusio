@@ -10,7 +10,7 @@ import { FINDING_SELECT, toRawFindings } from "./load";
 export const TRANSLATIONS_PAGE_SIZE = 50;
 /** Daños que se leen como mucho; con más, la página pide filtrar por proyecto. */
 export const TRANSLATION_FINDINGS_CAP = 2000;
-/** Filas por consulta: el `max_rows` de PostgREST. */
+/** Filas que se piden por consulta (el `max_rows` de PostgREST puede devolver menos; el paginado no depende de eso). */
 const DB_PAGE = 1000;
 /** Inspecciones por consulta de daños: sus ids van en la URL (`in.(…)`), que tiene límite de largo. */
 const INSPECTION_GROUP = 100;
@@ -50,9 +50,11 @@ const bladeRank = (b: BladeId | null) => (b ? "ABC".indexOf(b) : 3);
  * leída con el cliente que se le dé: con el de sesión, la RLS deja a cada técnico solo sus proyectos.
  *
  * - Inspecciones `wind_blade`, aprobadas y sin borrar (filtro de proyecto e inspección aquí), las aprobadas más
- *   recientemente primero (hasta 1000; con más, `capped`); de ellas, hasta TRANSLATION_FINDINGS_CAP daños
- *   `confirmed`. Con ese tope, `capped` y fuera la última inspección leída (pudo quedar a medias y numerarse mal),
- *   salvo que sea la única.
+ *   recientemente primero (hasta 1000; con más, `capped`, según el conteo exacto); de ellas, los daños
+ *   `confirmed` de inspecciones completas hasta TRANSLATION_FINDINGS_CAP: la primera siempre se lee entera (aunque
+ *   ella sola pase del tope); alcanzado el tope se termina la inspección en curso y se descartan las demás, con
+ *   `capped`. `capped` solo si quedó algo sin leer (inspecciones o daños del filtro). Dentro de un grupo de
+ *   inspecciones el orden de lectura es por id.
  * - Número de cada daño como en el reporte (`numberDamages` con todos los daños de la inspección, tengan o no
  *   comentario); se listan solo los que tienen comentario.
  * - «pending»: sin traducción vigente (desactualizada o sin traducir).
@@ -63,16 +65,17 @@ export async function loadTranslationQueue(
   sb: SupabaseClient<Database>,
   filters: TranslationFilters,
 ): Promise<{ rows: TranslationRow[]; total: number; capped: boolean }> {
-  let inspQuery = sb.from("inspections").select(INSPECTION_SELECT).eq("kind", "wind_blade").eq("status", "approved").is("deleting_at", null);
+  let inspQuery = sb.from("inspections").select(INSPECTION_SELECT, { count: "exact" }).eq("kind", "wind_blade").eq("status", "approved").is("deleting_at", null);
   if (filters.projectId) inspQuery = inspQuery.eq("project_id", filters.projectId);
   if (filters.inspectionId) inspQuery = inspQuery.eq("id", filters.inspectionId);
-  const { data: insps, error: inspError } = await inspQuery
+  const { data: insps, error: inspError, count: inspCount } = await inspQuery
     .order("approved_at", { ascending: false, nullsFirst: false })
     .order("id")
     .limit(DB_PAGE);
   if (inspError) throw inspError;
   if (!insps?.length) return { rows: [], total: 0, capped: false };
-  let capped = insps.length >= DB_PAGE;
+  // Quedaron inspecciones del filtro sin leer (por el límite pedido o por el `max_rows` del servidor).
+  let capped = (inspCount ?? insps.length) > insps.length;
 
   const meta = new Map<string, InspectionMeta>(
     insps.map((i, rank) => {
@@ -103,24 +106,30 @@ export async function loadTranslationQueue(
       .range(from, from + size - 1);
   type QueueFinding = NonNullable<Awaited<ReturnType<typeof findingsPage>>["data"]>[number];
 
-  let found: QueueFinding[] = [];
+  // Se lee inspección por inspección: una entra con TODOS sus daños confirmados o no entra (numerarla a medias
+  // daría números distintos a los del reporte). Alcanzado el tope se termina la inspección en curso, no se toma
+  // ninguna más y, si había algo por leer, `capped`. Las páginas se piden hasta recibir una vacía.
+  const found: QueueFinding[] = [];
+  let current: string | null = null;
   reading: for (let g = 0; g < ids.length; g += INSPECTION_GROUP) {
     const group = ids.slice(g, g + INSPECTION_GROUP);
     for (let from = 0; ; ) {
-      const size = Math.min(DB_PAGE, TRANSLATION_FINDINGS_CAP - found.length);
-      const { data, error } = await findingsPage(group, from, size);
+      const { data, error } = await findingsPage(group, from, DB_PAGE);
       if (error) throw error;
       const page = data ?? [];
-      found.push(...page);
-      if (found.length >= TRANSLATION_FINDINGS_CAP) break reading;
-      if (page.length < size) break;
+      if (page.length === 0) break;
       from += page.length;
+      for (const f of page) {
+        if (f.inspection_id !== current) {
+          if (found.length >= TRANSLATION_FINDINGS_CAP) {
+            capped = true;
+            break reading;
+          }
+          current = f.inspection_id;
+        }
+        found.push(f);
+      }
     }
-  }
-  if (found.length >= TRANSLATION_FINDINGS_CAP) {
-    capped = true;
-    const last = found[found.length - 1]!.inspection_id;
-    if (found.some((f) => f.inspection_id !== last)) found = found.filter((f) => f.inspection_id !== last);
   }
 
   const byInspection = new Map<string, QueueFinding[]>();

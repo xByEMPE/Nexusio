@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/services/supabase/database.types";
 import { noteHash } from "@/lib/reports/hash";
-import { loadTranslationQueue } from "./translation-queue";
+import { loadTranslationQueue, TRANSLATION_FINDINGS_CAP } from "./translation-queue";
 
 type Call = { table: string; method: string; args: unknown[] };
 type Row = Record<string, unknown>;
@@ -12,7 +12,7 @@ type Row = Record<string, unknown>;
  * `is` filtran solo por columnas que las filas tienen (las de tablas embebidas se ignoran); `order` y `range` se
  * aplican como en PostgREST.
  */
-function fakeDb(data: Record<string, Row[]>) {
+function fakeDb(data: Record<string, Row[]>, opts: { maxRows?: number } = {}) {
   const calls: Call[] = [];
   const db = {
     from(table: string) {
@@ -20,6 +20,7 @@ function fakeDb(data: Record<string, Row[]>) {
       const orders: { col: string; asc: boolean }[] = [];
       let range: [number, number] | null = null;
       let limit: number | null = null;
+      let wantsCount = false;
       const result = () => {
         const rows = (data[table] ?? []).filter((r) => filters.every((f) => f(r)));
         rows.sort((a, b) => {
@@ -33,7 +34,9 @@ function fakeDb(data: Record<string, Row[]>) {
         });
         let out = range ? rows.slice(range[0], range[1] + 1) : rows;
         if (limit !== null) out = out.slice(0, limit);
-        return { data: structuredClone(out), error: null };
+        // `max_rows` de PostgREST: ninguna respuesta pasa de ahí, aunque se pida más.
+        if (opts.maxRows !== undefined) out = out.slice(0, opts.maxRows);
+        return { data: structuredClone(out), error: null, count: wantsCount ? rows.length : null };
       };
       const b: Record<string, unknown> = {};
       for (const method of ["select", "eq", "in", "is", "order", "limit", "range"]) {
@@ -45,6 +48,7 @@ function fakeDb(data: Record<string, Row[]>) {
           if (method === "order") orders.push({ col, asc: (args[1] as { ascending?: boolean } | undefined)?.ascending !== false });
           if (method === "range") range = [args[0] as number, args[1] as number];
           if (method === "limit" && !args[1]) limit = args[0] as number;
+          if (method === "select" && (args[1] as { count?: string } | undefined)?.count === "exact") wantsCount = true;
           return b;
         };
       }
@@ -193,9 +197,9 @@ describe("loadTranslationQueue", () => {
     expect(calls).toContainEqual({ table: "inspections", method: "eq", args: ["project_id", "p2"] });
     expect(rows.map((r) => r.findingId)).toEqual(["g1"]);
     // Los daños se piden solo de las inspecciones que quedaron.
-    expect(calls.filter((c) => c.table === "findings" && c.method === "in")).toEqual([
-      { table: "findings", method: "in", args: ["inspection_id", ["i2"]] },
-    ]);
+    // (Una consulta con datos y otra, vacía, que cierra el paginado.)
+    const asked = new Set(calls.filter((c) => c.table === "findings" && c.method === "in").map((c) => JSON.stringify(c.args)));
+    expect([...asked]).toEqual([JSON.stringify(["inspection_id", ["i2"]])]);
 
     const byInspection = fakeDb(base());
     await loadTranslationQueue(byInspection.db, { ...all, projectId: "p1", inspectionId: "i3" });
@@ -216,22 +220,68 @@ describe("loadTranslationQueue", () => {
     expect(page9.rows.map((r) => r.findingId)).toEqual(page2.rows.map((r) => r.findingId));
   });
 
-  it("hasta 2000 daños en páginas de 1000; con el tope, capped y fuera la última inspección (pudo quedar a medias)", async () => {
-    const make = (insp: string, n: number) =>
-      Array.from({ length: n }, (_, i) => finding({ id: `${insp}-${String(i).padStart(4, "0")}`, inspection: insp, notes: `N${i}` }));
-    const data = {
-      inspections: [inspection("i1", { project: P1, turbine: "45", approvedAt: "2026-12-12T00:00:00Z" }), inspection("i2", { project: P1, turbine: "46" })],
-      findings: [...make("i1", 1500), ...make("i2", 1000)],
-    };
+  const make = (insp: string, n: number) =>
+    Array.from({ length: n }, (_, i) => finding({ id: `${insp}-${String(i).padStart(4, "0")}`, inspection: insp, notes: `N${i}` }));
+  const insps = (n: number) =>
+    Array.from({ length: n }, (_, i) =>
+      inspection(`i${i + 1}`, { project: P1, turbine: String(i + 1), approvedAt: `2026-12-${String(20 - i).padStart(2, "0")}T00:00:00Z` }),
+    );
+  const ranges = (calls: Call[]) => calls.filter((c) => c.table === "findings" && c.method === "range").map((c) => c.args);
+
+  it("una sola inspección con más daños que el tope se lista completa y numerada como el reporte, sin capped", async () => {
+    const n = TRANSLATION_FINDINGS_CAP + 500;
+    const { db } = fakeDb({ inspections: insps(1), findings: make("i1", n) });
+    const { total, capped } = await loadTranslationQueue(db, { ...all, page: 1 });
+    expect([total, capped]).toEqual([n, false]);
+    const last = await loadTranslationQueue(db, { ...all, page: Math.ceil(n / 50) });
+    expect(last.rows.at(-1)!.number).toBe(n);
+    expect(last.rows.at(-1)!.blade).toBe("A");
+  });
+
+  it("con el tope dentro de la segunda inspección: la termina de leer, descarta las siguientes y marca capped; nunca numera a medias", async () => {
+    const data = { inspections: insps(3), findings: [...make("i1", 1500), ...make("i2", 1000), ...make("i3", 10)] };
     const { db, calls } = fakeDb(data);
-    const { total, capped, rows } = await loadTranslationQueue(db, all);
+    const { total, capped, rows } = await loadTranslationQueue(db, { ...all, page: 1 });
     expect(capped).toBe(true);
-    expect(total).toBe(1500);
+    expect(total).toBe(2500);
+    expect(new Set(rows.map((r) => r.inspectionId))).toEqual(new Set(["i1"]));
+    const lastPage = await loadTranslationQueue(db, { ...all, page: 50 });
+    expect(lastPage.rows.at(-1)).toMatchObject({ inspectionId: "i2", number: 1000 });
+    // Se pide hasta recibir una página vacía.
+    expect(ranges(calls).at(-1)).toEqual([expect.any(Number), expect.any(Number)]);
+  });
+
+  it("con el tope justo al terminar una inspección: la siguiente queda fuera completa y capped", async () => {
+    const data = { inspections: insps(2), findings: [...make("i1", TRANSLATION_FINDINGS_CAP), ...make("i2", 5)] };
+    const { total, capped, rows } = await loadTranslationQueue(fakeDb(data).db, all);
+    expect([total, capped]).toEqual([TRANSLATION_FINDINGS_CAP, true]);
     expect(rows.every((r) => r.inspectionId === "i1")).toBe(true);
-    expect(calls.filter((c) => c.table === "findings" && c.method === "range").map((c) => c.args)).toEqual([
-      [0, 999],
-      [1000, 1999],
-    ]);
+  });
+
+  it("justo en el tope y sin nada más por leer: no marca capped", async () => {
+    const data = { inspections: insps(2), findings: [...make("i1", 1500), ...make("i2", 500)] };
+    const { total, capped } = await loadTranslationQueue(fakeDb(data).db, all);
+    expect([total, capped]).toEqual([TRANSLATION_FINDINGS_CAP, false]);
+  });
+
+  it("el paginado no depende de max_rows: sigue hasta una página vacía aunque las páginas lleguen cortas", async () => {
+    const data = { inspections: insps(2), findings: [...make("i1", 700), ...make("i2", 650)] };
+    const { db, calls } = fakeDb(data, { maxRows: 300 });
+    const { total, capped } = await loadTranslationQueue(db, all);
+    expect([total, capped]).toEqual([1350, false]);
+    expect(ranges(calls).map((r) => r[0])).toEqual([0, 300, 600, 900, 1200, 1350]);
+  });
+
+  it("capped por inspecciones: solo si el conteo exacto supera lo recibido", async () => {
+    const many = (n: number) => Array.from({ length: n }, (_, i) => inspection(`i${String(i).padStart(4, "0")}`, { project: P1, turbine: String(i) }));
+    const exact = fakeDb({ inspections: many(1000), findings: [] });
+    expect((await loadTranslationQueue(exact.db, all)).capped).toBe(false);
+    expect(exact.calls).toContainEqual({ table: "inspections", method: "select", args: [expect.any(String), { count: "exact" }] });
+    const over = fakeDb({ inspections: many(1001), findings: [] });
+    expect((await loadTranslationQueue(over.db, all)).capped).toBe(true);
+    // Un max_rows menor que el límite pedido también deja inspecciones sin leer.
+    const truncated = fakeDb({ inspections: many(30), findings: [] }, { maxRows: 20 });
+    expect((await loadTranslationQueue(truncated.db, all)).capped).toBe(true);
   });
 
   it("muchas inspecciones: los daños se piden por grupos de inspecciones (URL acotada)", async () => {
@@ -241,7 +291,8 @@ describe("loadTranslationQueue", () => {
     const { total, capped } = await loadTranslationQueue(db, all);
     expect([total, capped]).toEqual([150, false]);
     const groups = calls.filter((c) => c.table === "findings" && c.method === "in").map((c) => (c.args[1] as string[]).length);
-    expect(groups).toEqual([100, 50]);
+    // Cada grupo: una página con daños y otra vacía que cierra el paginado.
+    expect(groups).toEqual([100, 100, 50, 50]);
   });
 
   it("sin inspecciones aprobadas: vacía y sin consultar daños", async () => {
