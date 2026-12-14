@@ -23,6 +23,67 @@ function toRegion(value: unknown): Region | null {
 
 const severity = (n: number) => Math.min(5, Math.max(1, Math.round(n))) as RawFinding["severity"];
 
+/** Columnas de un daño para el reporte (las que lee `toRawFindings`). */
+export const FINDING_SELECT =
+  "id, capture_id, mosaic_id, severity, width_mm, length_mm, radius_m, region, notes, finding_types(label_es, label_en), captures(preview_path, original_path, width_px, height_px, blade_captures(blade, face))" as const;
+
+type OneOrMany<T> = T | T[] | null;
+
+/** Fila de `findings` leída con FINDING_SELECT (los embebidos llegan como objeto o lista). */
+export type FindingRow = {
+  id: string;
+  capture_id: string | null;
+  mosaic_id: string | null;
+  severity: number;
+  width_mm: number | null;
+  length_mm: number | null;
+  radius_m: number | null;
+  region: unknown;
+  notes: string | null;
+  finding_types: OneOrMany<{ label_es: string; label_en: string }>;
+  captures: OneOrMany<{
+    preview_path: string | null;
+    original_path: string;
+    width_px: number;
+    height_px: number;
+    blade_captures: OneOrMany<{ blade: string | null; face: string | null }>;
+  }>;
+};
+
+/**
+ * Daños del reporte a partir de filas leídas con FINDING_SELECT, ordenados por id. Pala y cara salen de
+ * `blade_captures` (daño en foto) o del mosaico (daño en reconstrucción; `mosaics` debe incluir los de sus daños).
+ */
+export function toRawFindings(rows: FindingRow[], mosaics: { id: string; blade: string | null; face: string | null }[]): RawFinding[] {
+  const mosaicPlace = new Map(mosaics.map((m) => [m.id, { blade: m.blade, face: m.face }]));
+  return rows
+    .map((f): RawFinding => {
+      const type = oneOrNull(f.finding_types);
+      const cap = f.capture_id ? oneOrNull(f.captures) : null;
+      const bc = cap ? oneOrNull(cap.blade_captures) : null;
+      const place = cap ? bc : f.mosaic_id ? mosaicPlace.get(f.mosaic_id) : null;
+      return {
+        id: f.id,
+        captureId: f.capture_id,
+        mosaicId: f.mosaic_id,
+        typeLabelEs: type?.label_es ?? "",
+        typeLabelEn: type?.label_en ?? "",
+        severity: severity(f.severity),
+        widthMm: f.width_mm,
+        lengthMm: f.length_mm,
+        radiusM: f.radius_m,
+        region: toRegion(f.region),
+        notes: f.notes,
+        blade: (place?.blade ?? null) as BladeId | null,
+        face: (place?.face ?? null) as Face | null,
+        capture: cap
+          ? { previewPath: cap.preview_path, originalPath: cap.original_path, widthPx: cap.width_px, heightPx: cap.height_px }
+          : null,
+      };
+    })
+    .sort(byId);
+}
+
 /**
  * Datos crudos del reporte de una inspección, leídos con el cliente de SERVICIO (sin RLS: quien llama ya
  * verificó el permiso). null si la inspección no existe, no es de palas (`wind_blade`), no está aprobada o se
@@ -68,13 +129,7 @@ export async function loadReportRaw(db: SupabaseClient<Database>, inspectionId: 
   const [assetRes, specRes, findingsRes, mosaicsRes, droneRes, bladeRes] = await Promise.all([
     db.from("assets").select("name, code, lat, lon, site_id").eq("id", insp.asset_id).maybeSingle(),
     db.from("wind_turbine_specs").select("manufacturer, model, blade_length_m").eq("asset_id", insp.asset_id).maybeSingle(),
-    db
-      .from("findings")
-      .select(
-        "id, capture_id, mosaic_id, severity, width_mm, length_mm, radius_m, region, notes, finding_types(label_es, label_en), captures(preview_path, original_path, width_px, height_px, blade_captures(blade, face))",
-      )
-      .eq("inspection_id", inspectionId)
-      .eq("status", "confirmed"),
+    db.from("findings").select(FINDING_SELECT).eq("inspection_id", inspectionId).eq("status", "confirmed"),
     db
       .from("mosaics")
       .select(
@@ -103,34 +158,7 @@ export async function loadReportRaw(db: SupabaseClient<Database>, inspectionId: 
 
   const spec = specRes.data;
   const mosaicRows = mosaicsRes.data ?? [];
-  const mosaicPlace = new Map(mosaicRows.map((m) => [m.id, { blade: m.blade, face: m.face }]));
-
-  const findings: RawFinding[] = (findingsRes.data ?? [])
-    .map((f): RawFinding => {
-      const type = oneOrNull(f.finding_types);
-      const cap = f.capture_id ? oneOrNull(f.captures) : null;
-      const bc = cap ? oneOrNull(cap.blade_captures) : null;
-      const place = cap ? bc : f.mosaic_id ? mosaicPlace.get(f.mosaic_id) : null;
-      return {
-        id: f.id,
-        captureId: f.capture_id,
-        mosaicId: f.mosaic_id,
-        typeLabelEs: type?.label_es ?? "",
-        typeLabelEn: type?.label_en ?? "",
-        severity: severity(f.severity),
-        widthMm: f.width_mm,
-        lengthMm: f.length_mm,
-        radiusM: f.radius_m,
-        region: toRegion(f.region),
-        notes: f.notes,
-        blade: (place?.blade ?? null) as BladeId | null,
-        face: (place?.face ?? null) as Face | null,
-        capture: cap
-          ? { previewPath: cap.preview_path, originalPath: cap.original_path, widthPx: cap.width_px, heightPx: cap.height_px }
-          : null,
-      };
-    })
-    .sort(byId);
+  const findings = toRawFindings(findingsRes.data ?? [], mosaicRows);
 
   const mosaics: RawMosaic[] = mosaicRows
     .filter((m) => m.kind === "blade_strip" && m.spectrum === "rgb")

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildReportModel } from "./model";
+import { buildReportModel, numberDamages } from "./model";
 import { noteHash } from "./hash";
 import type { DamageEntry, Face, RawFinding, RawMosaic, ReportRaw } from "./types";
 
@@ -243,5 +243,29 @@ describe("buildReportModel", () => {
     const m = buildReportModel(r, { ...opts, generatedAt: new Date("2026-12-15T02:00:00Z") }); // 14/12 20:00 CDMX
     expect(m.inspectionDate).toBe("05/12/2026");
     expect(m.generatedAt).toBe("14/12/2026");
+  });
+});
+
+describe("numberDamages", () => {
+  it("da los mismos números que el reporte, con daños con y sin comentario en dos palas", () => {
+    const findings = [
+      finding({ id: "a-3", blade: "A", severity: 2, radiusM: 9, notes: "Erosión leve" }),
+      finding({ id: "a-1", blade: "A", severity: 5, radiusM: 3, notes: null }),
+      finding({ id: "a-2", blade: "A", severity: 4, radiusM: null, notes: "Grieta" }),
+      finding({ id: "a-0", blade: "A", severity: 4, radiusM: 12, notes: "" }),
+      finding({ id: "c-2", blade: "C", severity: 1, radiusM: 5, notes: "Suciedad" }),
+      finding({ id: "c-1", blade: "C", severity: 3, radiusM: 5, notes: null }),
+      finding({ id: "x-1", blade: null, face: null, severity: 3, notes: "Sin pala" }),
+    ];
+    const numbers = numberDamages(findings);
+    const fromModel = new Map(
+      buildReportModel(raw({ findings }), opts).blades.flatMap((b) => b.damages.map((d) => [d.findingId, d.number] as const)),
+    );
+    expect(numbers).toEqual(fromModel);
+    expect(Object.fromEntries(numbers)).toEqual({ "a-1": 1, "a-0": 2, "a-2": 3, "a-3": 4, "c-1": 1, "c-2": 2, "x-1": 1 });
+  });
+
+  it("sin daños → mapa vacío", () => {
+    expect(numberDamages([]).size).toBe(0);
   });
 });

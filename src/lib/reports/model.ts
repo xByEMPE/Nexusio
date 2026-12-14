@@ -43,6 +43,29 @@ function compareDamages(a: RawFinding, b: RawFinding): number {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
+/** Daños por pala (null = sin pala), en el orden de llegada. */
+function groupByBlade(findings: RawFinding[]): Map<BladeId | null, RawFinding[]> {
+  const grouped = new Map<BladeId | null, RawFinding[]>();
+  for (const f of findings) {
+    const list = grouped.get(f.blade) ?? [];
+    list.push(f);
+    grouped.set(f.blade, list);
+  }
+  return grouped;
+}
+
+/**
+ * Número de cada daño en el reporte (por id): 1..n dentro de su pala (los sin pala, aparte), por severidad desc,
+ * radio desc (nulos al final) e id. Cuentan todos los daños dados, tengan o no comentario.
+ */
+export function numberDamages(findings: RawFinding[]): Map<string, number> {
+  const numbers = new Map<string, number>();
+  for (const list of groupByBlade(findings).values()) {
+    [...list].sort(compareDamages).forEach((f, i) => numbers.set(f.id, i + 1));
+  }
+  return numbers;
+}
+
 function resolveComment(
   f: RawFinding,
   lang: ReportLanguage,
@@ -94,20 +117,18 @@ export function buildReportModel(
 
   const bySeverity: Record<1 | 2 | 3 | 4 | 5, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
   const byBlade: Record<BladeId, number> = { A: 0, B: 0, C: 0 };
-  const grouped = new Map<BladeId | null, RawFinding[]>();
   for (const f of raw.findings) {
     bySeverity[f.severity] += 1;
     if (f.blade) byBlade[f.blade] += 1;
-    const list = grouped.get(f.blade) ?? [];
-    list.push(f);
-    grouped.set(f.blade, list);
   }
+  const grouped = groupByBlade(raw.findings);
+  const numbers = numberDamages(raw.findings);
 
   const toEntries = (list: RawFinding[]): DamageEntry[] =>
-    [...list].sort(compareDamages).map((f, i) => {
+    [...list].sort(compareDamages).map((f) => {
       const { comment, untranslated } = resolveComment(f, lang, raw.translations);
       return {
-        number: i + 1,
+        number: numbers.get(f.id)!,
         findingId: f.id,
         blade: f.blade,
         face: f.face,
