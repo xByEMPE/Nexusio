@@ -228,3 +228,34 @@ Esperado: `200`, `Cache-Control: private, max-age=15552000, immutable`, `ETag`, 
 **Cómo medir**
 
 En el panel de Supabase, *Usage* → egress: compara *cached* y *uncached egress* antes y después. Para el detalle por objeto y por estado de caché (hit/miss) usa las consultas de <https://supabase.com/docs/guides/storage/cdn/metrics>.
+
+---
+
+## Reportes de daños (PDF/Excel, ES/EN)
+
+En una inspección **aprobada** de palas (`kind = wind_blade`), el portal y el admin muestran los botones «Reporte PDF» y «Reporte Excel» con selector Español/English. El reporte solo incluye daños **confirmados**. Pueden descargar: personal NEXUS con acceso al proyecto y lectores del cliente (`public.report_access`); el piloto del cliente (`client_pilot`) no. Cada descarga queda en `report_downloads`, que solo ve el personal NEXUS (*Reportes* en el admin, y la sección «Descargas del reporte» de cada inspección).
+
+**Cómo funciona**
+
+- `GET /api/reportes/<inspección>?lang=es|en&format=pdf|xlsx` valida la sesión (401) y el acceso (404) **antes** de usar la llave de servicio. Arma una huella (`data_hash`) con los datos que muestra el reporte, el idioma, las traducciones vigentes, `SITE_URL` y `REPORT_TEMPLATE_VERSION`; si ya hay un archivo con esa huella en el bucket privado `inspection-reports` lo entrega tal cual (~0.2 s); si no, lo genera (~3 s con 40 daños en local), lo sube a `{proyecto}/{inspección}/reporte-{lang}.{formato}` reemplazando el anterior y actualiza `inspection_reports`.
+- Candados: uno en memoria por (inspección, idioma, formato) y otro en la base (`generating_since`, caduca a los 120 s). Las generaciones de PDF pasan por una cola de `REPORTS_MAX_CONCURRENT` lugares (por defecto 1); quien espera más de 25 s recibe 503 («El reporte se está generando»). Cada descarga de imagen espera 15 s (tiras 45 s) y la generación completa 90 s; si una imagen falla sale «Imagen no disponible» y el reporte se vuelve a generar a los 15 min (`missing_images`).
+- El enlace «Ver imagen completa» es `${SITE_URL}/r/dano/<daño>`: pide sesión y redirige al visor del admin o del portal según el rol. Nunca hay URLs firmadas ni públicas de Storage en el archivo.
+- Traducción al inglés: primero el diccionario propio (*Reportes → Diccionario*), luego DeepL si hay `DEEPL_API_KEY` (como máximo un intento cada 15 min por inspección y formato; 12 s de plazo). Lo que quede sin traducir sale «(untranslated)». El personal puede corregir a mano en la sección «Traducciones» de la inspección; esas traducciones no las pisa DeepL.
+- Borrar una inspección borra también sus archivos de reporte.
+
+**Variables (Hostinger)**
+
+- `SITE_URL=https://nexusio.com.mx` — obligatoria: entra en los enlaces y en la huella (cambiarla regenera todos los reportes).
+- `REPORTS_MAX_CONCURRENT` — opcional (1). Súbela solo si la memoria del plan lo permite: un PDF grande usa 0.4–0.9 GB en el pico.
+- `DEEPL_API_KEY` — opcional. Sin ella todo funciona. Antes de ponerla, revisar los términos de uso de datos de DeepL API Free.
+
+**Despliegue**
+
+1. Aplicar la migración `20261219000100_reportes_base` en producción (crea tablas, bucket `inspection-reports`, RLS y funciones). Reversión: `supabase/rollbacks/20261219000100_reportes_base.down.sql` (antes vacía el bucket desde la API de Storage).
+2. Node ≥ 20.9 (lo exige `sharp` 0.35). Tras el redeploy, comprobar que `sharp` carga: abrir cualquier imagen servida por `/_next/image` y una descarga de reporte.
+3. Las fuentes del PDF (`public/fonts/reportes/`) y el logo (`public/images/email/nexus-logo.png`) se leen de `public/` con `process.cwd()`: el proceso debe arrancar en la raíz de la app.
+4. Prueba manual en Chrome, Safari y Firefox: descargar PDF y Excel en ES y EN de una inspección aprobada; revisar que los números de los daños se vean en las tiras; repetir la descarga (debe ser inmediata); entrar como piloto del cliente (no ve botones; la URL directa da 404).
+
+**Cambios de plantilla**
+
+Después del primer despliegue, cualquier cambio de textos (`src/lib/reports/i18n.ts`), de maquetación del PDF/Excel o de parámetros de imagen (`src/services/reports/images.ts`) debe subir `REPORT_TEMPLATE_VERSION` en `src/lib/reports/version.ts`; si no, se seguirán entregando los archivos guardados con la versión anterior.
