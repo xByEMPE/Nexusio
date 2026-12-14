@@ -18,8 +18,10 @@ type Defaults = {
 export function ProjectFields({
   organizationId,
   defaults = {},
+  droneOptions,
 }: {
   organizationId?: string;
+  droneOptions: readonly string[];
   defaults?: Defaults;
 }) {
   return (
@@ -61,7 +63,7 @@ export function ProjectFields({
         </label>
         <label className="flex flex-col gap-2">
           <span className="label-caps">Dron (modelo)</span>
-          <DroneModelField name="default_drone_model" defaultValue={defaults.default_drone_model} />
+          <DroneModelField name="default_drone_model" defaultValue={defaults.default_drone_model} options={droneOptions} />
         </label>
       </div>
       <p className="-mt-2 text-xs text-foreground-subtle">

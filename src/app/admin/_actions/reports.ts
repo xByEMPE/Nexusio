@@ -13,7 +13,7 @@ export type ReportActionResult = { ok: true; message?: string } | { ok: false; m
 
 const NO_SERVICE = "El servicio no está configurado.";
 const DUP_GLOSSARY = "Ya existe una entrada con ese texto.";
-const DUP_DRONE = "Ya existe un dron con ese nombre.";
+const DUP_DRONE = "Ya existe un dron con ese nombre (sin contar mayúsculas, espacios ni el prefijo DJI).";
 const DUP_PHRASE_OTHER = "El diccionario ya tenía esa frase con otra traducción; no se cambió.";
 
 /** Comodines de LIKE escapados: `ilike` compara el texto literal, solo sin distinguir mayúsculas. */

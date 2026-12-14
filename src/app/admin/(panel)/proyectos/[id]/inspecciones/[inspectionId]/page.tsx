@@ -14,6 +14,8 @@ import { InspectionTabs, resolveTab } from "@/components/inspections/viewer/Insp
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
 import { INSPECTION_KIND_LABEL, INSPECTION_STATUS_LABEL } from "@/lib/inspections/labels";
+import { DroneModelField } from "@/components/inspections/admin/DroneModelField";
+import { loadDroneOptions } from "@/services/reports/drone-options";
 import { loadInspectionViewer } from "@/services/inspections/viewer-data";
 import { createSessionClient } from "@/services/supabase/server";
 import { setInspectionStatus, updateInspectionDetails } from "@/app/admin/_actions/projects";
@@ -58,6 +60,7 @@ export default async function InspectionPage({
   const approved = inspection.status === "approved";
   // Los datos de campo los edita solo el admin (técnicos y clientes los ven en solo lectura); los daños, aparte.
   const canEdit = isAdmin;
+  const droneOptions = canEdit ? await loadDroneOptions() : [];
   let canDownload = false;
   if (approved && inspection.kind === "wind_blade") {
     const { data: allowed, error: accessError } = await sb.rpc("report_access", { p_inspection: inspectionId });
@@ -152,7 +155,7 @@ export default async function InspectionPage({
               </label>
               <label className="flex flex-col gap-2">
                 <span className="label-caps">Dron</span>
-                <TextInput name="drone_model" maxLength={120} defaultValue={inspection.drone_model ?? undefined} />
+                <DroneModelField name="drone_model" defaultValue={inspection.drone_model} options={droneOptions} />
               </label>
             </div>
             <label className="flex flex-col gap-2">

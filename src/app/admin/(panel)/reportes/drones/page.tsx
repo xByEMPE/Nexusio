@@ -23,7 +23,7 @@ export default async function DronesPage() {
     <div>
       <h1 className="text-2xl font-medium">Reportes</h1>
       <p className="mt-1 mb-4 max-w-3xl text-sm text-foreground-muted">
-        Catálogo de drones: su ficha técnica aparece en el reporte cuando el nombre coincide con el dron de la inspección.
+        Catálogo de drones: la ficha técnica aparece en el reporte cuando el dron de la inspección se eligió de esta lista. Al cambiar un nombre se actualizan los proyectos e inspecciones que lo usan.
       </p>
       <ReportsTabs active="drones" />
       <section className="panel p-5">

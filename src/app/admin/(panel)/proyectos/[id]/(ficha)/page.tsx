@@ -13,6 +13,7 @@ import { catalogOrgSlug } from "@/lib/inspections/catalog";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
 import { formatContacts } from "@/lib/inspections/form";
 import { loadProjectMap } from "@/services/inspections/map-data";
+import { loadDroneOptions } from "@/services/reports/drone-options";
 import { createSessionClient } from "@/services/supabase/server";
 import { linkProjectSite, unlinkProjectSite, upsertProject } from "@/app/admin/_actions/projects";
 import { addViewerProject, removeViewerProject } from "@/app/admin/_actions/viewers";
@@ -40,11 +41,12 @@ export default async function ProjectSummaryPage({ params }: { params: Promise<{
   const project = await getProject(id);
   if (!project) notFound();
 
-  const [linked, linkable, mapTurbines, audience] = await Promise.all([
+  const [linked, linkable, mapTurbines, audience, droneOptions] = await Promise.all([
     sb.from("project_sites").select("site_id, sites(id, name)").eq("project_id", id),
     isAdmin ? loadLinkableSites(sb, project.organization_id) : null,
     loadProjectMap(sb, id, "admin"),
     isAdmin ? loadAudience(sb, project.id, project.organization_id) : null,
+    isAdmin ? loadDroneOptions() : [],
   ]);
 
   const linkedSet = new Set((linked.data ?? []).map((l) => l.site_id));
@@ -62,6 +64,7 @@ export default async function ProjectSummaryPage({ params }: { params: Promise<{
             <input type="hidden" name="id" value={project.id} />
             <ProjectFields
               organizationId={project.organization_id}
+              droneOptions={droneOptions}
               defaults={{
                 name: project.name,
                 code: project.code,

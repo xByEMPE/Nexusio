@@ -63,6 +63,7 @@ export function FieldProjectForm({
   initialOrgId,
   sites,
   catalogOrgId,
+  droneOptions,
   action,
   loadMachines,
 }: {
@@ -72,6 +73,8 @@ export function FieldProjectForm({
   sites: PickerSite[];
   /** Organización dueña del catálogo NEXUS (null si no existe). */
   catalogOrgId: string | null;
+  /** Nombres del diccionario de drones. */
+  droneOptions: readonly string[];
   action: (fd: FormData) => Promise<FieldProjectResult>;
   /** Carga (solo lectura, solo admin) las máquinas de un parque. */
   loadMachines: (siteId: string) => Promise<{ ok: true; machines: CatalogMachine[]; truncated: boolean } | { ok: false; message: string }>;
@@ -260,7 +263,7 @@ export function FieldProjectForm({
               </Labeled>
             </div>
             <Labeled label="Dron (modelo)" hint="Se copia a los datos de campo de cada inspección nueva.">
-              <DroneModelField name="drone_model" />
+              <DroneModelField name="drone_model" options={droneOptions} />
             </Labeled>
           </div>
         </Section>

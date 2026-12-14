@@ -5,6 +5,7 @@ import { requireStaff } from "@/lib/auth/viewer";
 import { catalogOrgSlug } from "@/lib/inspections/catalog";
 import { orgParam } from "@/lib/inspections/labels";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
+import { loadDroneOptions } from "@/services/reports/drone-options";
 import { createSessionClient } from "@/services/supabase/server";
 import { createFieldProject, listSiteMachines } from "@/app/admin/_actions/field-projects";
 
@@ -30,6 +31,7 @@ export default async function NewFieldProjectPage({
           .order("name"),
       ])
     : [null, null];
+  const droneOptions = isAdmin ? await loadDroneOptions() : [];
   const catalogOrg = orgs?.data?.find((o) => o.slug === catalogOrgSlug());
   const siteList = (sites?.data ?? []).map((s) => ({
     id: s.id,
@@ -64,6 +66,7 @@ export default async function NewFieldProjectPage({
             initialOrgId={initialOrgId}
             sites={siteList}
             catalogOrgId={catalogOrg?.id ?? null}
+            droneOptions={droneOptions}
             action={createFieldProject}
             loadMachines={listSiteMachines}
           />
