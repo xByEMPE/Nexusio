@@ -7,7 +7,7 @@ import { ReportDownloadButtons } from "@/components/reports/ReportDownloadButton
 import { PortalHeader } from "@/components/inspections/portal/PortalHeader";
 import { requireClient } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
-import { INSPECTION_KIND_LABEL, INSPECTION_STATUS_LABEL } from "@/lib/inspections/labels";
+import { INSPECTION_STATUS_LABEL, inspectionKindText } from "@/lib/inspections/labels";
 import { getPortalContext, portalNav, portalRoutes } from "@/lib/portal/access";
 import { loadInspectionViewer } from "@/services/inspections/viewer-data";
 import { createSessionClient } from "@/services/supabase/server";
@@ -34,7 +34,7 @@ export default async function PortalInspectionPage({
   // El aislamiento entre organizaciones lo aplica RLS: una inspección ajena vuelve vacía.
   const { data: inspection } = await sb
     .from("inspections")
-    .select("id, kind, status, blade_length_m, assets(name), projects(name)")
+    .select("id, kind, method, status, blade_length_m, assets(name), projects(name)")
     .eq("id", inspectionId)
     .eq("project_id", id)
     .maybeSingle();
@@ -60,7 +60,7 @@ export default async function PortalInspectionPage({
         </Link>
         <h1 className="mt-3 text-2xl font-medium">{inspection.assets?.name ?? "Activo"}</h1>
         <p className="mt-1 text-sm text-foreground-muted">
-          {INSPECTION_KIND_LABEL[inspection.kind]} · <span className="font-medium text-foreground">{INSPECTION_STATUS_LABEL[inspection.status]}</span>
+          {inspectionKindText(inspection.kind, inspection.method)} · <span className="font-medium text-foreground">{INSPECTION_STATUS_LABEL[inspection.status]}</span>
           {inspection.blade_length_m != null && <span className="tabular"> · pala {inspection.blade_length_m} m</span>}
           <span className="tabular"> · {data.captures.length} fotos</span>
         </p>

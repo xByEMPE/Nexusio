@@ -5,7 +5,7 @@ import { ParkMapLoader } from "@/components/inspections/map/ParkMapLoader";
 import { PortalHeader } from "@/components/inspections/portal/PortalHeader";
 import { requireClient } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
-import { INSPECTION_KIND_LABEL, INSPECTION_STATUS_LABEL, PROJECT_STATUS_LABEL, formatDay } from "@/lib/inspections/labels";
+import { INSPECTION_STATUS_LABEL, inspectionKindText, PROJECT_STATUS_LABEL, formatDay } from "@/lib/inspections/labels";
 import { getPortalContext, portalNav, portalRoutes } from "@/lib/portal/access";
 import { loadProjectMap } from "@/services/inspections/map-data";
 import { createSessionClient } from "@/services/supabase/server";
@@ -32,7 +32,7 @@ export default async function PortalProjectPage({ params }: { params: Promise<{ 
 
   const { data: inspections } = await sb
     .from("inspections")
-    .select("id, kind, status, assets(name), captures!captures_inspection_id_fkey(count)")
+    .select("id, kind, method, status, assets(name), captures!captures_inspection_id_fkey(count)")
     .eq("project_id", id)
     .order("created_at");
 
@@ -79,7 +79,7 @@ export default async function PortalProjectPage({ params }: { params: Promise<{ 
                       <span className="text-xs font-medium">{INSPECTION_STATUS_LABEL[i.status]}</span>
                     </div>
                     <p className="mt-1 text-sm text-foreground-muted">
-                      {INSPECTION_KIND_LABEL[i.kind]}
+                      {inspectionKindText(i.kind, i.method)}
                       <span className="tabular"> · {i.captures?.[0]?.count ?? 0} fotos</span>
                     </p>
                   </Link>

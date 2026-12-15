@@ -25,7 +25,7 @@ const severity = (n: number) => Math.min(5, Math.max(1, Math.round(n))) as RawFi
 
 /** Columnas de un daño para el reporte (las que lee `toRawFindings`). */
 export const FINDING_SELECT =
-  "id, capture_id, mosaic_id, severity, width_mm, length_mm, radius_m, region, notes, finding_types(label_es, label_en), captures(preview_path, original_path, width_px, height_px, blade_captures(blade, face))" as const;
+  "id, capture_id, mosaic_id, severity, width_mm, length_mm, radius_m, radius_start_m, radius_end_m, region, notes, finding_types(label_es, label_en), captures(preview_path, original_path, width_px, height_px, blade_captures(blade, face))" as const;
 
 type OneOrMany<T> = T | T[] | null;
 
@@ -38,6 +38,8 @@ export type FindingRow = {
   width_mm: number | null;
   length_mm: number | null;
   radius_m: number | null;
+  radius_start_m: number | null;
+  radius_end_m: number | null;
   region: unknown;
   notes: string | null;
   finding_types: OneOrMany<{ label_es: string; label_en: string }>;
@@ -72,6 +74,8 @@ export function toRawFindings(rows: FindingRow[], mosaics: { id: string; blade: 
         widthMm: f.width_mm,
         lengthMm: f.length_mm,
         radiusM: f.radius_m,
+        radiusStartM: f.radius_start_m,
+        radiusEndM: f.radius_end_m,
         region: toRegion(f.region),
         notes: f.notes,
         blade: (place?.blade ?? null) as BladeId | null,

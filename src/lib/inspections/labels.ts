@@ -26,6 +26,20 @@ export const INSPECTION_KIND_LABEL = {
   transmission: "Transmisión",
 } as const;
 
+export const INSPECTION_METHOD_LABEL = {
+  standard: "Standard",
+  single_stop: "Single Stop",
+} as const;
+
+/** Tipo de inspección con su método («Palas · Single Stop»); sin método (null) solo el tipo, como siempre. */
+export function inspectionKindText(
+  kind: keyof typeof INSPECTION_KIND_LABEL,
+  method: string | null | undefined,
+): string {
+  const label = method ? (INSPECTION_METHOD_LABEL as Record<string, string>)[method] : undefined;
+  return label ? `${INSPECTION_KIND_LABEL[kind]} · ${label}` : INSPECTION_KIND_LABEL[kind];
+}
+
 export const INSPECTION_STATUS_LABEL = {
   pending: "Pendiente",
   captured: "Capturada",

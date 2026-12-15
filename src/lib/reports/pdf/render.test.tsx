@@ -165,6 +165,15 @@ describe("renderReportPdf", () => {
     expect(await pageCount(buf)).toBe(4 + (1 + 1) + 1);
   }, 60_000);
 
+  it("daño con radio inicio–fin: la ficha lleva la línea extra (PDF distinto, mismo número de páginas)", async () => {
+    const plain = raw([finding("r1", "A")]);
+    const ranged = raw([finding("r1", "A", { radiusStartM: 12.3, radiusEndM: 15.8 })]);
+    const a = await renderReportPdf(buildReportModel(plain, opts("es")), imagesFor(plain));
+    const b = await renderReportPdf(buildReportModel(ranged, opts("es")), imagesFor(ranged));
+    expect(await pageCount(b)).toBe(await pageCount(a));
+    expect(b.equals(a)).toBe(false);
+  }, 60_000);
+
   it("solo imagen completa (recorte null) y tira faltante: genera", async () => {
     const r = raw([finding("a1", "A")], [mosaic("mA-ps", "A", "PS")]);
     const model = buildReportModel(r, opts("es"));

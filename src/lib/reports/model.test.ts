@@ -116,6 +116,18 @@ describe("buildReportModel", () => {
     expect([d.radiusM, d.lengthMm, d.widthMm, d.finding.region]).toEqual([null, null, null, null]);
   });
 
+  it("lleva radio inicio y fin cuando existen y null cuando no", () => {
+    const m = buildReportModel(raw({
+      findings: [
+        finding({ id: "ss", radiusStartM: 12.34, radiusEndM: 15.8 }),
+        finding({ id: "std" }),
+      ],
+    }), opts);
+    const byId = Object.fromEntries(m.blades[0]!.damages.map((d) => [d.findingId, d]));
+    expect([byId.ss!.radiusStartM, byId.ss!.radiusEndM]).toEqual([12.34, 15.8]);
+    expect([byId.std!.radiusStartM, byId.std!.radiusEndM]).toEqual([null, null]);
+  });
+
   it("en: traducción vigente se usa; hash viejo -> original + sin traducir", () => {
     const base = [
       finding({ id: "ok", notes: "Grieta  profunda." }),

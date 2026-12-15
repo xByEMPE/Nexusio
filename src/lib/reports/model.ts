@@ -135,6 +135,8 @@ export function buildReportModel(
         typeLabel: lang === "es" ? f.typeLabelEs : f.typeLabelEn,
         severity: f.severity,
         radiusM: f.radiusM,
+        radiusStartM: f.radiusStartM ?? null,
+        radiusEndM: f.radiusEndM ?? null,
         lengthMm: f.lengthMm,
         widthMm: f.widthMm,
         comment,

@@ -87,6 +87,26 @@ describe("renderReportXlsx", () => {
     expect(en.getRow(5).getCell(1).value).toBe("No blade");
   });
 
+  it("sin daños con inicio y fin: el Excel no cambia (sin columna extra)", async () => {
+    const ws = (await render(raw(three()))).getWorksheet("Daños")!;
+    expect(ws.getRow(1).cellCount).toBe(10);
+    expect(ws.columnCount).toBe(10);
+  });
+
+  it("con inicio y fin: columna «Radio inicio–fin» con un decimal solo en los daños que lo traen", async () => {
+    const list = [finding("f1", "A", { radiusStartM: 12.34, radiusEndM: 15.8 }), finding("f2", "A", { severity: 2 })];
+    const es = (await render(raw(list), "es")).getWorksheet("Daños")!;
+    expect(es.getCell(1, 11).value).toBe("Radio inicio–fin (m)");
+    expect(es.getRow(2).getCell(11).value).toBe("12.3–15.8");
+    expect(es.getRow(3).getCell(11).value).toBeNull();
+    expect(es.getRow(2).getCell(10).value).toMatchObject({ hyperlink: "https://nexus.test/r/dano/f1" });
+    const en = (await render(raw(list), "en")).getWorksheet("Damages")!;
+    expect(en.getCell(1, 11).value).toBe("Radius start–end (m)");
+    // Solo uno de los dos: no hay línea.
+    const half = (await render(raw([finding("f1", "A", { radiusStartM: 3, radiusEndM: null })]))).getWorksheet("Daños")!;
+    expect(half.columnCount).toBe(10);
+  });
+
   it("la celda de categoría lleva el color de severidad", async () => {
     const ws = (await render(raw(three()))).getWorksheet("Daños")!;
     const cell = ws.getRow(2).getCell(5);

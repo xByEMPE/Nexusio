@@ -2,7 +2,7 @@ import { Link, Text, View } from "@react-pdf/renderer";
 import { SEVERITY_COLORS, fill } from "../../i18n";
 import type { DamageEntry } from "../../types";
 import { BladeGuide } from "../BladeGuide";
-import { mm, radius, sectionLabel, sheetComment } from "../format";
+import { mm, radius, radiusRange, sectionLabel, sheetComment } from "../format";
 import { Picture } from "../Picture";
 import { COLORS, onSeverity, s } from "../theme";
 import type { SectionProps } from "../types";
@@ -76,6 +76,9 @@ export function DamageSheet({
         <Row label={l.section} value={sectionLabel(entry, t)} />
         <Row label={l.type} value={entry.typeLabel} />
         <Row label={l.radius} value={radius(entry.radiusM)} />
+        {radiusRange(entry.radiusStartM, entry.radiusEndM) !== null && (
+          <Row label={l.radiusRange} value={radiusRange(entry.radiusStartM, entry.radiusEndM)!} />
+        )}
         <Row label={l.longitudinal} value={mm(entry.lengthMm)} />
         <Row label={l.transverse} value={mm(entry.widthMm)} />
         <Row label={l.comment} value={sheetComment(entry, t)} />

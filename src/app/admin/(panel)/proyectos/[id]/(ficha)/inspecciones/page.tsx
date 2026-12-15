@@ -7,7 +7,7 @@ import { getProject } from "@/lib/admin/project-data";
 import { adminRoutes } from "@/lib/admin/routes";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled, deleteEnabled } from "@/lib/inspections/flag";
-import { INSPECTION_KIND_LABEL, INSPECTION_STATUS_LABEL } from "@/lib/inspections/labels";
+import { INSPECTION_KIND_LABEL, INSPECTION_STATUS_LABEL, inspectionKindText } from "@/lib/inspections/labels";
 import { canReopenUpload, closedLabel } from "@/lib/inspections/upload-closure";
 import { RequiredBladesForm } from "@/components/inspections/admin/RequiredBladesForm";
 import { ReopenUploadButton } from "@/components/inspections/admin/ReopenUploadButton";
@@ -46,7 +46,7 @@ export default async function ProjectInspectionsPage({ params }: { params: Promi
     sb.from("project_sites").select("site_id").eq("project_id", id),
     sb
       .from("inspections")
-      .select("id, kind, status, asset_id, deleting_at, assets(name, code), captures!captures_inspection_id_fkey(count)")
+      .select("id, kind, method, status, asset_id, deleting_at, assets(name, code), captures!captures_inspection_id_fkey(count)")
       .eq("project_id", id)
       .order("created_at"),
     sb.rpc("desktop_project_turbines", { p_project: id }),
@@ -81,7 +81,7 @@ export default async function ProjectInspectionsPage({ params }: { params: Promi
                 <Link href={adminRoutes.inspection(project.id, i.id)} className="flex flex-1 items-center justify-between gap-4 px-5 py-3.5">
                   <div className="min-w-0">
                     <div className="truncate font-medium">{i.assets?.name}</div>
-                    <div className="text-xs text-foreground-subtle">{INSPECTION_KIND_LABEL[i.kind]}</div>
+                    <div className="text-xs text-foreground-subtle">{inspectionKindText(i.kind, i.method)}</div>
                   </div>
                   <div className="tabular whitespace-nowrap text-right text-xs text-foreground-muted">
                     <div>{i.deleting_at ? "Eliminación pendiente" : INSPECTION_STATUS_LABEL[i.status]}</div>

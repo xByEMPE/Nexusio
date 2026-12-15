@@ -25,6 +25,9 @@ export type RawFinding = {
   widthMm: number | null;
   lengthMm: number | null;
   radiusM: number | null;
+  /** Radio al inicio y al fin del daño (Single Stop); null si no se midieron. */
+  radiusStartM?: number | null;
+  radiusEndM?: number | null;
   /** Coordenadas normalizadas 0..1 sobre el ancho y el alto de la foto (no px). */
   region: { type: "box" | "polygon"; points: [number, number][] } | null;
   notes: string | null;
@@ -88,6 +91,8 @@ export type DamageEntry = {
   typeLabel: string;
   severity: 1 | 2 | 3 | 4 | 5;
   radiusM: number | null;
+  radiusStartM: number | null;
+  radiusEndM: number | null;
   lengthMm: number | null;
   widthMm: number | null;
   /** "" si vacío. */

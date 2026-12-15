@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/services/supabase/database.types";
 import { reportHash } from "@/lib/reports/hash";
-import { loadReportRaw } from "./load";
+import { FINDING_SELECT, loadReportRaw } from "./load";
 
 type Call = { table: string; method: string; args: unknown[] };
 
@@ -72,7 +72,7 @@ const base = () => ({
   ],
   findings: [
     {
-      id: "f2", capture_id: "c1", mosaic_id: null, severity: 4, width_mm: 12.5, length_mm: null, radius_m: 30,
+      id: "f2", capture_id: "c1", mosaic_id: null, severity: 4, width_mm: 12.5, length_mm: null, radius_m: 30, radius_start_m: 28.4, radius_end_m: 31.6,
       region: { type: "box", points: [[0.1, 0.2], [0.3, 0.4]] }, notes: "Grieta", updated_at: "2026-12-03T00:00:00Z",
       finding_types: { label_es: "Fisura", label_en: "Crack" },
       captures: { preview_path: "o/c1/preview.jpg", original_path: "o/c1/original.jpg", width_px: 4000, height_px: 3000, blade_captures: { blade: "C", face: "TE" } },
@@ -90,6 +90,13 @@ const base = () => ({
       captures: { preview_path: null, original_path: "o/c9/original.jpg", width_px: 10, height_px: 10, blade_captures: null },
     },
   ],
+});
+
+describe("FINDING_SELECT", () => {
+  it("selecciona el radio de inicio y de fin", () => {
+    expect(FINDING_SELECT).toContain("radius_start_m");
+    expect(FINDING_SELECT).toContain("radius_end_m");
+  });
 });
 
 describe("loadReportRaw", () => {
@@ -115,10 +122,13 @@ describe("loadReportRaw", () => {
     const [f1, f2, f3] = raw!.findings;
     expect(f2).toEqual({
       id: "f2", captureId: "c1", mosaicId: null, typeLabelEs: "Fisura", typeLabelEn: "Crack", severity: 4,
-      widthMm: 12.5, lengthMm: null, radiusM: 30, region: { type: "box", points: [[0.1, 0.2], [0.3, 0.4]] },
+      widthMm: 12.5, lengthMm: null, radiusM: 30, radiusStartM: 28.4, radiusEndM: 31.6, region: { type: "box", points: [[0.1, 0.2], [0.3, 0.4]] },
       notes: "Grieta", blade: "C", face: "TE",
       capture: { previewPath: "o/c1/preview.jpg", originalPath: "o/c1/original.jpg", widthPx: 4000, heightPx: 3000 },
     });
+    // Daño sin inicio/fin guardados: no los inventa.
+    expect(f1!.radiusStartM ?? null).toBeNull();
+    expect(f1!.radiusEndM ?? null).toBeNull();
     // Daño sobre reconstrucción: pala y cara del mosaico (aunque sea térmico); sin captura.
     expect(f1).toMatchObject({ blade: "B", face: "LE", capture: null, mosaicId: "m1", typeLabelEn: "Erosion" });
     // Región inválida → null; sin blade_captures → pala/cara null.

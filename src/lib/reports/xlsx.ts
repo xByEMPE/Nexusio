@@ -1,6 +1,6 @@
 import ExcelJS from "exceljs";
 import { fill, REPORT_TEXT, SEVERITY_COLORS, SEVERITY_DARK_TEXT, type ReportText } from "./i18n";
-import { bladeLabel, droneName, orDash, turbineModel, unassignedCount, userText } from "./pdf/format";
+import { bladeLabel, droneName, orDash, radiusRange, turbineModel, unassignedCount, userText } from "./pdf/format";
 import type { DamageEntry, ReportModel } from "./types";
 
 /**
@@ -58,6 +58,8 @@ function buildSummary(ws: ExcelJS.Worksheet, model: ReportModel, t: ReportText) 
 
 function buildDamages(ws: ExcelJS.Worksheet, model: ReportModel, t: ReportText) {
   const x = t.xlsx;
+  // «Radio inicio–fin» (Single Stop): columna al final, solo si algún daño lo trae; sin ella el Excel es el de siempre.
+  const withRange = model.blades.some((s) => s.damages.some((d) => radiusRange(d.radiusStartM, d.radiusEndM) !== null));
   ws.columns = [
     { header: cellText(t.labels.blade), width: 12 },
     { header: cellText(t.labels.number), width: 7 },
@@ -69,6 +71,7 @@ function buildDamages(ws: ExcelJS.Worksheet, model: ReportModel, t: ReportText) 
     { header: cellText(x.transverseMm), width: 17 },
     { header: cellText(t.labels.comment), width: 70 },
     { header: cellText(x.image), width: 22 },
+    ...(withRange ? [{ header: cellText(x.radiusRange), width: 20 }] : []),
   ];
   ws.getRow(1).font = { bold: true };
   ws.views = [{ state: "frozen", ySplit: 1 }];
@@ -86,6 +89,12 @@ function buildDamages(ws: ExcelJS.Worksheet, model: ReportModel, t: ReportText) 
         d.widthMm,
         commentText(d, t) === "" ? null : cellText(commentText(d, t)),
         { text: t.labels.viewFullImage, hyperlink: d.link },
+        ...(withRange
+          ? [(() => {
+              const r = radiusRange(d.radiusStartM, d.radiusEndM);
+              return r === null ? null : r.replace(/ m$/, "");
+            })()]
+          : []),
       ]);
       row.getCell(6).numFmt = "0.00";
       row.getCell(9).alignment = { wrapText: true, vertical: "top" };
@@ -94,10 +103,10 @@ function buildDamages(ws: ExcelJS.Worksheet, model: ReportModel, t: ReportText) 
       sev.font = { bold: true, color: { argb: onSeverityArgb(d.severity) } };
       sev.alignment = { horizontal: "center", vertical: "top" };
       row.getCell(10).font = { color: { argb: "FF0563C1" }, underline: true };
-      for (const c of [1, 2, 3, 4, 6, 7, 8, 10]) row.getCell(c).alignment = { vertical: "top", ...row.getCell(c).alignment };
+      for (const c of withRange ? [1, 2, 3, 4, 6, 7, 8, 10, 11] : [1, 2, 3, 4, 6, 7, 8, 10]) row.getCell(c).alignment = { vertical: "top", ...row.getCell(c).alignment };
     }
   }
-  ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: 10 } };
+  ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: withRange ? 11 : 10 } };
 }
 
 export async function renderReportXlsx(model: ReportModel): Promise<Buffer> {

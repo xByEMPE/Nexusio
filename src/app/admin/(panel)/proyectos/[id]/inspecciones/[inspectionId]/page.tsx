@@ -13,7 +13,7 @@ import { InspectionTabContent } from "@/components/inspections/viewer/Inspection
 import { InspectionTabs, resolveTab } from "@/components/inspections/viewer/InspectionTabs";
 import { requireStaff } from "@/lib/auth/viewer";
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
-import { INSPECTION_KIND_LABEL, INSPECTION_STATUS_LABEL } from "@/lib/inspections/labels";
+import { INSPECTION_STATUS_LABEL, inspectionKindText } from "@/lib/inspections/labels";
 import { DroneModelField } from "@/components/inspections/admin/DroneModelField";
 import { loadDroneOptions } from "@/services/reports/drone-options";
 import { loadInspectionViewer } from "@/services/inspections/viewer-data";
@@ -46,7 +46,7 @@ export default async function InspectionPage({
 
   const { data: inspection } = await sb
     .from("inspections")
-    .select("id, project_id, kind, status, pilot_name, assistant_name, drone_model, notes, blade_length_m, approved_at, deleting_at, assets(name, code), projects(name)")
+    .select("id, project_id, kind, method, status, pilot_name, assistant_name, drone_model, notes, blade_length_m, approved_at, deleting_at, assets(name, code), projects(name)")
     .eq("id", inspectionId)
     .eq("project_id", id)
     .maybeSingle();
@@ -83,7 +83,7 @@ export default async function InspectionPage({
         <div>
           <h1 className="text-2xl font-medium">{inspection.assets?.name}</h1>
           <p className="mt-1 text-sm text-foreground-muted">
-            {INSPECTION_KIND_LABEL[inspection.kind]} · <span className="font-medium text-foreground">{INSPECTION_STATUS_LABEL[inspection.status]}</span>
+            {inspectionKindText(inspection.kind, inspection.method)} · <span className="font-medium text-foreground">{INSPECTION_STATUS_LABEL[inspection.status]}</span>
             {inspection.blade_length_m != null && <span className="tabular"> · pala {inspection.blade_length_m} m</span>}
             <span className="tabular"> · {data.captures.length} fotos</span>
           </p>

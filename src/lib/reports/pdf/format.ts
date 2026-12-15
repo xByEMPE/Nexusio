@@ -7,6 +7,11 @@ export function radius(m: number | null): string {
   return m === null ? DASH : `${m.toFixed(1)} m`;
 }
 
+/** «12.3–15.8 m» (como `radius`, un decimal); null si falta inicio o fin. */
+export function radiusRange(start: number | null, end: number | null): string | null {
+  return start === null || end === null ? null : `${start.toFixed(1)}–${end.toFixed(1)} m`;
+}
+
 export function mm(v: number | null): string {
   return v === null ? DASH : `${Math.round(v)} mm`;
 }
