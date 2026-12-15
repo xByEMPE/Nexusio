@@ -9,9 +9,9 @@ export const RULER_H = 30;
 
 /**
  * Regla virtual: fuera de la capa transformada (tamaño fijo en pantalla), en mm desde la raíz.
- * Quien la usa decide si se dibuja (`scaleStatus().ruler`); con giro `rulerTicks` no da marcas. Solo con
- * la pala vertical en la foto (Standard, o Single Stop con |α| ≤ 1°): con la pala inclinada la regla va
- * sobre el eje (`axisRulerTicks`, dibujada en `OverlayLayer`).
+ * Quien la usa decide si se dibuja (`scaleStatus().ruler`); con giro `rulerTicks` no da marcas. Solo en
+ * fotos sin eje (Standard): con eje (Single Stop) la regla va sobre el eje (`axisRulerTicks`, dibujada en
+ * `OverlayLayer`).
  */
 export function Ruler({ view, frame, estimated, bottom = 0 }: { view: ViewState; frame: BladeFrame; estimated: boolean; bottom?: number }) {
   const ticks = rulerTicks(view, frame);

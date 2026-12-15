@@ -244,7 +244,7 @@ export function PhotoViewer({ data, mode, capabilities }: { data: PhotoViewerDat
             )}
             <StageHud
               status={status}
-              reliability={reliabilityNotices(photo)}
+              reliability={reliabilityNotices(photo, status.hasRadius)}
               rulerShown={rulerShown || bottomRulerShown}
               insets={insets}
               notice={message ?? regionMut.error}

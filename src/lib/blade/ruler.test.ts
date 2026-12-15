@@ -187,3 +187,45 @@ describe("axisRulerTicks", () => {
     }
   });
 });
+
+describe("axisRulerTicks dentro de la foto", () => {
+  it("con la vista alejada no hay marcas fuera de la foto", () => {
+    const g: BladeGeometry = { rc_m: 20, gsd_mm_px: 1, width_px: 4000, height_px: 3000, axisImageDeg: 90, axisViewDeg: 90, focalPx: 4000, tipAtTop: true };
+    const far = { zoom: 0.05, panX: 0, panY: 0, rotationDeg: 0, containerW: 800, containerH: 600, imageW: 4000, imageH: 3000 };
+    const ticks = axisRulerTicks(far, g);
+    expect(ticks.length).toBeGreaterThan(0);
+    for (const t of ticks) {
+      const mid = screenToImage({ x: (t.a.x + t.b.x) / 2, y: (t.a.y + t.b.y) / 2 }, far);
+      expect(mid.x).toBeGreaterThanOrEqual(-1e-6);
+      expect(mid.x).toBeLessThanOrEqual(4000 + 1e-6);
+    }
+    // α = 111 girada 37°: los puntos medios quedan dentro del rectángulo de la foto.
+    const tilted = { ...g, axisImageDeg: 111, axisViewDeg: 80 };
+    const rot = { ...far, rotationDeg: 37 };
+    for (const t of axisRulerTicks(rot, tilted)) {
+      const mid = screenToImage({ x: (t.a.x + t.b.x) / 2, y: (t.a.y + t.b.y) / 2 }, rot);
+      expect(mid.x).toBeGreaterThanOrEqual(-1e-6);
+      expect(mid.x).toBeLessThanOrEqual(4000 + 1e-6);
+      expect(mid.y).toBeGreaterThanOrEqual(-1e-6);
+      expect(mid.y).toBeLessThanOrEqual(3000 + 1e-6);
+    }
+  });
+
+  it("cerca del horizonte el paso crece (step·2, ·5, ·10…) y las marcas caen en múltiplos redondos", () => {
+    const g: BladeGeometry = { rc_m: 20, gsd_mm_px: 1, width_px: 4000, height_px: 3000, axisImageDeg: 0, axisViewDeg: 30, focalPx: 1500, tipAtTop: true };
+    const near = { zoom: 3, panX: 0, panY: 1650, rotationDeg: 0, containerW: 800, containerH: 600, imageW: 4000, imageH: 3000 };
+    const step = rulerStep(near.zoom, 1);
+    const ticks = axisRulerTicks(near, g);
+    expect(ticks.length).toBeGreaterThan(5);
+    for (let i = 1; i < ticks.length; i++) {
+      const pitch = ticks[i]!.r_m - ticks[i - 1]!.r_m;
+      // la separación es un múltiplo de step y el radio, múltiplo de un paso 1·2·5 × step
+      expect(pitch / step).toBeCloseTo(Math.round(pitch / step), 6);
+      expect(ticks[i]!.r_m / step).toBeCloseTo(Math.round(ticks[i]!.r_m / step), 6);
+    }
+    // en la parte amontonada (arriba, hacia la punta) el paso es mayor que abajo
+    const first = ticks[1]!.r_m - ticks[0]!.r_m;
+    const last = ticks[ticks.length - 1]!.r_m - ticks[ticks.length - 2]!.r_m;
+    expect(last).toBeGreaterThan(first);
+  });
+});

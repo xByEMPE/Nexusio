@@ -119,8 +119,11 @@ export function axisRulerTicks(v: ViewState, g: BladeGeometry): AxisRulerTick[] 
     const q = screenToImage(p, v);
     return (q.x - c.x) * u.x + (q.y - c.y) * u.y;
   });
-  const s0 = Math.min(...corners);
-  const s1 = Math.max(...corners);
+  // …y dentro de la foto (sin marcas sobre el fondo cuando se aleja la vista).
+  const half = (extent: number, comp: number): number => (Math.abs(comp) > 1e-12 ? extent / 2 / Math.abs(comp) : Infinity);
+  const sImg = Math.min(half(g.width_px, u.x), half(g.height_px, u.y));
+  const s0 = Math.max(Math.min(...corners), -sImg);
+  const s1 = Math.min(Math.max(...corners), sImg);
   if (!(s1 > s0)) return [];
 
   // Donde el punto proyecta, la recta da un solo intervalo (cono convexo): se busca con muestras y bisección.
@@ -166,22 +169,32 @@ export function axisRulerTicks(v: ViewState, g: BladeGeometry): AxisRulerTick[] 
   const ny = snap(d.x) * AXIS_TICK_HALF_PX;
 
   const step = rulerStep(v.zoom, gsd);
-  const kMax = Math.floor(rHi / step);
   const ticks: AxisRulerTick[] = [];
-  let k = Math.ceil(rLo / step);
-  while (k <= kMax) {
-    const r_m = k * step;
+  // Marca actual = j·pitch; el paso `pitch` es step salvo donde la perspectiva amontona las marcas.
+  let pitch = step;
+  let j = Math.ceil(rLo / step);
+  while (j * pitch <= rHi) {
+    const r_m = j * pitch;
     const s = sAtRadius(r_m);
     const m = imageToScreen(at(s), v);
     if (m.x >= lo && m.x <= v.containerW + MARGIN_PX && m.y >= lo && m.y <= v.containerH + MARGIN_PX) {
       ticks.push({ a: { x: m.x - nx, y: m.y - ny }, b: { x: m.x + nx, y: m.y + ny }, r_m, label: String(Math.round(r_m * 1000)) });
     }
-    // La siguiente marca, al menos AXIS_MIN_GAP_PX más allá en pantalla (salta las que se amontonan).
+    // La siguiente marca, al menos AXIS_MIN_GAP_PX más allá en pantalla: donde se amontonan, el paso
+    // crece a step·2, step·5, step·10… y la marca cae en un múltiplo redondo de ese paso.
     const sNext = s + AXIS_MIN_GAP_PX / v.zoom;
     if (!(sNext < sHi)) break;
     const rNext = radius(sNext);
     if (rNext === null) break;
-    k = Math.max(k + 1, Math.ceil(rNext / step - 1e-9));
+    pitch = step * niceFactor((rNext - r_m) / step);
+    const jNext = Math.ceil(rNext / pitch - 1e-9);
+    j = jNext * pitch > r_m ? jNext : Math.floor(r_m / pitch + 1e-9) + 1;
   }
   return ticks;
+}
+
+/** El menor de 1, 2, 5, 10, 20, 50… que sea ≥ q (1 si q ≤ 1). */
+function niceFactor(q: number): number {
+  if (!(q > 1)) return 1;
+  for (let p = 1; ; p *= 10) for (const b of [1, 2, 5]) if (b * p >= q - 1e-9) return b * p;
 }

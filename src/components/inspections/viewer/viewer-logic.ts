@@ -153,11 +153,8 @@ export type ScaleInfo = {
 /** Datos de una foto para `geometryFor`. */
 export type GeometryInfo = ScaleInfo & { width_px: number; height_px: number };
 
-/** Hasta este |α| (°) la pala se considera vertical en la foto: se usan las reglas laterales. */
-export const AXIS_VERTICAL_TOLERANCE_DEG = 1;
-
-/** α de la foto si trae los tres datos del eje; null si no (Standard o datos incompletos). */
-function axisImageDeg(c: ScaleInfo): number | null {
+/** La foto trae los tres datos del eje (Single Stop); con datos incompletos se trata como Standard. */
+function photoHasAxis(c: ScaleInfo): boolean {
   const g: BladeGeometry = {
     rc_m: null,
     gsd_mm_px: null,
@@ -168,17 +165,20 @@ function axisImageDeg(c: ScaleInfo): number | null {
     focalPx: c.focal_px ?? null,
     tipAtTop: true,
   };
-  return hasAxis(g) ? g.axisImageDeg : null;
+  return hasAxis(g);
 }
 
 export type ScaleStatus = {
   /** Hay GSD válido: se puede medir. */
   canMeasure: boolean;
-  /** La regla se puede dibujar (GSD, radio, sin giro y pala vertical: sin eje o |α| ≤ 1°). */
+  /** La regla se puede dibujar (GSD, radio, sin giro y foto sin eje). */
   ruler: boolean;
-  /** La regla inferior se puede dibujar (GSD, sin giro y pala vertical; no necesita radio). */
+  /** La regla inferior se puede dibujar (GSD, sin giro y foto sin eje; no necesita radio). */
   bottomRuler: boolean;
-  /** La regla sobre el eje de la pala se puede dibujar (GSD, radio y pala inclinada: |α| > 1°); vale con giro. */
+  /**
+   * La regla sobre el eje de la pala se puede dibujar (GSD, radio y foto con eje, sea cual sea α); vale
+   * con giro. Con eje sustituye a las laterales, que leen el radio por filas y no siguen la perspectiva.
+   */
   axisRuler: boolean;
   /** Mostrar «escala estimada». */
   estimated: boolean;
@@ -191,27 +191,32 @@ export type ScaleStatus = {
 export function scaleStatus(c: ScaleInfo, rotationDeg: number): ScaleStatus {
   const canMeasure = c.gsd_mm_px != null && c.gsd_mm_px > 0;
   const hasRadius = canMeasure && c.radius_center_m != null;
-  const alpha = axisImageDeg(c);
-  const tilted = alpha !== null && Math.abs(alpha) > AXIS_VERTICAL_TOLERANCE_DEG;
-  const sideRulers = normDeg(rotationDeg) === 0 && !tilted;
+  const axis = photoHasAxis(c);
+  const sideRulers = normDeg(rotationDeg) === 0 && !axis;
   return {
     canMeasure,
     hasRadius,
     ruler: hasRadius && sideRulers,
     bottomRuler: canMeasure && sideRulers,
-    axisRuler: hasRadius && tilted,
+    axisRuler: hasRadius && axis,
     estimated: canMeasure && c.gsd_confidence === "low",
     noScale: !canMeasure,
   };
 }
 
-/** Avisos de fiabilidad de la foto (Single Stop): radio estimado y medida poco fiable. */
-export function reliabilityNotices(c: { radius_confidence?: string | null; axis_confidence?: string | null }): {
+/**
+ * Avisos de fiabilidad de la foto (Single Stop): radio estimado (solo si la foto tiene radio, para no
+ * sumarse a «Foto sin radio») y medida poco fiable.
+ */
+export function reliabilityNotices(
+  c: { radius_confidence?: string | null; axis_confidence?: string | null },
+  hasRadius: boolean,
+): {
   radiusEstimated: boolean;
   axisUnreliable: boolean;
 } {
   return {
-    radiusEstimated: c.radius_confidence === "low" || c.radius_confidence === "medium",
+    radiusEstimated: hasRadius && (c.radius_confidence === "low" || c.radius_confidence === "medium"),
     axisUnreliable: c.axis_confidence === "low",
   };
 }
