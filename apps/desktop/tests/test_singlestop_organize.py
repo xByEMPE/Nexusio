@@ -233,3 +233,42 @@ def test_turbine_name_is_sanitized(tmp_path):
     flights = read_flights([j])
     insp = _run(tmp_path, flights, [_card(tmp_path, numbers=(1, 2, 3))], [j])
     assert insp.folder.name == "T_01_x" and insp.turbine == "T:01/x. "
+
+
+def test_organize_writes_the_sidecar_so_the_folder_can_be_reopened(tmp_path):
+    flights, cards, jsons = _setup(tmp_path, sensor=3.2)
+    insp = _run(tmp_path, flights, cards, jsons)
+    assert (insp.folder / SIDECAR).is_file()
+    back = load_inspection(insp.folder)
+    assert back.shots == insp.shots and back.source == insp.source and back.warnings == insp.warnings
+
+
+def test_set_id_photo_moves_previous_photos_to_descartadas(tmp_path):
+    folder = tmp_path / "T01"
+    folder.mkdir()
+    a, b = tmp_path / "a.JPG", tmp_path / "b.JPG"
+    a.write_bytes(b"first")
+    b.write_bytes(b"second")
+    set_id_photo(folder, a)
+    out = set_id_photo(folder, b)
+    assert [p.name for p in (folder / "T01_ID").iterdir()] == ["b.JPG"] and out.read_bytes() == b"second"
+    assert scan_wtg(folder).id_photo == out
+    assert (folder / DISCARDED_DIR / "ID_anteriores" / "a.JPG").read_bytes() == b"first"
+    # una tercera con el nombre de la ya archivada: se sufija
+    a.write_bytes(b"third!")
+    set_id_photo(folder, a)
+    set_id_photo(folder, b)
+    names = sorted(p.name for p in (folder / DISCARDED_DIR / "ID_anteriores").iterdir())
+    assert names == ["a.JPG", "a_1.JPG", "b.JPG"]
+
+
+def test_set_id_photo_same_photo_again_is_a_noop(tmp_path):
+    folder = tmp_path / "T01"
+    folder.mkdir()
+    a = tmp_path / "a.JPG"
+    a.write_bytes(b"first")
+    out = set_id_photo(folder, a)
+    os.utime(out, (1_000_000_000, 1_000_000_000))
+    set_id_photo(folder, a)
+    assert out.stat().st_mtime == 1_000_000_000
+    assert not (folder / DISCARDED_DIR).exists()

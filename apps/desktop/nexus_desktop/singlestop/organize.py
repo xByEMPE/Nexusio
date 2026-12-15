@@ -108,11 +108,33 @@ def find_card_id_photo(flights: NexusFlights, card_folders: list[Path]) -> Path 
     return max(before, key=lambda f: f.stat().st_mtime) if before else None
 
 
+def _free_name(folder: Path, name: str) -> Path:
+    """`name` en `folder`; si ya existe, con sufijo `_1`, `_2`…"""
+    cand, stem, suffix, n = folder / name, Path(name).stem, Path(name).suffix, 0
+    while cand.exists():
+        n += 1
+        cand = folder / f"{stem}_{n}{suffix}"
+    return cand
+
+
 def set_id_photo(turbine_folder: Path, photo: Path) -> Path:
-    """Copia la foto a `<carpeta>/<carpeta>_ID/` y devuelve la copia."""
-    turbine_folder = Path(turbine_folder)
-    dst = turbine_folder / f"{turbine_folder.name}_ID" / Path(photo).name
-    _copy(Path(photo), dst)
+    """Copia la foto a `<carpeta>/<carpeta>_ID/` y devuelve la copia.
+
+    Otros JPG que hubiera en esa carpeta se mueven (no se borran) a `_descartadas/ID_anteriores/`,
+    para que la foto elegida sea la única que ve `scan_wtg`. Repetir la misma foto no hace nada.
+    """
+    turbine_folder, photo = Path(turbine_folder), Path(photo)
+    id_dir = turbine_folder / f"{turbine_folder.name}_ID"
+    dst = id_dir / photo.name
+    same = dst.is_file() and dst.stat().st_size == photo.stat().st_size
+    if id_dir.is_dir():
+        old_dir = turbine_folder / DISCARDED_DIR / "ID_anteriores"
+        for old in list_jpegs(id_dir):
+            if old == dst and same:
+                continue
+            old_dir.mkdir(parents=True, exist_ok=True)
+            os.replace(old, _free_name(old_dir, old.name))
+    _copy(photo, dst)
     return dst
 
 
@@ -143,7 +165,7 @@ def _exif_time(meta: dict | None) -> datetime | None:
 def organize_nexus(flights: NexusFlights, card_folders: list[Path], json_paths: list[Path], dest: Path,
                    id_photo: Path | None, exif_reader, exiftool: Path,
                    progress: Callable[[str, float], None], cancel: threading.Event) -> SingleStopInspection:
-    """Copia las fotos a la carpeta ordenada y devuelve la inspección (sin escribir el archivo `_single_stop.json`)."""
+    """Copia las fotos a la carpeta ordenada y devuelve la inspección y escribe el archivo `_single_stop.json`."""
     def check_cancel() -> None:
         if cancel.is_set():
             raise SourceError(_CANCELLED)
@@ -207,8 +229,10 @@ def organize_nexus(flights: NexusFlights, card_folders: list[Path], json_paths: 
     elif not has_id_photo(folder):
         warnings.append(MISSING_ID_WARNING)
     progress("Listo", 1.0)
-    return SingleStopInspection(folder=folder, source=SOURCE_NEXUS, turbine=flights.turbine,
-                                blade_length_m=flights.blade_length_m, shots=shots, warnings=warnings)
+    inspection = SingleStopInspection(folder=folder, source=SOURCE_NEXUS, turbine=flights.turbine,
+                                      blade_length_m=flights.blade_length_m, shots=shots, warnings=warnings)
+    save_sidecar(inspection)
+    return inspection
 
 
 # ---------------------------------------------------------------- archivo de la inspección
