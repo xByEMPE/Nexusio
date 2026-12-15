@@ -1,0 +1,11 @@
+[
+  { "x": 0, "y": -100, "alpha": 0, "phi": 90, "focal_px": 1000, "gsd": 1, "long_mm": 100, "trans_mm": 0 },
+  { "x": 50, "y": 0, "alpha": 0, "phi": 90, "focal_px": 1000, "gsd": 1, "long_mm": 0, "trans_mm": 50 },
+  { "x": 100, "y": 0, "alpha": 90, "phi": 90, "focal_px": 1000, "gsd": 1, "long_mm": 100, "trans_mm": 0 },
+  { "x": 0, "y": 100, "alpha": 180, "phi": 90, "focal_px": 1000, "gsd": 1, "long_mm": 100, "trans_mm": 0 },
+  { "x": 0, "y": -100, "alpha": 0, "phi": 60, "focal_px": 1000, "gsd": 1, "long_mm": 122.545, "trans_mm": 0 },
+  { "x": 0, "y": 100, "alpha": 0, "phi": 60, "focal_px": 1000, "gsd": 1, "long_mm": -109.167, "trans_mm": 0 },
+  { "x": 100, "y": 0, "alpha": 0, "phi": 60, "focal_px": 1000, "gsd": 1, "long_mm": 0, "trans_mm": 100 },
+  { "x": 200, "y": -300, "alpha": 111, "phi": 86, "focal_px": 9000, "gsd": 1.1, "long_mm": 87.393, "trans_mm": 387.161 },
+  { "x": -400, "y": 250, "alpha": -126, "phi": 100, "focal_px": 9000, "gsd": 1.2, "long_mm": 568.137, "trans_mm": 39.072 }
+]
