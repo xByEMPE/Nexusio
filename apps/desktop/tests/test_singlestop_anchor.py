@@ -75,8 +75,43 @@ def test_row_to_s_filas_decrecientes():
 def test_row_to_s_errores():
     with pytest.raises(AnchorError):
         row_to_s([100.0], [0.0], 100.0)
+    # filas repetidas: se omite el duplicado; con menos de 2 puntos falla
     with pytest.raises(AnchorError):
         row_to_s([100.0, 100.0], [0.0, 5.0], 100.0)
+    assert row_to_s([100.0, 100.0, 200.0], [0.0, 1.0, 5.0], 150.0) == pytest.approx(2.5)
+    with pytest.raises(AnchorError):
+        row_to_s([100.0, 200.0], [5.0, 5.0], 150.0)
+
+
+def test_row_to_s_nan():
+    with pytest.raises(AnchorError):
+        row_to_s([100.0, 200.0], [0.0, 5.0], float("nan"))
+    with pytest.raises(AnchorError):
+        row_to_s([100.0, float("nan"), 300.0], [0.0, 5.0, 10.0], 150.0)
+    with pytest.raises(AnchorError):
+        row_to_s([100.0, 200.0, 300.0], [0.0, float("nan"), 10.0], 150.0)
+
+
+def test_row_to_s_filas_casi_duplicadas():
+    v = row_to_s([100.0, 100.001, 300.0], [0.0, 5.0, 10.0], 320.0)
+    assert v == pytest.approx(11.0)
+
+
+def test_row_to_s_s_no_monotona():
+    rows, s = [100.0, 200.0, 300.0, 400.0], [0.0, 12.0, 8.0, 30.0]
+    assert row_to_s(rows, s, 250.0) == pytest.approx(16.5)
+
+
+def test_anchored_radii_nan_y_longitud():
+    nan = float("nan")
+    with pytest.raises(AnchorError):
+        anchored_radii(S, L, FALLBACK, nan, 81.0)
+    with pytest.raises(AnchorError):
+        anchored_radii(S, L, FALLBACK, -1.0, nan)
+    with pytest.raises(AnchorError):
+        anchored_radii([0.0, nan], L, [None, None], -1.0, 81.0)
+    with pytest.raises(AnchorError):
+        anchored_radii(S, 0.0, FALLBACK, -1.0, 81.0)
 
 
 def test_length_error_pct():
