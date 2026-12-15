@@ -501,3 +501,19 @@ def test_standard_shield_is_unchanged(tmp_path):
     exif = {p: good_meta(LRFTargetDistance=9.0) for f in wtg.blades["A"].values() for p in f}
     rows, _, subs = xl.build_rows(wtg, exif, "T", shield=True, rng=random.Random(1))
     assert 4.0 <= rows[0][12] <= 5.0 and subs
+
+
+def test_single_stop_missing_pitch_and_yaw_write_zero_and_warn(tmp_path):
+    shots = [ss_shot(tmp_path, pitch=None, yaw=None)]
+    for exif in ({shots[0].path: None}, {shots[0].path: {"GPSLatitude": 3.0, "GPSLongitude": 4.0, "GPSAltitude": 9.0}}):
+        rows, warnings = xl.build_rows_single_stop(ss_inspection(tmp_path, shots), exif, "T01")
+        assert rows[0][8] == 0 and rows[0][10] == 0
+        assert any("Sin inclinación de cámara" in w and shots[0].path.name in w for w in warnings)
+        assert any("Sin rumbo" in w and shots[0].path.name in w for w in warnings)
+
+
+def test_single_stop_non_finite_distance_is_empty_and_warned(tmp_path):
+    shots = [ss_shot(tmp_path, distance=float("nan")), ss_shot(tmp_path, order=1, distance=float("inf"))]
+    rows, warnings = xl.build_rows_single_stop(ss_inspection(tmp_path, shots), ss_exif(shots), "T01")
+    assert [r[12] for r in rows] == [None, None]
+    assert any("Sin distancia" in w and "2 imagen(es)" in w for w in warnings)

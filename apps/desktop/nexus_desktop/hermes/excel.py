@@ -215,7 +215,7 @@ def build_rows_single_stop(inspection: SingleStopInspection, exif: dict, turbine
     """(filas, avisos agregados) de una inspección Single Stop. `exif`: {shot.path: metadatos|None}.
     A diferencia de `build_rows`, la distancia es la del `Shot` tal cual (sin blindado: se vuela a 9-12 m)."""
     rows: list[Row] = []
-    no_exif, no_gps, no_alt, no_dist, planned, clipped = [], [], [], [], [], []
+    no_exif, no_gps, no_alt, no_dist, planned, clipped, no_pitch, no_yaw = [], [], [], [], [], [], [], []
     ident = "" if inspection_id in (None, "") else str(inspection_id)
     for blade in BLADES:
         for face in FACES:
@@ -232,7 +232,13 @@ def build_rows_single_stop(inspection: SingleStopInspection, exif: dict, turbine
                     no_alt.append(name)
                 if any("recortad" in w for w in t.warnings):
                     clipped.append(name)
+                if not merged or any("cabeceo (pitch)" in w and w.startswith("Sin") for w in t.warnings):
+                    no_pitch.append(name)
+                if not merged or any("guiñada (yaw)" in w and w.startswith("Sin") for w in t.warnings):
+                    no_yaw.append(name)
                 dist = _num(shot.distance_m)
+                if dist is not None and not math.isfinite(dist):
+                    dist = None
                 if dist is None:
                     no_dist.append(name)
                 elif shot.distance_kind == DIST_PLANNED:
@@ -245,7 +251,9 @@ def build_rows_single_stop(inspection: SingleStopInspection, exif: dict, turbine
                          ("Sin altitud (celda vacía)", no_alt),
                          ("Sin distancia a la pala (celda vacía)", no_dist),
                          ("Distancia tomada del plan de vuelo", planned),
-                         ("Pitch/roll fuera de ±180 recortados", clipped)):
+                         ("Pitch/roll fuera de ±180 recortados", clipped),
+                         ("Sin inclinación de cámara (se escribió 0)", no_pitch),
+                         ("Sin rumbo (se escribió 0)", no_yaw)):
         if names:
             warnings.append(_summarize(label, names))
     return rows, warnings
