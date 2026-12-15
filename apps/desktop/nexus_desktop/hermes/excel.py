@@ -44,6 +44,7 @@ from nexus_desktop.domain.exif import read_exif_batch
 from nexus_desktop.domain.wtg_folder import BLADES, FACES, WtgFolder
 from nexus_desktop.hermes import telemetry as tel
 from nexus_desktop.hermes.telemetry import Telemetry
+from nexus_desktop.singlestop.model import DIST_PLANNED, SOURCE_EXCEL, SingleStopInspection
 
 log = logging.getLogger(__name__)
 
@@ -189,6 +190,83 @@ def generate(wtg: WtgFolder, exiftool: Path, turbine: str, inspection_id: str | 
     except OSError as exc:
         raise _write_error(target, exc) from exc
     return ExcelResult(target, rows, warnings, subs, len(rows))
+
+
+def _single_stop_meta(shot, meta: dict | None) -> dict:
+    """EXIF de la foto con los datos del vuelo encima: pitch/yaw del `Shot` mandan; el GPS del `Shot`
+    solo entra si el EXIF no trae uno válido. Así `tel.from_exif` formatea igual que en Standard."""
+    merged = dict(meta or {})
+    if shot.pitch_deg is not None:
+        merged["GimbalPitchDegree"] = shot.pitch_deg
+        merged.pop("CameraPitch", None)
+    if shot.yaw_deg is not None:
+        merged["GimbalYawDegree"] = shot.yaw_deg
+        merged.pop("FlightYawDegree", None)
+    probe = tel.from_exif(merged, check_hermes_exif=False) if merged else Telemetry()
+    if probe.lat is None and shot.lat is not None and shot.lon is not None:
+        merged["GPSLatitude"], merged["GPSLongitude"] = shot.lat, shot.lon
+    if probe.alt is None and shot.alt_m is not None:
+        merged["GPSAltitude"] = shot.alt_m
+    return merged
+
+
+def build_rows_single_stop(inspection: SingleStopInspection, exif: dict, turbine: str,
+                           inspection_id: str | int = "") -> tuple[list[Row], list[str]]:
+    """(filas, avisos agregados) de una inspección Single Stop. `exif`: {shot.path: metadatos|None}.
+    A diferencia de `build_rows`, la distancia es la del `Shot` tal cual (sin blindado: se vuela a 9-12 m)."""
+    rows: list[Row] = []
+    no_exif, no_gps, no_alt, no_dist, planned, clipped = [], [], [], [], [], []
+    ident = "" if inspection_id in (None, "") else str(inspection_id)
+    for blade in BLADES:
+        for face in FACES:
+            for shot in inspection.face(blade, face):
+                name = shot.path.name
+                meta = exif.get(shot.path)
+                if not meta:
+                    no_exif.append(name)
+                merged = _single_stop_meta(shot, meta)
+                t = tel.from_exif(merged, check_hermes_exif=False) if merged else Telemetry()
+                if t.lat is None:
+                    no_gps.append(name)
+                if t.alt is None:
+                    no_alt.append(name)
+                if any("recortad" in w for w in t.warnings):
+                    clipped.append(name)
+                dist = _num(shot.distance_m)
+                if dist is None:
+                    no_dist.append(name)
+                elif shot.distance_kind == DIST_PLANNED:
+                    planned.append(name)
+                rows.append((ident, turbine, blade, SIDE_NAMES[face], f"{blade}/{SIDE_NAMES[face]}/{name}",
+                             t.lat, t.lon, t.alt, t.pitch, t.roll, t.yaw, SIDE_DIRECTION[face], dist))
+    warnings = []
+    for label, names in (("Sin EXIF legible (se usan los datos del vuelo)", no_exif),
+                         ("GPS no válido (celdas vacías)", no_gps),
+                         ("Sin altitud (celda vacía)", no_alt),
+                         ("Sin distancia a la pala (celda vacía)", no_dist),
+                         ("Distancia tomada del plan de vuelo", planned),
+                         ("Pitch/roll fuera de ±180 recortados", clipped)):
+        if names:
+            warnings.append(_summarize(label, names))
+    return rows, warnings
+
+
+def generate_single_stop(inspection: SingleStopInspection, exiftool: Path, turbine: str,
+                         inspection_id: str | int = "", *, reader: Callable[..., dict] = read_exif_batch,
+                         cancel: threading.Event | None = None) -> ExcelResult | None:
+    """Escribe `{turbine}_inspection_data.xlsx` en la carpeta de la inspección. Con origen Excel devuelve
+    None sin leer EXIF ni escribir: se conserva el Excel original. Lanza ExcelWriteError si no se puede escribir."""
+    if inspection.source == SOURCE_EXCEL:
+        return None
+    paths = [s.path for s in inspection.shots]
+    exif = reader(paths, exiftool, cancel=cancel) if paths else {}
+    rows, warnings = build_rows_single_stop(inspection, exif, turbine, inspection_id)
+    target = Path(inspection.folder) / excel_name(turbine)
+    try:
+        write_workbook(target, rows)
+    except OSError as exc:
+        raise _write_error(target, exc) from exc
+    return ExcelResult(target, rows, warnings, [], len(rows))
 
 
 def result_notes(result: ExcelResult) -> list[tuple[str, str]]:

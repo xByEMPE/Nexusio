@@ -387,3 +387,117 @@ def test_api_payload_matches_excel_values_exactly(tmp_path):
     rows = xl.read_rows(tmp_path / "WTG1_inspection_data.xlsx")
     expected = {(r[3], r[2], Path(r[4]).name): r[12] for r in rows}
     assert sent == expected  # cada imagen envía exactamente lo del Excel, sin volver a sortear
+
+
+# ---------------------------------------------------------------- Single Stop
+from nexus_desktop.singlestop.model import (DIST_MEASURED, DIST_PLANNED, SOURCE_EXCEL, SOURCE_NEXUS,  # noqa: E402
+                                            Shot, SingleStopInspection)
+
+
+def ss_shot(folder, blade="A", face="LE", order=0, *, name=None, distance=10.4, kind=DIST_MEASURED,
+            pitch=-66.0, yaw=-10.0, lat=1.0, lon=2.0, alt=50.0):
+    return Shot(folder / blade / face / (name or f"IMG_{blade}{face}{order}.JPG"), blade, face, order, lat, lon,
+                alt, yaw, pitch, distance, kind, order * 2.0)
+
+
+def ss_inspection(tmp_path, shots, source=SOURCE_NEXUS):
+    return SingleStopInspection(tmp_path, source, "T01", 82.0, shots)
+
+
+def ss_exif(shots, **over):
+    return {s.path: good_meta(**over) for s in shots}
+
+
+def test_single_stop_rows_keep_real_distances_above_7_m(tmp_path):
+    shots = [ss_shot(tmp_path, distance=10.4)]
+    rows, warnings = xl.build_rows_single_stop(ss_inspection(tmp_path, shots), ss_exif(shots), "T01")
+    assert rows[0][12] == 10.4  # el blindado lo cambiaría por 4-5 m
+    assert not warnings
+
+
+def test_single_stop_rows_use_flight_pitch_and_yaw_over_exif(tmp_path):
+    shots = [ss_shot(tmp_path, pitch=-66.0, yaw=-10.0)]
+    rows, _ = xl.build_rows_single_stop(ss_inspection(tmp_path, shots),
+                                        ss_exif(shots, GimbalPitchDegree=0, GimbalYawDegree=45), "T01")
+    assert rows[0][8] == -66.0 and rows[0][10] == 350.0  # yaw normalizado a [0, 360)
+    assert rows[0][9] == -170.0  # roll del EXIF
+
+
+def test_single_stop_rows_fall_back_to_exif_pitch_yaw_and_zero_roll(tmp_path):
+    shots = [ss_shot(tmp_path, pitch=None, yaw=None)]
+    exif = {shots[0].path: {"GPSLatitude": 3.0, "GPSLongitude": 4.0, "GPSAltitude": 9.0,
+                            "GimbalPitchDegree": -30, "GimbalYawDegree": 90}}
+    rows, _ = xl.build_rows_single_stop(ss_inspection(tmp_path, shots), exif, "T01")
+    assert rows[0][8] == -30 and rows[0][10] == 90 and rows[0][9] == 0
+
+
+def test_single_stop_rows_use_exif_gps_when_present(tmp_path):
+    shots = [ss_shot(tmp_path, lat=1.0, lon=2.0, alt=50.0)]
+    rows, _ = xl.build_rows_single_stop(ss_inspection(tmp_path, shots), ss_exif(shots), "T01")
+    assert rows[0][5:8] == (10.5, -80.25, 123.4)
+    rows, _ = xl.build_rows_single_stop(ss_inspection(tmp_path, shots), {shots[0].path: None}, "T01")
+    assert rows[0][5:8] == (1.0, 2.0, 50.0)
+
+
+def test_single_stop_planned_distance_is_warned(tmp_path):
+    shots = [ss_shot(tmp_path, order=i, kind=DIST_PLANNED, distance=9.0) for i in range(5)]
+    rows, warnings = xl.build_rows_single_stop(ss_inspection(tmp_path, shots), ss_exif(shots), "T01")
+    assert [r[12] for r in rows] == [9.0] * 5
+    assert any("Distancia tomada del plan de vuelo: 5 imagen(es)" in w and "…" in w for w in warnings)
+
+
+def test_single_stop_missing_distance_is_empty_and_warned(tmp_path):
+    shots = [ss_shot(tmp_path, distance=None, kind=None)]
+    rows, warnings = xl.build_rows_single_stop(ss_inspection(tmp_path, shots), ss_exif(shots), "T01")
+    assert rows[0][12] is None
+    assert any("Sin distancia" in w and "1 imagen(es)" in w for w in warnings)
+
+
+def test_single_stop_rows_have_the_13_columns_in_order_and_direction_by_face(tmp_path):
+    shots = [ss_shot(tmp_path, "B", "SS", 0), ss_shot(tmp_path, "A", "PS", 0), ss_shot(tmp_path, "A", "TE", 1),
+             ss_shot(tmp_path, "A", "TE", 0), ss_shot(tmp_path, "A", "LE", 0)]
+    rows, _ = xl.build_rows_single_stop(ss_inspection(tmp_path, shots), ss_exif(shots), "T01", 77)
+    assert all(len(r) == 13 for r in rows)
+    assert [(r[2], r[3]) for r in rows] == [("A", "LeadingEdge"), ("A", "TrailingEdge"), ("A", "TrailingEdge"),
+                                            ("A", "PressureSide"), ("B", "SuctionSide")]
+    assert [r[4] for r in rows[1:3]] == ["A/TrailingEdge/IMG_ATE0.JPG", "A/TrailingEdge/IMG_ATE1.JPG"]
+    assert rows[0][:2] == ("77", "T01")
+    assert [r[11] for r in rows] == ["RootToTip", "RootToTip", "RootToTip", "TipToRoot", "TipToRoot"]
+
+
+def test_generate_single_stop_does_not_overwrite_the_original_excel(tmp_path):
+    original = tmp_path / "T01_inspection_data.xlsx"
+    original.write_bytes(b"original")
+    shots = [ss_shot(tmp_path)]
+
+    def reader(*a, **k):
+        raise AssertionError("no debe leer EXIF")
+
+    res = xl.generate_single_stop(ss_inspection(tmp_path, shots, SOURCE_EXCEL), Path("x"), "T01", reader=reader)
+    assert res is None and original.read_bytes() == b"original"
+
+
+def test_generate_single_stop_writes_workbook_for_nexus_source(tmp_path):
+    shots = [ss_shot(tmp_path, order=i, distance=11.0) for i in range(2)]
+
+    def reader(paths, exiftool, cancel=None):
+        return ss_exif(shots)
+
+    res = xl.generate_single_stop(ss_inspection(tmp_path, shots), Path("x"), "T01", 5, reader=reader)
+    assert res.path == tmp_path / "T01_inspection_data.xlsx" and res.substitutions == []
+    assert xl.read_rows(res.path) == [tuple(r) for r in res.rows] and len(res.rows) == 2
+    assert res.rows[0][12] == 11.0 and res.total_distances == 2
+
+
+def test_generate_single_stop_write_error_raises(tmp_path):
+    shots = [ss_shot(tmp_path)]
+    insp = SingleStopInspection(tmp_path / "missing", SOURCE_NEXUS, "T01", 82.0, shots)
+    with pytest.raises(xl.ExcelWriteError):
+        xl.generate_single_stop(insp, Path("x"), "T01", reader=lambda p, e, cancel=None: ss_exif(shots))
+
+
+def test_standard_shield_is_unchanged(tmp_path):
+    wtg = make_full_wtg(tmp_path, per=1)
+    exif = {p: good_meta(LRFTargetDistance=9.0) for f in wtg.blades["A"].values() for p in f}
+    rows, _, subs = xl.build_rows(wtg, exif, "T", shield=True, rng=random.Random(1))
+    assert 4.0 <= rows[0][12] <= 5.0 and subs
