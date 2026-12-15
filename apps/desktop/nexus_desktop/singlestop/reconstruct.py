@@ -224,12 +224,15 @@ def reconstruct_single_stop(inspection: SingleStopInspection, blade_length_m: fl
         progress(f"Leyendo metadatos de la pala {blade}, cara {face}…", EXIF_SHARE * i / len(faces))
         exif.update(exif_reader([s.path for s in inspection.face(blade, face)], exiftool, cancel=cancel))
     over, total, worst = _gps_mismatch([s for f in faces for s in inspection.face(*f)], exif)
+    gps_notes: dict[tuple[str, str], tuple[str, ...]] = {}
     if over:
         origin = "del Excel" if inspection.source == SOURCE_EXCEL else "de Nexus App"
         message = GPS_MISMATCH.format(origin=origin, n=over, total=total, limit=f"{GPS_MISMATCH_M:g}",
                                       worst=_distance(worst))
         log.warning(message)
         progress(message, EXIF_SHARE)
+        # se avisa una vez en el proceso y queda en cada cara con fotos desplazadas
+        gps_notes = {f: (message,) for f in faces if _gps_mismatch(inspection.face(*f), exif)[0]}
 
     # 2. Caras
     for i, (blade, face) in enumerate(faces):
@@ -240,7 +243,8 @@ def reconstruct_single_stop(inspection: SingleStopInspection, blade_length_m: fl
         progress(f"Procesando pala {blade}, cara {face}…", start)
         try:
             result = _face(blade, face, inspection.face(blade, face), exif, blade_length_m, segmenter,
-                           out_dir, name, lambda m, f: progress(m, start + span * f), cancel, fine, excluded)
+                           out_dir, name, lambda m, f: progress(m, start + span * f), cancel, fine, excluded,
+                           notes=gps_notes.get((blade, face), ()))
         except _Cancelled:
             break
         except (MemoryError, cv2.error) as exc:   # último recurso: se pierde esta cara, no el proceso
@@ -268,10 +272,12 @@ def reconstruct_single_stop(inspection: SingleStopInspection, blade_length_m: fl
 
 def _face(blade: str, face: str, shots: list[Shot], exif: dict[Path, dict | None],
           blade_length_m: float, segmenter, out_dir: Path, name: str, progress: Progress,
-          cancel: threading.Event, fine: bool, excluded: frozenset[Path]) -> SectionResult | None:
+          cancel: threading.Event, fine: bool, excluded: frozenset[Path],
+          notes: tuple[str, ...] = ()) -> SectionResult | None:
+    """Une una cara. `notes`: avisos ya dados en el proceso que también deben quedar en la cara."""
     code = f"{blade}/{face}"
     root_to_tip = face in ROOT_TO_TIP_FACES
-    warnings: list[str] = []
+    warnings: list[str] = list(notes)
 
     def warn(message: str, fraction: float) -> None:
         log.warning(message)

@@ -469,8 +469,23 @@ def test_positions_come_from_the_photo_gps_and_differences_are_warned_once(tmp_p
     gps = [m for m in messages if "coordenadas" in m]
     assert gps == ["Atención: las coordenadas del Excel no coinciden con las del GPS de las fotos (12 de 12 "
                    "fotos a más de 20 m, hasta 897 km); se usan las de las fotos."]
-    assert not any("coordenadas" in w for s in res for w in s.warnings)
+    assert all(s.warnings.count(gps[0]) == 1 for s in res)   # también queda en cada cara afectada
     assert insp.shots == excel                      # las fotos de la inspección no se tocan
+
+
+def test_the_gps_warning_is_kept_only_in_the_faces_it_affects(tmp_path, wtg):
+    true_le = make_face(wtg, "A", "LE", angle=60.0, with_root=False)
+    true_ps = make_face(wtg, "A", "PS", angle=60.0, with_root=False)
+    reader = exif_with_gps(true_le + true_ps)
+    messages = []
+    res = run(inspection(wtg, shifted(true_le) + true_ps, SOURCE_EXCEL), tmp_path / "out", exif_reader=reader,
+              progress=lambda m, f: messages.append(m), fine=False)
+    gps = [m for m in messages if "coordenadas" in m]
+    assert gps == ["Atención: las coordenadas del Excel no coinciden con las del GPS de las fotos (6 de 12 "
+                   "fotos a más de 20 m, hasta 897 km); se usan las de las fotos."]
+    by_face = {(r.blade, r.face): r.warnings for r in res}
+    assert by_face[("A", "LE")].count(gps[0]) == 1
+    assert not any("coordenadas" in w for w in by_face[("A", "PS")])
 
 
 def test_without_the_shift_the_excel_positions_would_change_the_strip(tmp_path, wtg):
