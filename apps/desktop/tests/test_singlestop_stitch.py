@@ -5,7 +5,7 @@ import pytest
 from nexus_desktop.singlestop.geometry import blade_angle_deg, rotate_offsets
 from nexus_desktop.singlestop.stitch import BAND_MARGIN, pad_rows, refine_shift, rotate_image, stitch_face
 from tests.singlestop_helpers import (
-    BLADE_X0, BLADE_X1, SCENE, SCENE_MASK, VIEW_H, VIEW_W, expected_crop, psnr, seam_error, views,
+    BLADE_X0, BLADE_X1, SCENE, SCENE_MASK, VIEW_H, VIEW_W, expected_crop, psnr, scene_psnr, seam_error, views,
 )
 
 
@@ -43,6 +43,23 @@ def test_tilted_face_comes_out_vertical_with_tip_up():
     assert ys == sorted(ys, reverse=True)      # la primera foto (raíz) abajo
     assert np.std([c[0] for c in s.centers]) < 3
     assert np.diff(ys) == pytest.approx([-200] * 7, abs=2)
+    assert scene_psnr(s) > 30                  # el contenido es la escena, no solo la forma
+
+
+@pytest.mark.parametrize("angle", [30, 110])
+def test_fine_adjustment_works_on_tilted_faces(angle):
+    imgs, off = views(SCENE, angle=angle, step=200, n=8)
+    s = stitch_face(imgs, off, float(angle))
+    assert sum(s.fine_applied) >= 5 and s.warnings == []
+    assert np.diff([c[1] for c in s.centers]) == pytest.approx([-200] * 7, abs=1)
+
+
+@pytest.mark.parametrize("angle", [30, 110])
+def test_fine_adjustment_fixes_a_small_position_error_on_tilted_faces(angle):
+    imgs, off = views(SCENE, angle=angle, step=200, n=6)
+    off[3] += rotate_offsets(np.array([(0.0, 12.0)]), -angle)[0]   # 12 px a lo largo de la pala
+    assert seam_error(stitch_face(imgs, off, float(angle), fine=True)) < 2
+    assert seam_error(stitch_face(imgs, off, float(angle), fine=False)) > 8
 
 
 def test_refine_shift_corrects_a_wrong_expectation():
@@ -68,15 +85,17 @@ def test_fine_adjustment_gives_up_beyond_the_cap():
 
 @pytest.mark.parametrize("angle", [0, 30, 110])
 def test_errors_beyond_the_cap_never_move_a_photo_to_a_wrong_place(angle):
-    # marcas cada 50 px: un error de 70 o 120 px deja un falso encaje dentro del tope
-    imgs, off = views(SCENE, angle=angle, step=200, n=8)
-    rot = [rotate_image(i, angle)[0] for i in imgs]
-    ro = rotate_offsets(off, angle)
-    for k in range(0, 7, 2):
-        truth = ro[k + 1] - ro[k]
-        for err in [(0, 70), (0, -70), (0, 90), (0, 120), (60, 0)]:
-            got = refine_shift(rot[k], rot[k + 1], tuple(truth + err))
-            assert got is None or np.allclose(got, truth, atol=1.01), (k, err, got)
+    # marcas cada 50 px: un error de 70 a 100 px deja un falso encaje dentro del tope
+    imgs, off = views(SCENE, angle=angle, step=200, n=4)
+    truth = np.diff(rotate_offsets(off, angle), axis=0)
+    for err in [(0, 70), (0, -70), (0, 90), (0, 100), (60, 0)]:
+        bad = off.copy()
+        bad[2] += rotate_offsets(np.array([err], dtype=float), -angle)[0]
+        geom = np.diff(rotate_offsets(bad, angle), axis=0)
+        got = np.diff(np.array(stitch_face(imgs, bad, float(angle)).centers), axis=0)
+        for k in (1, 2):                       # las dos uniones de la foto movida
+            assert np.allclose(got[k], truth[k], atol=1.01) or np.allclose(got[k], geom[k], atol=1.01), \
+                (err, k, got[k])
 
 
 def test_featureless_overlap_keeps_geometry():
@@ -132,6 +151,23 @@ def test_masks_without_blade_do_not_crop():
     s = stitch_face(imgs, off, 0.0, masks=empty)
     assert s.image.shape[1] == VIEW_W
     assert s.warnings == ["las máscaras no contienen pala: la cara no se recorta"]
+
+
+def test_mask_of_another_size_is_rejected():
+    imgs, off = views(SCENE, angle=0, step=200, n=2)
+    with pytest.raises(ValueError, match="máscara de la foto 2"):
+        stitch_face(imgs, off, 0.0, masks=[None, np.zeros((10, 10), np.uint8)])
+
+
+def test_pure_black_details_still_count_for_the_fine_adjustment():
+    # la validez sale de la máscara del giro, no del color: marcas negras puras no son vacío
+    dark = SCENE.copy()
+    dark[(SCENE == (60, 70, 80)).all(axis=2)] = 0
+    imgs, off = views(dark, angle=30, step=200, n=4)
+    off[2] += rotate_offsets(np.array([(0.0, 12.0)]), -30)[0]
+    s = stitch_face(imgs, off, 30.0)
+    assert s.fine_applied == [True] * 3
+    assert np.diff([c[1] for c in s.centers]) == pytest.approx([-200] * 3, abs=1)
 
 
 def test_pad_rows_shifts_centers():

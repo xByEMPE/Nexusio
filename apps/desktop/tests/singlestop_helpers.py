@@ -77,26 +77,45 @@ def psnr(a, b):
     return float("inf") if mse == 0 else 10 * math.log10(255 ** 2 / mse)
 
 
+def _aligned_scene(strip: FaceStrip):
+    """Escena alineada con la tira por el centro de la primera foto, que nunca se mueve.
+
+    La tira es la escena trasladada (el giro de la unión deshace el de las vistas), a cualquier
+    ángulo. Devuelve (escena BGR float, columna, fila de la escena para la fila 0 de la tira).
+    """
+    c0x, c0y = strip.centers[0]
+    return SCENE.astype(np.float32), int(round(CX - c0x)), int(round(CY0 - c0y))
+
+
+def scene_psnr(strip: FaceStrip) -> float:
+    """PSNR de la tira frente a la escena, solo en los píxeles que la tira cubre."""
+    scene_f, dx, dy = _aligned_scene(strip)
+    h, w = strip.image.shape[:2]
+    ref = scene_f[dy:dy + h, dx:dx + w]
+    covered = strip.image.max(axis=2) > 0
+    mse = np.mean((strip.image.astype(np.float32)[covered] - ref[covered]) ** 2)
+    return float("inf") if mse == 0 else 10 * math.log10(255 ** 2 / mse)
+
+
 def seam_error(strip: FaceStrip, band=30, search=20):
     """Mayor desplazamiento vertical (px) de una franja de la tira respecto a la escena.
 
-    Solo para caras a 0°. La tira se alinea con la escena por el centro de la primera foto,
-    que nunca se mueve; cada franja de `band` filas se compara con la escena desplazada.
+    Vale a cualquier ángulo. Cada franja de `band` filas se compara, solo en los píxeles que
+    la tira cubre, con la escena desplazada ±`search` filas.
     """
     img = strip.image.astype(np.float32)
-    c0x, c0y = strip.centers[0]
-    dx = int(round(CX - c0x))
-    dy0 = int(round(CY0 - c0y))
+    scene_f, dx, dy0 = _aligned_scene(strip)
     h, w = img.shape[:2]
     worst = 0
     for r in range(0, h - band, band):
         part = img[r:r + band]
-        if (part.max(axis=2) == 0).mean() > 0.2:
+        covered = part.max(axis=2) > 0
+        if covered.mean() < 0.6:           # los extremos (solo una esquina de foto) no dicen nada
             continue
         errs = []
         for d in range(-search, search + 1):
             y = r + dy0 + d
-            ref = SCENE[y:y + band, dx:dx + w].astype(np.float32)
-            errs.append(np.abs(part - ref).mean())
+            ref = scene_f[y:y + band, dx:dx + w]
+            errs.append(np.abs(part - ref)[covered].mean())
         worst = max(worst, abs(int(np.argmin(errs)) - search))
     return worst

@@ -62,37 +62,51 @@ def _rotate_mask(mask: np.ndarray, angle_deg: float) -> np.ndarray:
     return out > 127
 
 
-def _gradient(img: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _gradient(img: np.ndarray, valid: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
     """Magnitud del gradiente (Sobel) en gris y máscara (0/1) de los píxeles que cuentan.
 
-    Los píxeles vacíos del giro (negro puro) y un margen a su alrededor no cuentan: el borde
-    entre foto y vacío no es de la pala.
+    `valid` es la máscara de `rotate_image` (None: toda la foto vale). Junto al vacío del giro
+    el gradiente es el borde de la foto, no la pala: se descarta con un margen.
     """
     gray = img if img.ndim == 2 else cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     gray = cv2.GaussianBlur(gray.astype(np.float32), (5, 5), 1.0)
     gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
     gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
     mag = cv2.magnitude(gx, gy)
-    filled = ((img.max(axis=2) if img.ndim == 3 else img) > 0).astype(np.uint8)
-    if not filled.all():
-        filled = cv2.erode(filled, np.ones((9, 9), np.uint8))
-    valid = filled.astype(np.float32)
-    return mag * valid, valid
+    if valid is None:
+        return mag, np.ones(mag.shape, np.float32)
+    keep = (valid > 0).astype(np.uint8)
+    if not keep.all():
+        keep = cv2.erode(keep, np.ones((9, 9), np.uint8), borderType=cv2.BORDER_CONSTANT, borderValue=1)
+    keep = keep.astype(np.float32)
+    return mag * keep, keep
 
 
 def refine_shift(prev: np.ndarray, cur: np.ndarray,
                  expected: tuple[float, float]) -> tuple[float, float] | None:
     """Corrige la posición (dx, dy) de `cur` respecto a `prev` comparando el gradiente de la zona común.
 
-    Acepta correcciones de menos de `FINE_MAX_SHIFT_PX`, pero busca hasta `FINE_SEARCH_PX`: si
-    el mejor encaje queda en el tope o más allá, la posición verdadera puede estar fuera y se
-    devuelve None. También None si la zona común es demasiado pequeña o lisa, si la mejor
-    puntuación no llega a `FINE_MIN_SCORE` o si otro encaje lejano queda a menos de
-    `FINE_MIN_MARGIN` (marcas repetidas, bordes de la pala que encajan a cualquier altura).
+    Toda la superficie de las dos fotos cuenta; `stitch_face` usa además las máscaras válidas
+    del giro (ver `_refine_shift`).
+    """
+    return _refine_shift(prev, cur, expected, None, None)
+
+
+def _refine_shift(prev: np.ndarray, cur: np.ndarray, expected: tuple[float, float],
+                  prev_valid: np.ndarray | None, cur_valid: np.ndarray | None) -> tuple[float, float] | None:
+    """`refine_shift` contando solo los píxeles válidos de las dos fotos.
+
+    La plantilla es la zona común en la posición esperada, limitada a los píxeles válidos en
+    las dos fotos: las esquinas vacías del giro no diluyen la puntuación. Acepta correcciones
+    de menos de `FINE_MAX_SHIFT_PX`, pero busca hasta `FINE_SEARCH_PX`: si el mejor encaje queda
+    en el tope o más allá, la posición verdadera puede estar fuera y se devuelve None. También
+    None si la zona común es demasiado pequeña o lisa, si la mejor puntuación no llega a
+    `FINE_MIN_SCORE` o si otro encaje lejano queda a menos de `FINE_MIN_MARGIN` (marcas
+    repetidas, bordes de la pala que encajan a cualquier altura).
     """
     ex, ey = int(round(expected[0])), int(round(expected[1]))
-    gp, vp = _gradient(prev)
-    gc, vc = _gradient(cur)
+    gp, vp = _gradient(prev, prev_valid)
+    gc, vc = _gradient(cur, cur_valid)
     hp, wp = gp.shape
     hc, wc = gc.shape
     # zona común en coordenadas de `prev`
@@ -101,14 +115,14 @@ def refine_shift(prev: np.ndarray, cur: np.ndarray,
     if x1 - x0 < MIN_OVERLAP_PX or y1 - y0 < MIN_OVERLAP_PX:
         return None
     tpl = np.ascontiguousarray(gc[y0 - ey:y1 - ey, x0 - ex:x1 - ex])
-    tpl_valid = vc[y0 - ey:y1 - ey, x0 - ex:x1 - ex]
-    if tpl_valid.sum() < MIN_OVERLAP_PX ** 2 or float(tpl.std()) < _FLAT_STD:
+    common = np.ascontiguousarray(vc[y0 - ey:y1 - ey, x0 - ex:x1 - ex] * vp[y0:y1, x0:x1])
+    if common.sum() < MIN_OVERLAP_PX ** 2 or float(tpl[common > 0].std()) < _FLAT_STD:
         return None
     r = FINE_SEARCH_PX
     # fuera de `prev` no hay gradiente: relleno a cero para poder buscar ±r
     padded = cv2.copyMakeBorder(gp, r, r, r, r, cv2.BORDER_CONSTANT, value=0)
     search = np.ascontiguousarray(padded[y0:y1 + 2 * r, x0:x1 + 2 * r])
-    score = np.nan_to_num(cv2.matchTemplate(search, tpl, cv2.TM_CCOEFF_NORMED),
+    score = np.nan_to_num(cv2.matchTemplate(search, tpl, cv2.TM_CCOEFF_NORMED, mask=common),
                           nan=-1.0, posinf=-1.0, neginf=-1.0)
     best = int(np.argmax(score))
     by, bx = divmod(best, score.shape[1])
@@ -151,6 +165,10 @@ def stitch_face(images: list[np.ndarray], offsets: np.ndarray, angle_deg: float,
         raise ValueError(f"{n} fotos y {len(offsets)} desplazamientos")
     if masks is not None and len(masks) != n:
         raise ValueError(f"{n} fotos y {len(masks)} máscaras")
+    for i, (img, m) in enumerate(zip(images, masks or [None] * n)):
+        if m is not None and m.shape[:2] != img.shape[:2]:
+            raise ValueError(f"la máscara de la foto {i + 1} mide {m.shape[1]}×{m.shape[0]} "
+                             f"y la foto {img.shape[1]}×{img.shape[0]}")
 
     # 1. giro de fotos y desplazamientos
     rotated = [rotate_image(img, angle_deg) for img in images]
@@ -163,8 +181,8 @@ def stitch_face(images: list[np.ndarray], offsets: np.ndarray, angle_deg: float,
     warnings: list[str] = []
     for k in range(n - 1):
         expected = (ro[k + 1] - ro[k]) + half[k] - half[k + 1]   # esquina de k+1 respecto a la de k
-        shift = refine_shift(rotated[k][0], rotated[k + 1][0], (float(expected[0]), float(expected[1]))) \
-            if fine else None
+        shift = _refine_shift(rotated[k][0], rotated[k + 1][0], (float(expected[0]), float(expected[1])),
+                              rotated[k][1], rotated[k + 1][1]) if fine else None
         fine_applied.append(shift is not None)
         corner[k + 1] = corner[k] + (np.array(shift) if shift is not None else expected)
     failed = fine_applied.count(False)
