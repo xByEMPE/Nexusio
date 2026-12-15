@@ -25,6 +25,7 @@ const stop = (e: SyntheticEvent) => e.stopPropagation();
  */
 export function StageHud({
   status,
+  reliability,
   rulerShown,
   insets,
   notice,
@@ -37,6 +38,8 @@ export function StageHud({
   newFinding,
 }: {
   status: ScaleStatus;
+  /** Avisos de fiabilidad de la foto (Single Stop; en Standard, los dos en false). */
+  reliability: { radiusEstimated: boolean; axisUnreliable: boolean };
   /** Alguna regla visible. */
   rulerShown: boolean;
   /** Márgenes que ocupan las reglas. */
@@ -58,8 +61,10 @@ export function StageHud({
       <div className="pointer-events-none absolute right-2 top-2 z-20 flex max-w-[70%] flex-col items-end gap-1 text-2xs">
         {status.noScale && <Notice testId="no-scale">Esta foto no tiene escala</Notice>}
         {!status.noScale && !status.hasRadius && <Notice>Foto sin radio: se mide, pero sin posición en la pala</Notice>}
-        {status.hasRadius && !status.ruler && <Notice testId="ruler-hidden">Regla oculta con la foto girada</Notice>}
+        {status.hasRadius && !status.ruler && !status.axisRuler && <Notice testId="ruler-hidden">Regla oculta con la foto girada</Notice>}
         {status.estimated && !rulerShown && <Notice>Escala estimada</Notice>}
+        {reliability.radiusEstimated && <Notice testId="radius-estimated">Radio estimado</Notice>}
+        {reliability.axisUnreliable && <Notice testId="axis-unreliable">Medida poco fiable en esta foto</Notice>}
         {notice && <Notice tone="warn">{notice}</Notice>}
       </div>
 

@@ -12,7 +12,11 @@ import {
   rectangleFrom3Points,
   rectangleMeasurements,
   distanceToLine,
+  bladePoint,
+  hasAxis,
+  radiusAtPoint,
   type BladeFrame,
+  type BladeGeometry,
   type Insets,
   type SegmentMeasurement,
   type Corners,
@@ -140,15 +144,42 @@ export type ScaleInfo = {
   gsd_mm_px: number | null;
   radius_center_m: number | null;
   gsd_confidence: "high" | "medium" | "low" | null;
+  /** Eje de la pala (Single Stop); sin los tres, la foto se trata como Standard. */
+  axis_image_deg?: number | null;
+  axis_view_deg?: number | null;
+  focal_px?: number | null;
 };
+
+/** Datos de una foto para `geometryFor`. */
+export type GeometryInfo = ScaleInfo & { width_px: number; height_px: number };
+
+/** Hasta este |α| (°) la pala se considera vertical en la foto: se usan las reglas laterales. */
+export const AXIS_VERTICAL_TOLERANCE_DEG = 1;
+
+/** α de la foto si trae los tres datos del eje; null si no (Standard o datos incompletos). */
+function axisImageDeg(c: ScaleInfo): number | null {
+  const g: BladeGeometry = {
+    rc_m: null,
+    gsd_mm_px: null,
+    width_px: 0,
+    height_px: 0,
+    axisImageDeg: c.axis_image_deg ?? null,
+    axisViewDeg: c.axis_view_deg ?? null,
+    focalPx: c.focal_px ?? null,
+    tipAtTop: true,
+  };
+  return hasAxis(g) ? g.axisImageDeg : null;
+}
 
 export type ScaleStatus = {
   /** Hay GSD válido: se puede medir. */
   canMeasure: boolean;
-  /** La regla se puede dibujar (GSD, radio y sin giro). */
+  /** La regla se puede dibujar (GSD, radio, sin giro y pala vertical: sin eje o |α| ≤ 1°). */
   ruler: boolean;
-  /** La regla inferior se puede dibujar (GSD y sin giro; no necesita radio). */
+  /** La regla inferior se puede dibujar (GSD, sin giro y pala vertical; no necesita radio). */
   bottomRuler: boolean;
+  /** La regla sobre el eje de la pala se puede dibujar (GSD, radio y pala inclinada: |α| > 1°); vale con giro. */
+  axisRuler: boolean;
   /** Mostrar «escala estimada». */
   estimated: boolean;
   /** Mostrar «Esta foto no tiene escala». */
@@ -160,13 +191,28 @@ export type ScaleStatus = {
 export function scaleStatus(c: ScaleInfo, rotationDeg: number): ScaleStatus {
   const canMeasure = c.gsd_mm_px != null && c.gsd_mm_px > 0;
   const hasRadius = canMeasure && c.radius_center_m != null;
+  const alpha = axisImageDeg(c);
+  const tilted = alpha !== null && Math.abs(alpha) > AXIS_VERTICAL_TOLERANCE_DEG;
+  const sideRulers = normDeg(rotationDeg) === 0 && !tilted;
   return {
     canMeasure,
     hasRadius,
-    ruler: hasRadius && normDeg(rotationDeg) === 0,
-    bottomRuler: canMeasure && normDeg(rotationDeg) === 0,
+    ruler: hasRadius && sideRulers,
+    bottomRuler: canMeasure && sideRulers,
+    axisRuler: hasRadius && tilted,
     estimated: canMeasure && c.gsd_confidence === "low",
     noScale: !canMeasure,
+  };
+}
+
+/** Avisos de fiabilidad de la foto (Single Stop): radio estimado y medida poco fiable. */
+export function reliabilityNotices(c: { radius_confidence?: string | null; axis_confidence?: string | null }): {
+  radiusEstimated: boolean;
+  axisUnreliable: boolean;
+} {
+  return {
+    radiusEstimated: c.radius_confidence === "low" || c.radius_confidence === "medium",
+    axisUnreliable: c.axis_confidence === "low",
   };
 }
 
@@ -181,6 +227,31 @@ export function frameFor(c: ScaleInfo & { height_px: number }, tipAtTop: boolean
   return { rc_m: c.radius_center_m, gsd_mm_px: c.gsd_mm_px, height_px: c.height_px, tipAtTop };
 }
 
+/**
+ * Geometría de la foto para proyectar píxeles a la pala (cursor, medición, regla del eje). Nunca es
+ * null: sin radio `rc_m` es null, sin GSD `gsd_mm_px` es null y una foto Standard lleva el eje en null.
+ */
+export function geometryFor(c: GeometryInfo, tipAtTop: boolean): BladeGeometry {
+  return {
+    rc_m: c.radius_center_m,
+    gsd_mm_px: c.gsd_mm_px,
+    width_px: c.width_px,
+    height_px: c.height_px,
+    axisImageDeg: c.axis_image_deg ?? null,
+    axisViewDeg: c.axis_view_deg ?? null,
+    focalPx: c.focal_px ?? null,
+    tipAtTop,
+  };
+}
+
+/** Texto cuando un punto no proyecta sobre el plano de la pala (rayo casi paralelo). */
+export const NO_POINT_MEASURE = "Sin medida en este punto";
+
+/** Texto de una medición sin lectura: sin GSD «Sin escala»; con GSD, el punto no proyecta. */
+export function missingReadoutText(gsd_mm_px: number | null): string {
+  return gsd_mm_px != null && gsd_mm_px > 0 ? NO_POINT_MEASURE : "Sin escala";
+}
+
 /** Entero con espacios finos como separador de miles (12 345). */
 export function groupInt(n: number): string {
   const s = String(Math.round(Math.abs(n)));
@@ -188,14 +259,29 @@ export function groupInt(n: number): string {
   return n < 0 && Math.round(Math.abs(n)) !== 0 ? `−${g}` : g;
 }
 
-/** Texto del crosshair: «R: 12 345 mm», o solo las coordenadas en px si no hay radio. */
-export function crosshairText(img: Pt, frame: BladeFrame | null): string {
-  if (!frame) return `x ${Math.round(img.x)} · y ${Math.round(img.y)} px`;
-  return `R: ${groupInt(radiusAtRow(img.y, frame) * 1000)} mm`;
+/**
+ * Texto del crosshair: «R: 12 345 mm», o solo las coordenadas en px si no hay radio o GSD. Con el eje
+ * de la pala (Single Stop), «R: 12 345 mm · T: 120 mm», con T la transversal desde el centro de la
+ * foto; si el punto no proyecta, «Sin medida en este punto». Acepta también el `BladeFrame` de `frameFor`.
+ */
+export function crosshairText(img: Pt, frame: BladeGeometry | BladeFrame | null): string {
+  const px = `x ${Math.round(img.x)} · y ${Math.round(img.y)} px`;
+  if (!frame) return px;
+  if (!("axisImageDeg" in frame)) return `R: ${groupInt(radiusAtRow(img.y, frame) * 1000)} mm`;
+  const g = frame;
+  if (g.rc_m == null || g.gsd_mm_px == null || !(g.gsd_mm_px > 0)) return px;
+  const r = radiusAtPoint(img, g);
+  if (!hasAxis(g)) return r === null ? px : `R: ${groupInt(r * 1000)} mm`;
+  const q = bladePoint(img, g);
+  if (r === null || q === null) return NO_POINT_MEASURE;
+  return `R: ${groupInt(r * 1000)} mm · T: ${groupInt(q.trans_mm)} mm`;
 }
 
-/** Medición temporal de «Medir área» (px del original); no se guarda. */
-export type AreaMeasurement = { id: number; corners: Corners; readout: RectangleMeasurements | null };
+/**
+ * Medición temporal de «Medir área» (px del original); no se guarda. `missing`: texto cuando no hay
+ * lectura (ver `missingReadoutText`); sin él, «Sin escala».
+ */
+export type AreaMeasurement = { id: number; corners: Corners; readout: RectangleMeasurements | null; missing?: string };
 
 /**
  * Un clic de «Medir área»: los 2 primeros puntos fijan un lado y el 3.º, el lado opuesto. Con el 3.º
@@ -211,7 +297,7 @@ export function addMeasurePoint(points: Pt[], p: Pt, minDistPx: number): { point
 }
 
 /** Medición temporal de «Medir distancia» (extremos en px del original); no se guarda. */
-export type DistanceMeasurement = { id: number; a: Pt; b: Pt; readout: SegmentMeasurement | null };
+export type DistanceMeasurement = { id: number; a: Pt; b: Pt; readout: SegmentMeasurement | null; missing?: string };
 
 /**
  * Un clic de «Medir distancia»: el 1.º fija el inicio y el 2.º devuelve el segmento y vacía los puntos.
@@ -223,16 +309,19 @@ export function addDistancePoint(points: Pt[], p: Pt, minDistPx: number): { poin
   return { points: [], segment: [next[0]!, next[1]!] };
 }
 
-/** Distancia del segmento en mm y su tipo; null sin GSD. */
-export function distanceReadout(a: Pt, b: Pt, gsd_mm_px: number | null): SegmentMeasurement | null {
+/**
+ * Distancia del segmento en mm y su tipo; null sin GSD. Con `geom` con eje, respecto al eje de la pala
+ * (null si un extremo no proyecta); sin eje, como sin `geom`.
+ */
+export function distanceReadout(a: Pt, b: Pt, gsd_mm_px: number | null, geom?: BladeGeometry): SegmentMeasurement | null {
   if (gsd_mm_px == null || !(gsd_mm_px > 0)) return null;
-  return segmentMeasurement(a, b, gsd_mm_px);
+  return segmentMeasurement(a, b, gsd_mm_px, geom);
 }
 
-/** Medidas del rectángulo en mm; null sin GSD. */
-export function measureReadout(corners: Corners, gsd_mm_px: number | null): RectangleMeasurements | null {
+/** Medidas del rectángulo en mm; null sin GSD. Con `geom` con eje, sobre el plano de la pala (null si una esquina no proyecta). */
+export function measureReadout(corners: Corners, gsd_mm_px: number | null, geom?: BladeGeometry): RectangleMeasurements | null {
   if (gsd_mm_px == null || !(gsd_mm_px > 0)) return null;
-  return rectangleMeasurements(corners, gsd_mm_px);
+  return rectangleMeasurements(corners, gsd_mm_px, geom);
 }
 
 /** Un clic de cierre (doble clic) repite el último punto: se descartan puntos casi iguales al anterior. */

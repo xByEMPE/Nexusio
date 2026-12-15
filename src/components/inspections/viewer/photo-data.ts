@@ -12,6 +12,12 @@ export type ViewerPhoto = {
   gsd_confidence: ViewerCapture["gsd_confidence"];
   width_px: number;
   height_px: number;
+  /** Eje de la pala en la foto (Single Stop); null en Standard. */
+  axis_image_deg: number | null;
+  axis_view_deg: number | null;
+  focal_px: number | null;
+  radius_confidence: ViewerCapture["radius_confidence"];
+  axis_confidence: ViewerCapture["axis_confidence"];
   previewUrl: string | null;
   thumbUrl: string | null;
   paired_capture_id: string | null;
@@ -40,6 +46,11 @@ export function toViewerPhotos(
     gsd_confidence: c.gsd_confidence,
     width_px: c.width_px,
     height_px: c.height_px,
+    axis_image_deg: c.axis_image_deg,
+    axis_view_deg: c.axis_view_deg,
+    focal_px: c.focal_px,
+    radius_confidence: c.radius_confidence,
+    axis_confidence: c.axis_confidence,
     previewUrl: c.preview_path ? (data.previewUrls.get(c.preview_path) ?? null) : null,
     thumbUrl: c.thumb_path ? (data.thumbUrls?.get(c.thumb_path) ?? null) : null,
     paired_capture_id: c.paired_capture_id,

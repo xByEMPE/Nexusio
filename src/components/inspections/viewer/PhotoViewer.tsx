@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
-import { screenToImage, type Pt, type Region } from "@/lib/blade";
+import { axisRulerTicks, screenToImage, type Pt, type Region } from "@/lib/blade";
 import type { ViewerCapabilities } from "@/lib/inspections/capabilities";
 import { updateFinding } from "@/lib/inspections/viewer-actions";
 import { BladeModel2D } from "./BladeModel2D";
@@ -32,7 +32,7 @@ import { useViewerMutation } from "./useViewerMutation";
 import { useViewerSelection } from "./useViewerSelection";
 import { useViewState } from "./useViewState";
 import { ViewerSidePanel } from "./ViewerSidePanel";
-import { cancelApplies, crosshairText, frameFor, neighbors, scaleStatus } from "./viewer-logic";
+import { cancelApplies, crosshairText, frameFor, geometryFor, neighbors, reliabilityNotices, scaleStatus } from "./viewer-logic";
 
 export type PhotoViewerData = {
   photos: ViewerPhoto[];
@@ -82,7 +82,12 @@ export function PhotoViewer({ data, mode, capabilities }: { data: PhotoViewerDat
   const [message, setMessage] = useState<string | null>(null);
 
   const status = { ...scaleStatus(photo, view.rotationDeg), frame: frameFor(photo, tipAtTop) };
+  // Geometría de la foto (cursor, medición y regla del eje); en Standard da los mismos valores que `frame`.
+  const geom = useMemo(() => geometryFor(photo, tipAtTop), [photo, tipAtTop]);
   const { insets, left: rulerShown, bottom: bottomRulerShown } = rulers.layout(view.rotationDeg);
+  const axisRulerShown = rulers.on && status.axisRuler;
+  // Se recalcula en cada render (la vista cambia con cada gesto); cuesta ~0,1 ms.
+  const axisTicks = axisRulerShown ? axisRulerTicks(view, geom) : null;
   const desktop = useIsDesktop();
   const canEditHere = capabilities.editFindings && desktop;
 
@@ -120,7 +125,7 @@ export function PhotoViewer({ data, mode, capabilities }: { data: PhotoViewerDat
 
   // --- Herramientas ----------------------------------------------------------------------------
   const measuring = tool === "area" || tool === "distance";
-  const areaTool = useAreaTool({ mode: measuring ? tool : null, view, gsd: photo.gsd_mm_px });
+  const areaTool = useAreaTool({ mode: measuring ? tool : null, view, gsd: photo.gsd_mm_px, geom });
   const chooseTool = (t: Tool) => {
     setTool(t);
     if (t !== "move") thermal.chooseTool("off");
@@ -166,7 +171,7 @@ export function PhotoViewer({ data, mode, capabilities }: { data: PhotoViewerDat
     onPressEnd: (p) => void editing.pressEnd(p),
   });
 
-  const crosshair = tool === "crosshair" && cursor ? { screen: cursor, text: crosshairText(screenToImage(cursor, view), status.frame) } : null;
+  const crosshair = tool === "crosshair" && cursor ? { screen: cursor, text: crosshairText(screenToImage(cursor, view), geom) } : null;
   const measured = container.w > 0 && container.h > 0;
   const drawing = measuring || ((tool === "newBox" || tool === "newPolygon") && !editing.draftRegion);
 
@@ -182,7 +187,7 @@ export function PhotoViewer({ data, mode, capabilities }: { data: PhotoViewerDat
         onTool={chooseTool}
         canMeasure={status.canMeasure}
         rulerOn={rulers.on}
-        rulerAvailable={status.ruler || status.bottomRuler}
+        rulerAvailable={status.ruler || status.bottomRuler || status.axisRuler}
         onToggleRuler={rulers.toggle}
         onDownload={() => void original.download(photo.file_name)}
         spectrumSwitch={pair ? <SpectrumSwitch thermalActive={photo.spectrum === "thermal"} rgbId={pair.rgbId} thermalId={pair.thermalId} onGo={sel.goTo} /> : undefined}
@@ -225,6 +230,7 @@ export function PhotoViewer({ data, mode, capabilities }: { data: PhotoViewerDat
                   measurements={areaTool.measurements}
                   distances={areaTool.distances}
                   onRemoveMeasurement={areaTool.remove}
+                  axisRuler={axisTicks}
                   shapes={
                     <>
                       <FindingShapes findings={photoFindings} image={image} zoom={view.zoom} selectedId={sel.selectedId} override={editing.override} handles={editing.handles} draft={editing.draft} />
@@ -238,6 +244,7 @@ export function PhotoViewer({ data, mode, capabilities }: { data: PhotoViewerDat
             )}
             <StageHud
               status={status}
+              reliability={reliabilityNotices(photo)}
               rulerShown={rulerShown || bottomRulerShown}
               insets={insets}
               notice={message ?? regionMut.error}

@@ -1,8 +1,8 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { screenToImage, type Pt, type ViewState } from "@/lib/blade";
-import { addDistancePoint, addMeasurePoint, distanceReadout, measureReadout, type AreaMeasurement, type DistanceMeasurement } from "./viewer-logic";
+import { screenToImage, type BladeGeometry, type Pt, type ViewState } from "@/lib/blade";
+import { addDistancePoint, addMeasurePoint, distanceReadout, measureReadout, missingReadoutText, type AreaMeasurement, type DistanceMeasurement } from "./viewer-logic";
 
 const DUP_VERTEX_PX = 4;
 
@@ -17,8 +17,9 @@ export type MeasureDraft = { mode: MeasureMode; points: Pt[]; cursor: Pt | null 
  * - «Medir área»: 3 clics forman un rectángulo (p1–p2 un lado; el 3.º fija el lado opuesto).
  * - «Medir distancia»: 2 clics forman un segmento (longitudinal, transversal o diagonal).
  * Las mediciones se acumulan en pantalla, no se guardan y se borran al cambiar de foto.
+ * Con `geom` con eje (Single Stop), longitudinal y transversal son respecto al eje de la pala.
  */
-export function useAreaTool({ mode, view, gsd }: { mode: MeasureMode | null; view: ViewState; gsd: number | null }) {
+export function useAreaTool({ mode, view, gsd, geom }: { mode: MeasureMode | null; view: ViewState; gsd: number | null; geom?: BladeGeometry }) {
   const [draft, setDraft] = useState<MeasureDraft | null>(null);
   const [measurements, setMeasurements] = useState<AreaMeasurement[]>([]);
   const [distances, setDistances] = useState<DistanceMeasurement[]>([]);
@@ -40,7 +41,8 @@ export function useAreaTool({ mode, view, gsd }: { mode: MeasureMode | null; vie
       const step = addMeasurePoint(points, img, minDist);
       if (step.corners) {
         const corners = step.corners;
-        setMeasurements((ms) => [...ms, { id: nextId.current++, corners, readout: measureReadout(corners, gsd) }]);
+        const readout = measureReadout(corners, gsd, geom);
+        setMeasurements((ms) => [...ms, { id: nextId.current++, corners, readout, missing: missingReadoutText(gsd) }]);
         return setDraft(null);
       }
       return setDraft({ mode, points: step.points, cursor: img });
@@ -48,7 +50,8 @@ export function useAreaTool({ mode, view, gsd }: { mode: MeasureMode | null; vie
     const step = addDistancePoint(points, img, minDist);
     if (step.segment) {
       const [a, b] = step.segment;
-      setDistances((ds) => [...ds, { id: nextId.current++, a, b, readout: distanceReadout(a, b, gsd) }]);
+      const readout = distanceReadout(a, b, gsd, geom);
+      setDistances((ds) => [...ds, { id: nextId.current++, a, b, readout, missing: missingReadoutText(gsd) }]);
       return setDraft(null);
     }
     setDraft({ mode, points: step.points, cursor: img });

@@ -1,5 +1,6 @@
+import { axisDirection, radiusAtPoint, type BladeGeometry } from "./frame";
 import { radiusAtRow, rowAtRadius, type BladeFrame } from "./radius";
-import { imageToScreen, normDeg, screenToImage, type ViewState } from "./transform";
+import { imageToScreen, normDeg, screenToImage, type Pt, type ViewState } from "./transform";
 
 const TARGET_PX_BETWEEN_TICKS = 80;
 const MARGIN_PX = 50;
@@ -75,6 +76,112 @@ export function horizontalRulerTicks(v: ViewState, gsd_mm_px: number): Horizonta
     const x = imageToScreen({ x: cx + offset_mm / gsd_mm_px, y: v.imageH / 2 }, v).x;
     if (x < lo || x > hi) continue;
     ticks.push({ x, offset_mm: offset_mm === 0 ? 0 : offset_mm, label: String(Math.round(Math.abs(offset_mm))) });
+  }
+  return ticks;
+}
+
+export type AxisRulerTick = { a: Pt; b: Pt; r_m: number; label: string };
+
+/** Media longitud (px de pantalla) de cada marca de la regla del eje. */
+const AXIS_TICK_HALF_PX = 7;
+/** Separación mínima en pantalla entre marcas (solo actúa con perspectiva muy fuerte, cerca del horizonte). */
+const AXIS_MIN_GAP_PX = 24;
+const AXIS_SAMPLES = 64;
+const BISECT_STEPS = 48;
+/** Componentes menores que esto son error de redondeo (cos 90° ≈ 6e-17): se dejan en 0. */
+const snap = (n: number): number => (Math.abs(n) < 1e-9 ? 0 : n);
+
+/**
+ * Marcas de la regla del eje de la pala, en px de pantalla: sobre la recta que pasa por el centro de
+ * la foto en la dirección raíz → punta (`axisDirection`), cada `rulerStep` metros de radio, y
+ * perpendiculares al eje. Se calcula en la foto y se pasa a pantalla con `imageToScreen`, así que vale
+ * con cualquier giro de la vista. El radio de cada marca es `radiusAtPoint` de su punto medio (la
+ * perspectiva hace que la separación en pantalla no sea uniforme). Vacía sin radio o sin GSD.
+ */
+export function axisRulerTicks(v: ViewState, g: BladeGeometry): AxisRulerTick[] {
+  if (g.rc_m == null || !Number.isFinite(g.rc_m)) return [];
+  const gsd = g.gsd_mm_px;
+  if (gsd == null || !(gsd > 0) || !(v.zoom > 0)) return [];
+
+  const u = axisDirection(g);
+  const c = { x: g.width_px / 2, y: g.height_px / 2 };
+  const at = (s: number): Pt => ({ x: c.x + s * u.x, y: c.y + s * u.y });
+  const radius = (s: number): number | null => radiusAtPoint(at(s), g);
+
+  // Tramo de la recta que puede verse: proyección de las esquinas de la pantalla (con margen) sobre el eje.
+  const lo = -MARGIN_PX;
+  const corners = [
+    { x: lo, y: lo },
+    { x: v.containerW + MARGIN_PX, y: lo },
+    { x: v.containerW + MARGIN_PX, y: v.containerH + MARGIN_PX },
+    { x: lo, y: v.containerH + MARGIN_PX },
+  ].map((p) => {
+    const q = screenToImage(p, v);
+    return (q.x - c.x) * u.x + (q.y - c.y) * u.y;
+  });
+  const s0 = Math.min(...corners);
+  const s1 = Math.max(...corners);
+  if (!(s1 > s0)) return [];
+
+  // Donde el punto proyecta, la recta da un solo intervalo (cono convexo): se busca con muestras y bisección.
+  const ss = Array.from({ length: AXIS_SAMPLES + 1 }, (_, i) => s0 + ((s1 - s0) * i) / AXIS_SAMPLES);
+  const ok = ss.map((s) => radius(s) !== null);
+  const iLo = ok.indexOf(true);
+  if (iLo < 0) return [];
+  const iHi = ok.lastIndexOf(true);
+  const edge = (bad: number, good: number): number => {
+    for (let i = 0; i < BISECT_STEPS; i++) {
+      const m = (bad + good) / 2;
+      if (radius(m) !== null) good = m;
+      else bad = m;
+    }
+    return good;
+  };
+  const sLo = iLo > 0 ? edge(ss[iLo - 1]!, ss[iLo]!) : ss[iLo]!;
+  const sHi = iHi < AXIS_SAMPLES ? edge(ss[iHi + 1]!, ss[iHi]!) : ss[iHi]!;
+  const rLo = radius(sLo);
+  const rHi = radius(sHi);
+  if (rLo === null || rHi === null || !(rHi >= rLo)) return [];
+
+  // El radio crece hacia la punta (s creciente, rHi ≥ rLo); se invierte por bisección (la relación es monótona).
+  const sAtRadius = (r: number): number => {
+    let a = sLo;
+    let b = sHi;
+    for (let i = 0; i < BISECT_STEPS; i++) {
+      const m = (a + b) / 2;
+      const rm = radius(m);
+      if (rm === null) break;
+      if (rm < r) a = m;
+      else b = m;
+    }
+    return (a + b) / 2;
+  };
+
+  const phi = (v.rotationDeg * Math.PI) / 180;
+  const cos = Math.cos(phi);
+  const sin = Math.sin(phi);
+  // Dirección del eje en pantalla (giro de la vista) y su perpendicular.
+  const d = { x: u.x * cos - u.y * sin, y: u.x * sin + u.y * cos };
+  const nx = snap(-d.y) * AXIS_TICK_HALF_PX;
+  const ny = snap(d.x) * AXIS_TICK_HALF_PX;
+
+  const step = rulerStep(v.zoom, gsd);
+  const kMax = Math.floor(rHi / step);
+  const ticks: AxisRulerTick[] = [];
+  let k = Math.ceil(rLo / step);
+  while (k <= kMax) {
+    const r_m = k * step;
+    const s = sAtRadius(r_m);
+    const m = imageToScreen(at(s), v);
+    if (m.x >= lo && m.x <= v.containerW + MARGIN_PX && m.y >= lo && m.y <= v.containerH + MARGIN_PX) {
+      ticks.push({ a: { x: m.x - nx, y: m.y - ny }, b: { x: m.x + nx, y: m.y + ny }, r_m, label: String(Math.round(r_m * 1000)) });
+    }
+    // La siguiente marca, al menos AXIS_MIN_GAP_PX más allá en pantalla (salta las que se amontonan).
+    const sNext = s + AXIS_MIN_GAP_PX / v.zoom;
+    if (!(sNext < sHi)) break;
+    const rNext = radius(sNext);
+    if (rNext === null) break;
+    k = Math.max(k + 1, Math.ceil(rNext / step - 1e-9));
   }
   return ticks;
 }

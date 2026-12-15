@@ -15,6 +15,9 @@ import {
   crosshairText,
   fitTransform,
   frameFor,
+  geometryFor,
+  missingReadoutText,
+  reliabilityNotices,
   groupInt,
   keyAction,
   measureReadout,
@@ -346,5 +349,101 @@ describe("cancelApplies", () => {
     expect(cancelApplies("crosshair", false)).toBe(true);
     expect(cancelApplies("area", false)).toBe(true);
     expect(cancelApplies("distance", false)).toBe(true);
+  });
+});
+
+describe("Single Stop: eje de la pala en el visor", () => {
+  // Foto 4000×3000, GSD 1 mm/px, φ = 90°, punta a la derecha (α = 90°): ℓ = x − 2000, transversal = y − 1500.
+  const photo = {
+    gsd_mm_px: 1,
+    radius_center_m: 20,
+    gsd_confidence: "high" as const,
+    width_px: 4000,
+    height_px: 3000,
+    axis_image_deg: 90,
+    axis_view_deg: 90,
+    focal_px: 4000,
+  };
+  const standard = { ...photo, axis_image_deg: null, axis_view_deg: null, focal_px: null };
+
+  it("geometryFor copia los datos de la foto; Standard lleva el eje en null; nunca es null", () => {
+    expect(geometryFor(photo, true)).toEqual({ rc_m: 20, gsd_mm_px: 1, width_px: 4000, height_px: 3000, axisImageDeg: 90, axisViewDeg: 90, focalPx: 4000, tipAtTop: true });
+    expect(geometryFor(standard, false)).toEqual({ rc_m: 20, gsd_mm_px: 1, width_px: 4000, height_px: 3000, axisImageDeg: null, axisViewDeg: null, focalPx: null, tipAtTop: false });
+    expect(geometryFor({ ...standard, radius_center_m: null, gsd_mm_px: null }, true)).toMatchObject({ rc_m: null, gsd_mm_px: null });
+  });
+
+  it("crosshairText con α = 90: el radio crece hacia la derecha y da la transversal desde el centro", () => {
+    const g = geometryFor(photo, true);
+    expect(crosshairText({ x: 2000, y: 1500 }, g)).toBe("R: 20 000 mm · T: 0 mm");
+    expect(crosshairText({ x: 2500, y: 1400 }, g)).toBe("R: 20 500 mm · T: 100 mm");
+    expect(crosshairText({ x: 1500, y: 1700 }, g)).toBe("R: 19 500 mm · T: 200 mm");
+  });
+
+  it("crosshairText sin eje conserva el texto actual (también con la geometría)", () => {
+    const g = geometryFor(standard, true);
+    const f = frameFor(standard, true)!;
+    for (const p of [{ x: 10, y: 1500 }, { x: 3000, y: 1155 }, { x: 0, y: 0 }]) expect(crosshairText(p, g)).toBe(crosshairText(p, f));
+    expect(crosshairText({ x: 10, y: 1155 }, g)).toBe("R: 20 345 mm");
+    expect(crosshairText({ x: 10.4, y: 99.6 }, geometryFor({ ...standard, radius_center_m: null }, true))).toBe("x 10 · y 100 px");
+    expect(crosshairText({ x: 10.4, y: 99.6 }, geometryFor({ ...photo, gsd_mm_px: null }, true))).toBe("x 10 · y 100 px");
+  });
+
+  it("crosshairText en un punto que no proyecta: «Sin medida en este punto»", () => {
+    const g = geometryFor({ ...photo, axis_image_deg: 0, axis_view_deg: 20, focal_px: 1000 }, true);
+    expect(crosshairText({ x: 2000, y: -1500 }, g)).toBe("Sin medida en este punto");
+  });
+
+  it("scaleStatus: con la pala inclinada (α = 111) no hay reglas laterales sino la del eje", () => {
+    const s = scaleStatus({ ...photo, axis_image_deg: 111 }, 0);
+    expect(s).toMatchObject({ ruler: false, bottomRuler: false, axisRuler: true, canMeasure: true, hasRadius: true });
+    // la regla del eje sigue con la vista girada
+    expect(scaleStatus({ ...photo, axis_image_deg: 111 }, 90).axisRuler).toBe(true);
+    // sin radio no hay regla del eje
+    expect(scaleStatus({ ...photo, axis_image_deg: 111, radius_center_m: null }, 0).axisRuler).toBe(false);
+  });
+
+  it("scaleStatus: pala casi vertical (|α| ≤ 1°) usa las reglas laterales", () => {
+    for (const a of [0.8, -1, 0]) {
+      expect(scaleStatus({ ...photo, axis_image_deg: a }, 0)).toMatchObject({ ruler: true, bottomRuler: true, axisRuler: false });
+      expect(scaleStatus({ ...photo, axis_image_deg: a }, 90)).toMatchObject({ ruler: false, bottomRuler: false, axisRuler: false });
+    }
+  });
+
+  it("scaleStatus sin eje (o con datos incompletos): como hoy, sin regla del eje", () => {
+    const today = { gsd_mm_px: 0.97, radius_center_m: 20, gsd_confidence: "high" as const };
+    expect(scaleStatus(today, 0)).toMatchObject({ ruler: true, bottomRuler: true, axisRuler: false });
+    expect(scaleStatus(standard, 0)).toMatchObject({ ruler: true, bottomRuler: true, axisRuler: false });
+    expect(scaleStatus({ ...photo, axis_image_deg: 111, focal_px: null }, 0)).toMatchObject({ ruler: true, bottomRuler: true, axisRuler: false });
+  });
+
+  it("distanceReadout y measureReadout miden respecto al eje de la pala", () => {
+    const g = geometryFor(photo, true);
+    expect(distanceReadout({ x: 1000, y: 1500 }, { x: 1100, y: 1500 }, 1, g)).toEqual({ distance_mm: 100, kind: "longitudinal" });
+    expect(distanceReadout({ x: 1000, y: 1500 }, { x: 1000, y: 1600 }, 1, g)?.kind).toBe("transversal");
+    expect(measureReadout([{ x: 0, y: 0 }, { x: 40, y: 0 }, { x: 40, y: 10 }, { x: 0, y: 10 }], 1, g)).toEqual({ longitudinal_mm: 40, transversal_mm: 10, area_mm2: 400 });
+    // sin eje, igual que sin geometría
+    const s = geometryFor(standard, true);
+    expect(distanceReadout({ x: 0, y: 0 }, { x: 0, y: 100 }, 2, s)).toEqual(distanceReadout({ x: 0, y: 0 }, { x: 0, y: 100 }, 2));
+    expect(measureReadout([{ x: 0, y: 0 }, { x: 0, y: 40 }, { x: 10, y: 40 }, { x: 10, y: 0 }], 0.5, s)).toEqual({ longitudinal_mm: 20, transversal_mm: 5, area_mm2: 100 });
+    expect(distanceReadout({ x: 0, y: 0 }, { x: 0, y: 100 }, null, g)).toBeNull();
+  });
+
+  it("un punto que no proyecta: la medida es null y el texto es «Sin medida en este punto»", () => {
+    const g = geometryFor({ ...photo, axis_image_deg: 0, axis_view_deg: 20, focal_px: 1000 }, true);
+    expect(distanceReadout({ x: 2000, y: 1500 }, { x: 2000, y: -1500 }, 1, g)).toBeNull();
+    expect(measureReadout([{ x: 2000, y: 1500 }, { x: 2000, y: -1500 }, { x: 2100, y: -1500 }, { x: 2100, y: 1500 }], 1, g)).toBeNull();
+    expect(missingReadoutText(1)).toBe("Sin medida en este punto");
+    expect(missingReadoutText(null)).toBe("Sin escala");
+  });
+});
+
+describe("reliabilityNotices", () => {
+  it("«Radio estimado» con confianza baja o media; «Medida poco fiable» con eje de confianza baja", () => {
+    expect(reliabilityNotices({ radius_confidence: "low", axis_confidence: "high" })).toEqual({ radiusEstimated: true, axisUnreliable: false });
+    expect(reliabilityNotices({ radius_confidence: "medium", axis_confidence: "low" })).toEqual({ radiusEstimated: true, axisUnreliable: true });
+    expect(reliabilityNotices({ radius_confidence: "high", axis_confidence: "medium" })).toEqual({ radiusEstimated: false, axisUnreliable: false });
+    // Standard: sin datos, sin avisos
+    expect(reliabilityNotices({ radius_confidence: null, axis_confidence: null })).toEqual({ radiusEstimated: false, axisUnreliable: false });
+    expect(reliabilityNotices({})).toEqual({ radiusEstimated: false, axisUnreliable: false });
   });
 });

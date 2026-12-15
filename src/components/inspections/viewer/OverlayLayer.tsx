@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactNode, SyntheticEvent } from "react";
-import { imageToScreen, rectangleFrom3Points, type Pt, type ViewState } from "@/lib/blade";
+import { imageToScreen, rectangleFrom3Points, type AxisRulerTick, type Pt, type ViewState } from "@/lib/blade";
 import type { MeasureDraft } from "./useAreaTool";
 import { groupInt, type AreaMeasurement, type DistanceMeasurement } from "./viewer-logic";
 
@@ -34,7 +34,7 @@ function areaLabel(m: AreaMeasurement, view: ViewState): Label {
   const r = m.readout;
   const lines = r
     ? [`Longitudinal ${groupInt(r.longitudinal_mm)} mm`, `Transversal ${groupInt(r.transversal_mm)} mm`, `Área ${groupInt(r.area_mm2)} mm²`]
-    : ["Sin escala"];
+    : [m.missing ?? "Sin escala"];
   return { id: m.id, at, lines, w: LABEL_W, kind: "area" };
 }
 
@@ -44,7 +44,54 @@ function distanceLabel(d: DistanceMeasurement, view: ViewState): Label {
   const b = imageToScreen(d.b, view);
   const at = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 - 10 };
   const r = d.readout;
-  return { id: d.id, at, lines: [r ? `${KIND_LABEL[r.kind]} ${groupInt(r.distance_mm)} mm` : "Sin escala"], w: DISTANCE_LABEL_W, kind: "distance" };
+  return { id: d.id, at, lines: [r ? `${KIND_LABEL[r.kind]} ${groupInt(r.distance_mm)} mm` : (d.missing ?? "Sin escala")], w: DISTANCE_LABEL_W, kind: "distance" };
+}
+
+const AXIS_RULER = "#FDE047";
+const AXIS_RULER_HALO = "rgba(0,0,0,0.75)";
+
+/**
+ * Regla sobre el eje de la pala (foto inclinada), en px de pantalla: el lomo une la primera y la última
+ * marca, cada marca es perpendicular al eje y su etiqueta (radio en mm) va por fuera del extremo `b`.
+ */
+function AxisRuler({ ticks }: { ticks: AxisRulerTick[] }) {
+  if (ticks.length === 0) return null;
+  const mid = (t: AxisRulerTick): Pt => ({ x: (t.a.x + t.b.x) / 2, y: (t.a.y + t.b.y) / 2 });
+  const first = mid(ticks[0]!);
+  const last = mid(ticks[ticks.length - 1]!);
+  return (
+    <g data-testid="axis-ruler" aria-label="Regla en milímetros desde la raíz, sobre el eje de la pala">
+      <line x1={first.x} y1={first.y} x2={last.x} y2={last.y} stroke={AXIS_RULER_HALO} strokeWidth={3.5} />
+      <line x1={first.x} y1={first.y} x2={last.x} y2={last.y} stroke={AXIS_RULER} strokeWidth={1.5} />
+      {ticks.map((t, i) => {
+        const len = Math.hypot(t.b.x - t.a.x, t.b.y - t.a.y) || 1;
+        const n = { x: (t.b.x - t.a.x) / len, y: (t.b.y - t.a.y) / len };
+        const anchor = n.x > 0.35 ? "start" : n.x < -0.35 ? "end" : "middle";
+        const dy = anchor !== "middle" ? "0.32em" : n.y > 0 ? "0.9em" : "-0.25em";
+        return (
+          <g key={t.r_m} data-testid="axis-ruler-tick">
+            <line x1={t.a.x} y1={t.a.y} x2={t.b.x} y2={t.b.y} stroke={AXIS_RULER_HALO} strokeWidth={3.5} />
+            <line x1={t.a.x} y1={t.a.y} x2={t.b.x} y2={t.b.y} stroke={AXIS_RULER} strokeWidth={1.5} />
+            <text
+              x={t.b.x + n.x * 4}
+              y={t.b.y + n.y * 4}
+              dy={dy}
+              textAnchor={anchor}
+              fill={AXIS_RULER}
+              stroke={AXIS_RULER_HALO}
+              strokeWidth={3}
+              paintOrder="stroke"
+              fontSize={10}
+              fontFamily="ui-monospace, monospace"
+            >
+              {groupInt(Number(t.label))}
+              {i === ticks.length - 1 ? " mm" : ""}
+            </text>
+          </g>
+        );
+      })}
+    </g>
+  );
 }
 
 /**
@@ -59,6 +106,7 @@ export function OverlayLayer({
   distances = [],
   onRemoveMeasurement,
   shapes,
+  axisRuler = null,
 }: {
   view: ViewState;
   /** Formas de daños, dibujadas en px del original (dentro del grupo transformado). */
@@ -72,6 +120,8 @@ export function OverlayLayer({
   /** Distancias terminadas (temporales). */
   distances?: DistanceMeasurement[];
   onRemoveMeasurement?: (id: number) => void;
+  /** Marcas de la regla sobre el eje de la pala (px de pantalla); null si no se dibuja. */
+  axisRuler?: AxisRulerTick[] | null;
 }) {
   const vertexR = 4 / view.zoom;
   const dPts = measureDraft?.points ?? [];
@@ -129,6 +179,8 @@ export function OverlayLayer({
           <circle key={i} cx={p.x} cy={p.y} r={vertexR} fill={stroke} stroke="#0C4A6E" strokeWidth={1} vectorEffect="non-scaling-stroke" />
         ))}
       </g>
+
+      {axisRuler && <AxisRuler ticks={axisRuler} />}
 
       {labels.map((l) => {
         const h = l.lines.length * LABEL_LINE + 6;

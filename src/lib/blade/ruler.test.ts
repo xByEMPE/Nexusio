@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { axisDirection, radiusAtPoint, type BladeGeometry } from "./frame";
 import { rowAtRadius } from "./radius";
-import { imageToScreen } from "./transform";
-import { horizontalRulerTicks, rulerStep, rulerTicks } from "./ruler";
+import { imageToScreen, screenToImage } from "./transform";
+import { axisRulerTicks, horizontalRulerTicks, rulerStep, rulerTicks } from "./ruler";
 
 const f = { rc_m: 10, gsd_mm_px: 1, height_px: 3000, tipAtTop: true };
 const v = { zoom: 1, panX: 0, panY: 0, rotationDeg: 0, containerW: 800, containerH: 600, imageW: 5280, imageH: 3000 };
@@ -109,5 +110,80 @@ describe("horizontalRulerTicks", () => {
     expect(horizontalRulerTicks(h, 0)).toEqual([]);
     expect(horizontalRulerTicks({ ...h, rotationDeg: 90 }, 1)).toEqual([]);
     expect(horizontalRulerTicks({ ...h, rotationDeg: 360 }, 1).length).toBeGreaterThan(0);
+  });
+});
+
+describe("axisRulerTicks", () => {
+  // Foto 4000×3000, GSD 1 mm/px, cámara perpendicular (φ = 90°), pala horizontal con la punta a la derecha (α = 90°).
+  const g: BladeGeometry = { rc_m: 20, gsd_mm_px: 1, width_px: 4000, height_px: 3000, axisImageDeg: 90, axisViewDeg: 90, focalPx: 4000, tipAtTop: true };
+  const w = { zoom: 0.2, panX: 0, panY: 0, rotationDeg: 0, containerW: 800, containerH: 600, imageW: 4000, imageH: 3000 };
+
+  it("con α = 90 las marcas son verticales y el radio crece hacia la derecha", () => {
+    const ticks = axisRulerTicks(w, g);
+    expect(ticks.length).toBeGreaterThan(2);
+    for (const t of ticks) {
+      expect(t.a.x).toBe(t.b.x);
+      expect(t.label).toBe(String(Math.round(t.r_m * 1000)));
+    }
+    const sorted = [...ticks].sort((p, q) => p.a.x - q.a.x);
+    for (let i = 1; i < sorted.length; i++) expect(sorted[i]!.r_m).toBeGreaterThan(sorted[i - 1]!.r_m);
+  });
+
+  it("marcas sobre la recta del eje que pasa por el centro, en múltiplos del paso de rulerStep", () => {
+    const ticks = axisRulerTicks(w, g);
+    const step = rulerStep(w.zoom, 1); // 0,5 m
+    const c = imageToScreen({ x: 2000, y: 1500 }, w);
+    const t20 = ticks.find((t) => t.label === "20000");
+    expect((t20!.a.x + t20!.b.x) / 2).toBeCloseTo(c.x);
+    expect((t20!.a.y + t20!.b.y) / 2).toBeCloseTo(c.y);
+    for (const t of ticks) {
+      expect(t.r_m / step).toBeCloseTo(Math.round(t.r_m / step));
+      // radio del punto medio de la marca = su etiqueta
+      const mid = screenToImage({ x: (t.a.x + t.b.x) / 2, y: (t.a.y + t.b.y) / 2 }, w);
+      expect(radiusAtPoint(mid, g)!).toBeCloseTo(t.r_m, 6);
+    }
+  });
+
+  it("con la vista girada se calcula en la foto: el punto medio de cada marca sigue dando su radio", () => {
+    const tilted: BladeGeometry = { ...g, axisImageDeg: 111, axisViewDeg: 70 };
+    for (const rotationDeg of [90, 37]) {
+      const r = { ...w, rotationDeg };
+      const ticks = axisRulerTicks(r, tilted);
+      expect(ticks.length).toBeGreaterThan(2);
+      for (const t of ticks) {
+        const mid = screenToImage({ x: (t.a.x + t.b.x) / 2, y: (t.a.y + t.b.y) / 2 }, r);
+        expect(radiusAtPoint(mid, tilted)!).toBeCloseTo(t.r_m, 6);
+        // perpendicular al eje en pantalla
+        const d = axisDirection(tilted);
+        const phi = (rotationDeg * Math.PI) / 180;
+        const sd = { x: d.x * Math.cos(phi) - d.y * Math.sin(phi), y: d.x * Math.sin(phi) + d.y * Math.cos(phi) };
+        expect((t.b.x - t.a.x) * sd.x + (t.b.y - t.a.y) * sd.y).toBeCloseTo(0, 9);
+      }
+    }
+    // α = 90 girada 90°: la pala queda vertical en pantalla y las marcas, horizontales.
+    for (const t of axisRulerTicks({ ...w, rotationDeg: 90 }, g)) expect(t.a.y).toBe(t.b.y);
+  });
+
+  it("vacía sin radio o sin GSD", () => {
+    expect(axisRulerTicks(w, { ...g, rc_m: null })).toEqual([]);
+    expect(axisRulerTicks(w, { ...g, gsd_mm_px: null })).toEqual([]);
+    expect(axisRulerTicks(w, { ...g, gsd_mm_px: 0 })).toEqual([]);
+  });
+
+  it("perspectiva fuerte (φ = 49°): sin NaN y con marcas separadas en pantalla", () => {
+    const steep: BladeGeometry = { ...g, axisImageDeg: 30, axisViewDeg: 49, focalPx: 3000 };
+    const ticks = axisRulerTicks(w, steep);
+    expect(ticks.length).toBeGreaterThan(0);
+    for (const t of ticks) for (const n of [t.a.x, t.a.y, t.b.x, t.b.y, t.r_m]) expect(Number.isFinite(n)).toBe(true);
+    // Cerca del horizonte, con zoom, las marcas no se amontonan: al menos 24 px entre una y la siguiente.
+    const near = { ...w, zoom: 3, panY: 1650 }; // el borde de arriba de la pantalla cae pasado el horizonte
+    const close = axisRulerTicks(near, { ...steep, axisImageDeg: 0, axisViewDeg: 30, focalPx: 1500 });
+    expect(close.length).toBeGreaterThan(1);
+    for (let i = 1; i < close.length; i++) {
+      const p = close[i - 1]!;
+      const q = close[i]!;
+      expect(q.r_m).toBeGreaterThan(p.r_m);
+      expect(Math.hypot(q.a.x - p.a.x, q.a.y - p.a.y)).toBeGreaterThanOrEqual(24 - 1e-6);
+    }
   });
 });
