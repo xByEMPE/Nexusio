@@ -196,23 +196,24 @@ def _single_stop_meta(shot, meta: dict | None) -> dict:
     """EXIF de la foto con los datos del vuelo encima: pitch/yaw del `Shot` mandan; el GPS del `Shot`
     solo entra si el EXIF no trae uno válido. Así `tel.from_exif` formatea igual que en Standard."""
     merged = dict(meta or {})
-    if shot.pitch_deg is not None:
-        merged["GimbalPitchDegree"] = shot.pitch_deg
+    pitch, yaw, lat, lon, alt = (num(v) for v in (shot.pitch_deg, shot.yaw_deg, shot.lat, shot.lon, shot.alt_m))
+    if pitch is not None:
+        merged["GimbalPitchDegree"] = pitch
         merged.pop("CameraPitch", None)
-    if shot.yaw_deg is not None:
-        merged["GimbalYawDegree"] = shot.yaw_deg
+    if yaw is not None:
+        merged["GimbalYawDegree"] = yaw
         merged.pop("FlightYawDegree", None)
     probe = tel.from_exif(merged, check_hermes_exif=False) if merged else Telemetry()
-    if probe.lat is None and shot.lat is not None and shot.lon is not None:
-        merged["GPSLatitude"], merged["GPSLongitude"] = shot.lat, shot.lon
-    if probe.alt is None and shot.alt_m is not None:
-        merged["GPSAltitude"] = shot.alt_m
+    if probe.lat is None and lat is not None and lon is not None:
+        merged["GPSLatitude"], merged["GPSLongitude"] = lat, lon
+    if probe.alt is None and alt is not None:
+        merged["GPSAltitude"] = alt
     return merged
 
 
 def _has_angle(shot_value, meta: dict | None, keys: tuple[str, ...]) -> bool:
     """¿Hay un valor de ángulo utilizable en el Shot o en alguna de las claves de EXIF que lee `from_exif`?"""
-    if shot_value is not None and math.isfinite(shot_value):
+    if num(shot_value) is not None:
         return True
     return any(num((meta or {}).get(k)) is not None for k in keys)
 

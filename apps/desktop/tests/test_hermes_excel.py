@@ -524,3 +524,21 @@ def test_single_stop_real_zero_pitch_and_yaw_are_not_warned(tmp_path):
     rows, warnings = xl.build_rows_single_stop(ss_inspection(tmp_path, shots), {shots[0].path: None}, "T01")
     assert rows[0][8] == 0 and rows[0][10] == 0
     assert not any("Sin inclinación de cámara" in w or "Sin rumbo" in w for w in warnings)
+
+
+def test_single_stop_non_finite_or_none_angles_do_not_hide_exif_alias_keys(tmp_path):
+    nan = float("nan")
+    for shot_angle in (nan, None):
+        shots = [ss_shot(tmp_path, pitch=shot_angle, yaw=shot_angle)]
+        exif = {shots[0].path: {"CameraPitch": 5.0, "FlightYawDegree": 40.0}}
+        rows, warnings = xl.build_rows_single_stop(ss_inspection(tmp_path, shots), exif, "T01")
+        assert rows[0][8] == 5.0 and rows[0][10] == 40.0
+        assert not any("Sin inclinación de cámara" in w or "Sin rumbo" in w for w in warnings)
+
+
+def test_single_stop_nan_angles_without_exif_write_zero_and_warn(tmp_path):
+    shots = [ss_shot(tmp_path, pitch=float("nan"), yaw=float("nan"))]
+    rows, warnings = xl.build_rows_single_stop(ss_inspection(tmp_path, shots), {shots[0].path: None}, "T01")
+    assert rows[0][8] == 0 and rows[0][10] == 0
+    assert any("Sin inclinación de cámara" in w and shots[0].path.name in w for w in warnings)
+    assert any("Sin rumbo" in w and shots[0].path.name in w for w in warnings)
