@@ -5,6 +5,7 @@ Nunca se borra ni se modifica nada del origen; en el destino solo se añade o se
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -37,19 +38,35 @@ def _turbine_dirname(turbine: str) -> str:
     return name or "turbina"
 
 
+def _reason(e: OSError) -> str:
+    return e.strerror or str(e)
+
+
 def _copy(src: Path, dst: Path) -> bool:
     """Copia `src` a `dst` por un temporal. Si `dst` ya existe con el mismo tamaño no hace nada (True si copió)."""
-    if dst.is_file() and dst.stat().st_size == src.stat().st_size:
-        return False
-    dst.parent.mkdir(parents=True, exist_ok=True)
     tmp = dst.with_name(f".{dst.name}.tmp")
     try:
-        shutil.copy2(src, tmp)
-        os.replace(tmp, dst)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+        if dst.is_file() and dst.stat().st_size == src.stat().st_size:
+            return False
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            shutil.copy2(src, tmp)
+            os.replace(tmp, dst)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+    except OSError as e:
+        raise SourceError(f"No se pudo copiar «{Path(src).name}»: {_reason(e)}") from e
     return True
+
+
+def _move(src: Path, dst: Path) -> None:
+    """Mueve (nunca borra) `src` a `dst`."""
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(src, dst)
+    except OSError as e:
+        raise SourceError(f"No se pudo mover «{Path(src).name}»: {_reason(e)}") from e
 
 
 def _is_jpeg(p: Path) -> bool:
@@ -120,22 +137,53 @@ def _free_name(folder: Path, name: str) -> Path:
 def set_id_photo(turbine_folder: Path, photo: Path) -> Path:
     """Copia la foto a `<carpeta>/<carpeta>_ID/` y devuelve la copia.
 
-    Otros JPG que hubiera en esa carpeta se mueven (no se borran) a `_descartadas/ID_anteriores/`,
-    para que la foto elegida sea la única que ve `scan_wtg`. Repetir la misma foto no hace nada.
+    Primero copia la nueva; después mueve (no borra) los demás JPG de esa carpeta a
+    `_descartadas/ID_anteriores/`, para que la elegida sea la única que ve `scan_wtg`. Repetir la
+    misma foto no hace nada. Si la copia falla, la carpeta queda como estaba.
     """
     turbine_folder, photo = Path(turbine_folder), Path(photo)
     id_dir = turbine_folder / f"{turbine_folder.name}_ID"
     dst = id_dir / photo.name
-    same = dst.is_file() and dst.stat().st_size == photo.stat().st_size
-    if id_dir.is_dir():
+    tmp = id_dir / f".{photo.name}.new.tmp"
+    try:
+        same = dst.is_file() and dst.stat().st_size == photo.stat().st_size
+        if not same:
+            id_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                shutil.copy2(photo, tmp)
+            except OSError as e:
+                raise SourceError(f"No se pudo copiar «{photo.name}»: {_reason(e)}") from e
         old_dir = turbine_folder / DISCARDED_DIR / "ID_anteriores"
         for old in list_jpegs(id_dir):
             if old == dst and same:
                 continue
-            old_dir.mkdir(parents=True, exist_ok=True)
-            os.replace(old, _free_name(old_dir, old.name))
-    _copy(photo, dst)
+            _move(old, _free_name(old_dir, old.name))
+        if not same:
+            try:
+                os.replace(tmp, dst)
+            except OSError as e:
+                raise SourceError(f"No se pudo copiar «{photo.name}»: {_reason(e)}") from e
+    except OSError as e:
+        raise SourceError(f"No se pudo copiar «{photo.name}»: {_reason(e)}") from e
+    finally:
+        tmp.unlink(missing_ok=True)
+    _drop_missing_id_warning(turbine_folder)
     return dst
+
+
+def _drop_missing_id_warning(turbine_folder: Path) -> None:
+    """Quita el aviso de foto de identificación ausente del archivo de la inspección, si existe."""
+    path = turbine_folder / SIDECAR
+    if not path.is_file():
+        return
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        warns = data.get("warnings")
+        if isinstance(warns, list) and MISSING_ID_WARNING in warns:
+            data["warnings"] = [w for w in warns if w != MISSING_ID_WARNING]
+            write_json_atomic(path, data)
+    except (OSError, ValueError, AttributeError) as e:
+        raise SourceError(f"No se pudo actualizar {SIDECAR}: {e}") from e
 
 
 def has_id_photo(turbine_folder: Path) -> bool:
@@ -176,6 +224,20 @@ def organize_nexus(flights: NexusFlights, card_folders: list[Path], json_paths: 
     kept, superseded, _unmentioned, match_warnings = match_files(flights, card_folders)
     warnings = list(flights.warnings) + list(match_warnings)
 
+    claimed: dict[Path, Path] = {}             # destino -> origen que lo ocupa
+    renamed: list[str] = []
+
+    def claim(src: Path, dst: Path) -> Path:
+        """Destino libre para `src`: si otro origen ya ocupa el nombre, se le añade `_1`, `_2`…"""
+        n, cand = 0, dst
+        while cand in claimed and claimed[cand] != src:
+            n += 1
+            cand = dst.with_name(f"{dst.stem}_{n}{dst.suffix}")
+        if cand != dst:
+            renamed.append(f"«{src.name}» → «{cand.name}»")
+        claimed[cand] = src
+        return cand
+
     jobs: list[tuple[Path, Path]] = []        # (origen, destino)
     planned: dict[int, tuple[PlannedShot, Path]] = {}
     per_face: dict[tuple[str, str], list[PlannedShot]] = defaultdict(list)
@@ -183,21 +245,43 @@ def organize_nexus(flights: NexusFlights, card_folders: list[Path], json_paths: 
         if s.blade in BLADES and s.face in FACES and s.seq in kept:
             per_face[(s.blade, s.face)].append(s)
     for (blade, face), shots in per_face.items():
-        for s in shots:
+        for s in sorted(shots, key=lambda p: p.seq):
             src = kept[s.seq]
-            dst = folder / blade / FACE_FILE_NAMES[face] / src.name
+            dst = claim(src, folder / blade / FACE_FILE_NAMES[face] / src.name)
             jobs.append((src, dst))
             planned[s.seq] = (s, dst)
-    for s in flights.superseded:
+    n_kept = len(jobs)
+    for s in sorted(flights.superseded, key=lambda p: (p.flight, p.seq)):
         src = superseded.get(s.seq * 1000 + s.flight)
         if src is not None and s.face in FACE_FILE_NAMES:
-            jobs.append((src, folder / DISCARDED_DIR / f"{s.blade}_{FACE_FILE_NAMES[s.face]}_vuelo{s.flight}" / src.name))
-    jobs += [(Path(j), folder / Path(j).name) for j in json_paths]
+            sub = folder / DISCARDED_DIR / f"{s.blade}_{FACE_FILE_NAMES[s.face]}_vuelo{s.flight}"
+            jobs.append((src, claim(src, sub / src.name)))
+    for j in json_paths:
+        j = Path(j)
+        jobs.append((j, claim(j, folder / j.name)))
+    if renamed:
+        warnings.append("Había nombres de archivo repetidos; se renombran: " + ", ".join(renamed) + ".")
 
+    # Las pasadas sustituidas se mueven antes de copiar las vigentes (pueden compartir nombre).
+    jobs = jobs[n_kept:] + jobs[:n_kept]
+    discard_names = {FACE_FILE_NAMES[f] for f in FACES}
     total = max(len(jobs), 1)
     for i, (src, dst) in enumerate(jobs):
         check_cancel()
         progress(f"Copiando {src.name}", 0.7 * i / total)
+        if DISCARDED_DIR in dst.relative_to(folder).parts[:1] and not dst.exists():
+            # Reimportación: una pasada ya copiada a la carpeta de la pala que un vuelo posterior sustituye
+            # se mueve (no se borra) a `_descartadas`.
+            blade_part, _, rest = dst.parent.name.partition("_")
+            face_part = rest.rsplit("_vuelo", 1)[0]
+            old = folder / blade_part / face_part / src.name
+            try:
+                movable = (face_part in discard_names and old.is_file() and old.stat().st_size == src.stat().st_size)
+            except OSError:
+                movable = False
+            if movable:
+                _move(old, dst)
+                continue
         _copy(src, dst)
 
     # Hora EXIF de las fotos copiadas: un desfase por vuelo y comprobación por foto.
@@ -248,12 +332,14 @@ def save_sidecar(inspection: SingleStopInspection) -> Path:
                    "root_m": s.root_m, "doubtful": s.doubtful} for s in inspection.shots],
     }
     path = folder / SIDECAR
-    write_json_atomic(path, data)
+    try:
+        write_json_atomic(path, data)
+    except OSError as e:
+        raise SourceError(f"No se pudo escribir {SIDECAR}: {_reason(e)}") from e
     return path
 
 
 def _read_sidecar(folder: Path, path: Path) -> SingleStopInspection:
-    import json
     bad = SourceError(f"El archivo {SIDECAR} de la carpeta está dañado. Importa de nuevo la inspección.")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -265,6 +351,8 @@ def _read_sidecar(folder: Path, path: Path) -> SingleStopInspection:
     shots: list[Shot] = []
     try:
         for d in data["shots"]:
+            if Path(d["file"]).is_absolute() or str(d["file"]).startswith(("/", "\\")):
+                raise SourceError(f"El archivo {SIDECAR} tiene una ruta absoluta: {d['file']}.")
             p = (folder / d["file"]).resolve()
             if root not in p.parents:
                 raise SourceError(f"El archivo {SIDECAR} apunta a una foto fuera de la carpeta: {d['file']}.")
@@ -286,5 +374,8 @@ def load_inspection(turbine_folder: Path) -> SingleStopInspection:
     folder = Path(turbine_folder)
     sidecar = folder / SIDECAR
     if sidecar.is_file():
-        return _read_sidecar(folder, sidecar)
+        insp = _read_sidecar(folder, sidecar)
+        if has_id_photo(folder):
+            insp.warnings = [w for w in insp.warnings if w != MISSING_ID_WARNING]
+        return insp
     return load_excel_folder(folder)

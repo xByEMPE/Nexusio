@@ -272,3 +272,131 @@ def test_set_id_photo_same_photo_again_is_a_noop(tmp_path):
     set_id_photo(folder, a)
     assert out.stat().st_mtime == 1_000_000_000
     assert not (folder / DISCARDED_DIR).exists()
+
+
+def test_same_photo_name_from_two_cards_is_renamed_not_overwritten(tmp_path):
+    j = write(tmp_path, "1.json", flight_json(1, "F1", [("A", "LE", 2)], 1))
+    flights = read_flights([j])
+    c1, c2 = tmp_path / "DCIM" / "F1a", tmp_path / "DCIM" / "F1b"
+    c1.mkdir(parents=True)
+    c2.mkdir()
+    # misma carpeta del JSON en ambas tarjetas: la foto 1 está en la primera y la 2 en la segunda con el mismo nombre
+    (c1 / "DJI_20261215101500_0001_V.JPG").write_bytes(b"one")
+    (c2 / "DJI_20261215101500_0002_V.JPG").write_bytes(b"two")
+    # fuerza la colisión: ambos orígenes distintos con el mismo nombre de destino
+    from nexus_desktop.singlestop import organize as org
+    real = org.match_files
+
+    def fake(fl, cards):
+        kept, sup, un, w = real(fl, cards)
+        other = tmp_path / "otra" / "DJI_20261215101500_0001_V.JPG"
+        other.parent.mkdir(exist_ok=True)
+        other.write_bytes(b"different-content")
+        kept[2] = other
+        return kept, sup, un, w
+    org.match_files = fake
+    try:
+        insp = _run(tmp_path, flights, [c1, c2], [j])
+        again = _run(tmp_path, flights, [c1, c2], [j])
+    finally:
+        org.match_files = real
+    paths = [s.path for s in insp.face("A", "LE")]
+    assert len({p.name for p in paths}) == 2 and paths[1].name == "DJI_20261215101500_0001_V_1.JPG"
+    assert paths[0].read_bytes() == b"one" and paths[1].read_bytes() == b"different-content"
+    assert any("_V_1.JPG" in w for w in insp.warnings)
+    assert [s.path for s in again.face("A", "LE")] == paths          # reimportación idempotente
+    assert len(list(insp.folder.rglob("*.JPG"))) == 2
+
+
+def test_json_files_with_the_same_name_are_renamed(tmp_path):
+    flights, cards, _ = _setup(tmp_path)
+    a, b = tmp_path / "x" / "r.json", tmp_path / "y" / "r.json"
+    a.parent.mkdir()
+    b.parent.mkdir()
+    a.write_text("{\"a\": 1}", encoding="utf-8")
+    b.write_text("{\"b\": 2222}", encoding="utf-8")
+    insp = _run(tmp_path, flights, cards, [a, b])
+    assert (insp.folder / "r.json").read_text(encoding="utf-8") == "{\"a\": 1}"
+    assert (insp.folder / "r_1.json").read_text(encoding="utf-8") == "{\"b\": 2222}"
+    assert any("r_1.json" in w for w in insp.warnings)
+
+
+def test_copy_failure_is_a_spanish_source_error(tmp_path, monkeypatch):
+    flights, cards, jsons = _setup(tmp_path)
+
+    def boom(src, dst, **kw):
+        raise OSError(28, "No queda espacio en el dispositivo")
+    monkeypatch.setattr("shutil.copy2", boom)
+    with pytest.raises(SourceError) as e:
+        _run(tmp_path, flights, cards, jsons)
+    assert str(e.value).startswith("No se pudo copiar «") and "No queda espacio" in str(e.value)
+    assert isinstance(e.value.__cause__, OSError)
+    assert not list((tmp_path / "out").rglob("*.tmp"))
+
+
+def test_set_id_photo_failed_copy_leaves_the_folder_as_it_was(tmp_path, monkeypatch):
+    folder = tmp_path / "T01"
+    folder.mkdir()
+    a, b = tmp_path / "a.JPG", tmp_path / "b.JPG"
+    a.write_bytes(b"first")
+    b.write_bytes(b"second")
+    set_id_photo(folder, a)
+
+    def boom(src, dst, **kw):
+        raise OSError(13, "Acceso denegado")
+    monkeypatch.setattr("shutil.copy2", boom)
+    with pytest.raises(SourceError, match="Acceso denegado"):
+        set_id_photo(folder, b)
+    assert [p.name for p in (folder / "T01_ID").iterdir()] == ["a.JPG"]
+    assert not (folder / DISCARDED_DIR).exists()
+
+
+def test_set_id_photo_drops_the_missing_id_warning_from_the_sidecar(tmp_path):
+    flights, cards, jsons = _setup(tmp_path)
+    insp = _run(tmp_path, flights, cards, jsons)
+    assert any("Falta la foto de identificación" in w for w in load_inspection(insp.folder).warnings)
+    mine = tmp_path / "id.jpg"
+    mine.write_bytes(b"id")
+    set_id_photo(insp.folder, mine)
+    assert not any("identificación" in w for w in load_inspection(insp.folder).warnings)
+    import json
+    assert not any("identificación" in w for w in json.loads((insp.folder / SIDECAR).read_text("utf-8"))["warnings"])
+
+
+def test_reimport_after_a_later_flight_moves_superseded_photos_out_of_the_blade_folder(tmp_path):
+    j1 = write(tmp_path, "1.json", flight_json(1, "F1", [("A", "SS", [1, 2])], 1))
+    c1 = _card(tmp_path, "100_F1", (1, 2))
+    first = _run(tmp_path, read_flights([j1]), [c1], [j1])
+    old = [s.path for s in first.face("A", "SS")]
+    assert len(scan_wtg(first.folder).blades["A"]["SS"]) == 2
+    j2 = write(tmp_path, "2.json", flight_json(2, "F2", [("A", "SS", [1, 2, 3])], 1, previous=[1]))
+    c2 = tmp_path / "DCIM" / "101_F2"
+    c2.mkdir()
+    for n in (1, 2, 3):
+        (c2 / f"DJI_20261215101500_{n:04d}_V.JPG").write_bytes(b"\xff\xd8fligh%d\xff\xd9" % n)
+    second = _run(tmp_path, read_flights([j1, j2]), [c1, c2], [j1, j2])
+    dis = second.folder / DISCARDED_DIR / "A_SuctionSide_vuelo1"
+    assert sorted(p.name for p in dis.iterdir()) == [p.name for p in old]
+    assert all(p.read_bytes().startswith(b"\xff\xd8photo") for p in dis.iterdir())   # lo movido es el vuelo 1
+    scanned = scan_wtg(second.folder).blades["A"]["SS"]
+    assert len(scanned) == 3 and all(b"fligh" in p.read_bytes() for p in scanned)   # mismo nombre y tamaño que el vuelo 1
+
+
+def test_sidecar_with_absolute_path_is_rejected(tmp_path):
+    flights, cards, jsons = _setup(tmp_path)
+    insp = _run(tmp_path, flights, cards, jsons)
+    path = save_sidecar(insp)
+    import json
+    data = json.loads(path.read_text("utf-8"))
+    data["shots"][0]["file"] = str(insp.shots[0].path.resolve())      # existe y está dentro, pero es absoluta
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(SourceError, match="absoluta"):
+        load_inspection(insp.folder)
+
+
+def test_photo_without_exif_time_is_not_doubtful(tmp_path):
+    flights, cards, jsons = _setup(tmp_path)
+    insp = _run(tmp_path, flights, cards, jsons, reader=_exif(skip={2}))
+    assert all(s.doubtful is None for s in insp.shots)
+    insp = _run(tmp_path, flights, cards, jsons, reader=lambda paths, exiftool, cancel=None: {})
+    assert all(s.doubtful is None for s in insp.shots)
