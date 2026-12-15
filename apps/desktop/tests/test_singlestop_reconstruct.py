@@ -1,0 +1,342 @@
+"""Pruebas de la reconstrucción Single Stop: todas las caras -> SectionResult (escena sintética)."""
+import hashlib
+import json
+import math
+import threading
+from dataclasses import replace
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+
+from nexus_desktop.domain.reconstruction import load_image
+from nexus_desktop.singlestop.geometry import EARTH_RADIUS_M, root_distances_from_path
+from nexus_desktop.singlestop.model import (
+    DIST_MEASURED, DIST_PLANNED, SOURCE_EXCEL, SOURCE_NEXUS, Shot, SingleStopInspection,
+)
+from nexus_desktop.singlestop.reconstruct import reconstruct_single_stop
+from tests.singlestop_helpers import SCENE, VIEW_H, VIEW_W, views
+
+EXIFTOOL = Path("exiftool.exe")       # el lector de EXIF es falso: nunca se ejecuta
+L = 82.0
+FOCAL, F35 = 8.8, 24.0
+SENSOR = FOCAL * 36 / F35             # 13,2 mm
+DIST = 10.0
+LAT0, LON0, ALT0 = 40.0, -3.0, 60.0
+M_PER_PX = DIST * SENSOR / (VIEW_W * FOCAL)   # metros de pala por píxel de la vista (0,0375)
+NO_POSITION = "No se pudo unir {}/{}: las fotos no traen posición suficiente."
+EXCEL_WARNING = "Posición en la pala estimada con el recorrido del dron (sin dato de la app)."
+
+
+def write_jpg(path: Path, img: np.ndarray) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 95])
+    assert ok
+    buf.tofile(str(path))
+
+
+def make_face(folder: Path, blade: str, face: str, n=6, step=200, angle=0.0, root0=10.0,
+              upscale=1, with_root=True) -> list[Shot]:
+    """Fotos reales de una cara a lo largo de la pala sintética, con la posición del dron que las explica.
+
+    La cámara mira al norte con el gimbal horizontal: derecha = este, arriba = altitud. LE/TE van de la
+    raíz a la punta; PS/SS, de la punta a la raíz (mismas vistas en orden inverso).
+    """
+    imgs, off = views(SCENE, angle, step, n)
+    items = []
+    for i, (img, (ox, oy)) in enumerate(zip(imgs, off)):
+        east, up = ox * M_PER_PX, -oy * M_PER_PX
+        lon = LON0 + math.degrees(east / (EARTH_RADIUS_M * math.cos(math.radians(LAT0))))
+        if upscale != 1:
+            img = cv2.resize(img, (VIEW_W * upscale, VIEW_H * upscale), interpolation=cv2.INTER_CUBIC)
+        items.append((img, lon, ALT0 + up, root0 + step * i * M_PER_PX))
+    if face in ("PS", "SS"):
+        items.reverse()
+    shots = []
+    for order, (img, lon, alt, root_m) in enumerate(items):
+        path = folder / blade / face / f"DJI_{blade}{face}_{order:04d}.JPG"
+        write_jpg(path, img)
+        shots.append(Shot(path=path, blade=blade, face=face, order=order, lat=LAT0, lon=lon, alt_m=alt,
+                          yaw_deg=0.0, pitch_deg=0.0, distance_m=DIST, distance_kind=DIST_MEASURED,
+                          root_m=root_m if with_root else None))
+    return shots
+
+
+def inspection(folder: Path, shots: list[Shot], source=SOURCE_NEXUS) -> SingleStopInspection:
+    return SingleStopInspection(folder=folder, source=source, turbine="T01", blade_length_m=L, shots=shots)
+
+
+def fake_exif(width=VIEW_W, f35=F35, model="FC6510", extra=None):
+    """Lector de EXIF falso con la firma de `read_exif_batch`."""
+    calls = []
+
+    def reader(paths, exiftool, cancel=None):
+        calls.append(list(paths))
+        meta = {"FocalLength": FOCAL, "Model": model, "ImageWidth": width, "ImageHeight": width * 3 // 4}
+        if f35 is not None:
+            meta["FocalLengthIn35mmFormat"] = f35
+        meta.update(extra or {})
+        return {Path(p): dict(meta) for p in paths}
+
+    reader.calls = calls
+    return reader
+
+
+def run(insp, out, progress=None, cancel=None, **kw):
+    kw.setdefault("exif_reader", fake_exif())
+    return reconstruct_single_stop(insp, L, None, EXIFTOOL, out, progress or (lambda *_: None),
+                                   cancel or threading.Event(), **kw)
+
+
+@pytest.fixture
+def wtg(tmp_path):
+    return tmp_path / "T 01"
+
+
+def test_returns_one_section_per_face_with_strip_and_calibration(tmp_path, wtg):
+    insp = inspection(wtg, make_face(wtg, "A", "LE") + make_face(wtg, "A", "PS", angle=20.0))
+    res = run(insp, tmp_path / "out")
+    assert [(s.blade, s.face) for s in res] == [("A", "LE"), ("A", "PS")]
+    s = res[0]
+    assert s.strip_path.is_file() and (s.blade, s.face) == ("A", "LE")
+    assert s.strip_path == tmp_path / "out" / "T01_img_stitched" / "T01_A_LeadingEdge.jpg"
+    img = load_image(s.strip_path)
+    assert img.shape[:2] == (s.height_px, s.width_px)
+    for s in res:
+        cal = s.calibration
+        assert set(cal) == {"tip_row_px", "root_row_px", "blade_length_m", "mm_per_px", "root_at_top"}
+        assert isinstance(cal["tip_row_px"], int) and isinstance(cal["root_row_px"], int)
+        assert 0 <= cal["tip_row_px"] < cal["root_row_px"] < s.height_px and cal["root_at_top"] is False
+        assert cal["blade_length_m"] == L
+        assert (cal["root_row_px"] - cal["tip_row_px"]) * cal["mm_per_px"] / 1000 == pytest.approx(82.0, rel=0.01)
+        # 7,5 m de pala entre fotos y 200 px de tira: la escala viene de la geometría
+        assert cal["mm_per_px"] == pytest.approx(37.5, rel=0.02)
+    assert [s.direction for s in res] == ["root_to_tip", "tip_to_root"]
+    summary = json.loads((tmp_path / "out" / "T01_reconstruction.json").read_text(encoding="utf-8"))
+    assert summary["method"] == "single_stop" and summary["version"] == 1 and summary["blade_length_m"] == L
+    assert [(x["blade"], x["face"], x["strip"]) for x in summary["sections"]] == \
+        [("A", "LE", "T01_A_LeadingEdge.jpg"), ("A", "PS", "T01_A_PressureSide.jpg")]
+    assert summary["sections"][0]["calibration"] == res[0].calibration
+
+
+def test_strip_scale_uses_the_reduced_photo_width(tmp_path, wtg):
+    # fotos de 1600×1200: se reducen a 800×600 para unir; la focal en píxeles es la de 800
+    insp = inspection(wtg, make_face(wtg, "A", "LE", upscale=4))
+    s = run(insp, tmp_path / "out", exif_reader=fake_exif(width=1600))[0]
+    cal = s.calibration
+    f_px_small = 800 * FOCAL / SENSOR
+    assert cal["mm_per_px"] == pytest.approx(1000 * DIST / f_px_small, rel=0.02)          # 18,75
+    assert (cal["root_row_px"] - cal["tip_row_px"]) * cal["mm_per_px"] / 1000 == pytest.approx(82.0, rel=0.01)
+    ys = [c["center_y_global"] for c in s.chord["image_centers"]]
+    assert np.diff(ys) == pytest.approx([-400.0] * 5, abs=3)    # 200 px de la vista = 400 de la reducida
+    assert not any("ajuste fino" in w for w in s.warnings)        # la geometría cuadra con la imagen
+    # el GSD de cada foto es el de la foto original (1600 px)
+    assert s.photos[0].gsd_mm_px == pytest.approx(DIST * 1000 * SENSOR / (FOCAL * 1600))
+
+
+def test_strip_is_padded_when_photos_do_not_reach_root_or_tip(tmp_path, wtg):
+    shots = make_face(wtg, "A", "LE")
+    shots = [replace(s, root_m=10.0 + 12.0 * i) for i, s in enumerate(shots)]   # 10 → 70 m
+    s = run(inspection(wtg, shots), tmp_path / "out")[0]
+    cal = s.calibration
+    assert cal["mm_per_px"] == pytest.approx(60.0, rel=0.02)            # 12 m cada 200 px
+    unpadded = 5 * 200 + VIEW_H
+    assert s.height_px > unpadded + 40
+    assert 0 <= cal["tip_row_px"] <= 2 and s.height_px - 3 <= cal["root_row_px"] < s.height_px
+    img = load_image(s.strip_path)
+    assert img[:cal["tip_row_px"] + 40].max() < 30 and img[-15:].max() < 30   # filas añadidas, negras
+    top = s.chord["image_centers"][-1]["center_y_global"]
+    assert top - cal["tip_row_px"] == pytest.approx(12_000 / 60, abs=3)        # la punta, 12 m por encima
+
+
+def test_reduced_strip_keeps_calibration_and_chord_consistent(tmp_path, wtg, monkeypatch):
+    # tira más alta que el límite: clamp_strip la reduce; calibración en la tira guardada,
+    # cuerda en la tira sin reducir con scale_to_strip (como en Standard)
+    monkeypatch.setattr("nexus_desktop.domain.reconstruction.MAX_STRIP_SIDE", 1000)
+    s = run(inspection(wtg, make_face(wtg, "A", "LE")), tmp_path / "out")[0]
+    factor = s.chord["scale_to_strip"]
+    assert factor < 1 and s.height_px <= 1000
+    cal = s.calibration
+    assert cal["mm_per_px"] == pytest.approx(37.5 / factor, rel=0.02)
+    assert (cal["root_row_px"] - cal["tip_row_px"]) * cal["mm_per_px"] / 1000 == pytest.approx(82.0, rel=0.01)
+    assert s.chord["chord_end_root"]["y"] * factor == pytest.approx(cal["root_row_px"], abs=1)
+    ys = [c["center_y_global"] * factor for c in s.chord["image_centers"]]
+    assert np.diff(ys) == pytest.approx([-200.0 * factor] * 5, abs=2)
+
+
+def test_radius_and_estimated_gsd_per_photo(tmp_path, wtg):
+    shots = make_face(wtg, "A", "LE")
+    shots[0] = replace(shots[0], root_m=-1.5)
+    shots[3] = replace(shots[3], distance_m=None)
+    s = run(inspection(wtg, shots), tmp_path / "out")[0]
+    assert [p.path for p in s.photos] == [x.path for x in shots]
+    assert s.photos[0].radius_m == 0.0
+    assert [p.radius_m for p in s.photos[1:]] == pytest.approx([x.root_m for x in shots[1:]])
+    for i, p in enumerate(s.photos):
+        if i == 3:
+            assert p.gsd_mm_px is None and p.gsd_source is None and not p.gsd_estimated
+            continue
+        assert p.gsd_estimated is True and p.gsd_source == "mosaic_calibration" and p.gsd_confidence == "low"
+        assert p.gsd_mm_px == pytest.approx(DIST * 1000 * SENSOR / (FOCAL * VIEW_W))
+
+
+def test_radius_is_capped_at_blade_length(tmp_path, wtg):
+    shots = make_face(wtg, "A", "LE")
+    shots[-1] = replace(shots[-1], root_m=85.0)
+    s = run(inspection(wtg, shots), tmp_path / "out")[0]
+    assert s.photos[-1].radius_m == L
+
+
+def test_exif_laser_gsd_wins_over_flight_data(tmp_path, wtg):
+    insp = inspection(wtg, make_face(wtg, "A", "LE"))
+    reader = fake_exif(extra={"LRFTargetDistance": 9.0, "CalibratedFocalLength": 3000.0})
+    s = run(insp, tmp_path / "out", exif_reader=reader)[0]
+    for p in s.photos:
+        assert p.gsd_source == "lrf" and p.gsd_confidence == "high" and p.gsd_estimated is False
+        assert p.gsd_mm_px == pytest.approx(3.0)
+
+
+def test_chord_has_what_verification_reads(tmp_path, wtg):
+    shots = make_face(wtg, "A", "LE")
+    s = run(inspection(wtg, shots), tmp_path / "out")[0]
+    assert set(s.chord) >= {"photos", "image_centers", "scale_to_strip"}
+    assert s.chord["image_centers"][0].keys() >= {"center_y_global"}
+    assert s.chord["photos"] == [x.path.name for x in shots]
+    centers = s.chord["image_centers"]
+    assert [c["index"] for c in centers] == list(range(len(shots)))
+    ys = [c["center_y_global"] * s.chord["scale_to_strip"] for c in centers]
+    assert ys == sorted(ys, reverse=True)                       # la raíz abajo, la punta arriba
+    assert all(0 <= y < s.height_px for y in ys)
+    assert np.diff(ys) == pytest.approx([-200.0] * 5, abs=2)
+    assert all(0 <= c["center_x_global"] < s.width_px for c in centers)
+    assert s.chord["scale_to_strip"] == 1.0
+    assert s.chord["chord_start_tip"]["y"] == pytest.approx(s.calibration["tip_row_px"], abs=1)
+    assert s.chord["chord_end_root"]["y"] == pytest.approx(s.calibration["root_row_px"], abs=1)
+    assert set(s.chord["chord_start_tip"]) == {"x", "y"} == set(s.chord["chord_end_root"])
+
+
+@pytest.mark.parametrize("broken", ["no_position", "same_position"])
+def test_face_without_positions_is_skipped_with_warning(tmp_path, wtg, broken):
+    good = make_face(wtg, "A", "LE")
+    bad = make_face(wtg, "A", "TE")
+    if broken == "no_position":
+        bad = [replace(s, lat=None, lon=None, alt_m=None) for s in bad]
+    else:   # GPS a cero: todas en el mismo punto
+        bad = [replace(s, lat=0.0, lon=0.0, alt_m=0.0) for s in bad]
+    messages = []
+    res = run(inspection(wtg, good + bad + make_face(wtg, "B", "LE")), tmp_path / "out",
+              progress=lambda m, f: messages.append(m))
+    assert [(s.blade, s.face) for s in res] == [("A", "LE"), ("B", "LE")]
+    assert NO_POSITION.format("A", "TE") in messages
+    assert not (tmp_path / "out" / "T01_img_stitched" / "T01_A_TrailingEdge.jpg").exists()
+
+
+def test_excel_origin_estimates_root_distance_and_warns(tmp_path, wtg):
+    shots = make_face(wtg, "A", "LE", with_root=False)
+    messages = []
+    s = run(inspection(wtg, shots, source=SOURCE_EXCEL), tmp_path / "out",
+            progress=lambda m, f: messages.append(m))[0]
+    assert EXCEL_WARNING in s.warnings and EXCEL_WARNING in messages
+    expected = root_distances_from_path(shots, L, root_to_tip=True)
+    assert [p.radius_m for p in s.photos] == pytest.approx([min(max(r, 0.0), L) for r in expected])
+    assert expected[0] < expected[-1]
+    cal = s.calibration
+    assert (cal["root_row_px"] - cal["tip_row_px"]) * cal["mm_per_px"] / 1000 == pytest.approx(82.0, rel=0.01)
+
+
+def test_doubtful_and_planned_distance_become_section_warnings(tmp_path, wtg):
+    shots = make_face(wtg, "A", "LE")
+    shots[2] = replace(shots[2], doubtful="a 4,2 m de su posición planificada")
+    shots[4] = replace(shots[4], distance_kind=DIST_PLANNED)
+    messages = []
+    s = run(inspection(wtg, shots), tmp_path / "out", progress=lambda m, f: messages.append(m))[0]
+    doubtful = [w for w in s.warnings if shots[2].path.name in w]
+    assert len(doubtful) == 1 and "a 4,2 m de su posición planificada" in doubtful[0]
+    planned = [w for w in s.warnings if "plan" in w and "1 foto" in w]
+    assert len(planned) == 1
+    assert doubtful[0] in messages and planned[0] in messages
+
+
+def test_unreadable_photo_is_left_out_with_warning(tmp_path, wtg):
+    shots = make_face(wtg, "A", "LE")
+    shots[2].path.write_bytes(b"no es un jpg")
+    s = run(inspection(wtg, shots), tmp_path / "out")[0]
+    assert shots[2].path.name not in s.chord["photos"] and len(s.chord["photos"]) == 5
+    assert any(shots[2].path.name in w for w in s.warnings)
+    assert len(s.photos) == 6
+
+
+def test_face_with_less_than_two_readable_photos_is_skipped(tmp_path, wtg):
+    shots = make_face(wtg, "A", "LE", n=2)
+    shots[0].path.write_bytes(b"")
+    messages = []
+    res = run(inspection(wtg, shots + make_face(wtg, "A", "TE")), tmp_path / "out",
+              progress=lambda m, f: messages.append(m))
+    assert [(s.blade, s.face) for s in res] == [("A", "TE")]
+    assert any("A/LE" in m and "2 fotos" in m for m in messages)
+
+
+def test_p1_without_35mm_focal_uses_its_sensor(tmp_path, wtg):
+    insp = inspection(wtg, make_face(wtg, "A", "LE"))
+    s = run(insp, tmp_path / "out", fine=False, exif_reader=fake_exif(f35=None, model="ZenmuseP1"))[0]
+    assert s.calibration["mm_per_px"] == pytest.approx(1000 * DIST * 35.9 / (VIEW_W * FOCAL), rel=0.01)
+
+
+def test_unknown_sensor_skips_the_face(tmp_path, wtg):
+    insp = inspection(wtg, make_face(wtg, "A", "LE"))
+    messages = []
+    res = run(insp, tmp_path / "out", progress=lambda m, f: messages.append(m),
+              exif_reader=fake_exif(f35=None, model="FC3411"))
+    assert res == []
+    assert any("A/LE" in m and "sensor" in m for m in messages)
+
+
+def test_segmenter_masks_crop_the_strip_to_the_blade(tmp_path, wtg):
+    class FakeSegmenter:
+        def predict(self, img):
+            mask = np.zeros(img.shape[:2], np.uint8)
+            mask[:, 100:300] = 255           # la pala de la escena en cada vista a 0°
+            return mask
+
+    insp = inspection(wtg, make_face(wtg, "A", "LE"))
+    s = reconstruct_single_stop(insp, L, FakeSegmenter(), EXIFTOOL, tmp_path / "out", lambda *_: None,
+                                threading.Event(), exif_reader=fake_exif())[0]
+    assert abs(s.width_px - 260) <= 4
+
+
+def test_only_one_face_and_excluded_photos(tmp_path, wtg):
+    le = make_face(wtg, "A", "LE")
+    insp = inspection(wtg, le + make_face(wtg, "A", "TE"))
+    res = run(insp, tmp_path / "out", only=("A", "LE"), excluded=frozenset({le[2].path}))
+    assert [(s.blade, s.face) for s in res] == [("A", "LE")]
+    s = res[0]
+    assert le[2].path.name not in s.chord["photos"] and len(s.chord["photos"]) == 5
+    assert [p.path for p in s.photos] == [x.path for x in le]
+    assert s.photos[2].radius_m == pytest.approx(le[2].root_m)
+    assert not (tmp_path / "out" / "T01_reconstruction.json").exists()
+
+
+def test_cancel_returns_what_is_done(tmp_path, wtg):
+    insp = inspection(wtg, make_face(wtg, "A", "LE") + make_face(wtg, "A", "TE"))
+    cancel = threading.Event()
+
+    def progress(message, fraction):
+        if message.startswith("Tira guardada"):
+            cancel.set()
+
+    res = run(insp, tmp_path / "out", progress=progress, cancel=cancel)
+    assert [(s.blade, s.face) for s in res] == [("A", "LE")]
+
+
+def test_cancel_before_start_returns_nothing(tmp_path, wtg):
+    cancel = threading.Event()
+    cancel.set()
+    assert run(inspection(wtg, make_face(wtg, "A", "LE")), tmp_path / "out", cancel=cancel) == []
+
+
+def test_original_photos_are_untouched(tmp_path, wtg):
+    shots = make_face(wtg, "A", "LE") + make_face(wtg, "A", "SS", angle=-15.0)
+    before = {s.path: hashlib.sha256(s.path.read_bytes()).hexdigest() for s in shots}
+    run(inspection(wtg, shots), tmp_path / "out")
+    assert {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in before} == before
