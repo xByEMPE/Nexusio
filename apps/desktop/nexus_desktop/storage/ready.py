@@ -24,11 +24,14 @@ from nexus_desktop import config
 from nexus_desktop.storage import jsonio, pending
 from nexus_desktop.domain.reconstruction import PhotoResult, SectionResult
 from nexus_desktop.domain.wtg_folder import BLADES, FACES, scan_wtg
+from nexus_desktop.singlestop.model import METHOD_SINGLE_STOP, METHOD_STANDARD
 
 log = logging.getLogger(__name__)
 
-VERSION = 2            # 2: por foto gsd_source / gsd_confidence / gsd_estimated (GSD estimado)
-SUPPORTED_VERSIONS = (1, VERSION)  # la 1 (sin esos campos) se sigue leyendo
+VERSION = 3            # 2: por foto gsd_source / gsd_confidence / gsd_estimated; 3: method / source
+SUPPORTED_VERSIONS = (1, 2, 3)  # la 1 y la 2 (sin method) se siguen leyendo como Standard
+METHODS = (METHOD_STANDARD, METHOD_SINGLE_STOP)
+NO_ID_PHOTO = ("Falta la foto de identificación de la turbina. Elígela en la pantalla de importar.")
 GSD_SOURCES = ("lrf", "altitude", "focus", "mosaic_calibration")
 GSD_CONFIDENCES = ("high", "medium", "low")
 FILE_SUFFIX = "_inspeccion_lista.json"
@@ -80,6 +83,8 @@ class ReadyInspection:
     blade_length_m: float
     sections: list[SectionResult]
     wtg: object  # WtgFolder leída de nuevo de la carpeta
+    method: str = METHOD_STANDARD
+    source: str | None = None  # origen Single Stop (nexus_app / excel_folder); None en Standard
 
     def to_state(self):
         """AppState con lo necesario para subir (sin proyecto ni turbina: salen de la jornada)."""
@@ -90,6 +95,7 @@ class ReadyInspection:
         state.turbine_name = self.turbine_name
         state.blade_length_m = self.blade_length_m
         state.sections = list(self.sections)
+        state.method = self.method
         state.strips = {(s.blade, s.face): s.strip_path for s in self.sections}
         return state
 
@@ -145,9 +151,15 @@ def save_ready(state) -> Path:
     """Guarda el estado procesado en la carpeta WTG y devuelve la ruta del archivo."""
     if state.wtg is None or not state.sections or not state.blade_length_m:
         raise ReadyError("No hay una inspección procesada que guardar.")
+    method = getattr(state, "method", METHOD_STANDARD)
+    if method == METHOD_SINGLE_STOP and state.wtg.id_photo is None:
+        raise ReadyError(NO_ID_PHOTO)
+    single_stop = getattr(state, "single_stop", None)
     folder = Path(state.wtg.path)
     data = {
         "version": VERSION,
+        "method": method,
+        "source": single_stop.source if method == METHOD_SINGLE_STOP and single_stop is not None else None,
         "status": STATUS_READY,
         "app_version": config.VERSION,
         "saved_at": datetime.now().isoformat(timespec="seconds"),
@@ -290,6 +302,8 @@ def load_ready(folder: Path) -> ReadyInspection:
     version = data.get("version")
     if _is_int(version) and version not in SUPPORTED_VERSIONS:
         raise ReadyError(BAD_VERSION.format(version=version))
+    if data.get("method", METHOD_STANDARD) not in METHODS:
+        raise ReadyError(BAD_VERSION.format(version=version))
     try:
         if version not in SUPPORTED_VERSIONS or not isinstance(data.get("turbine_name"), str):
             raise ValueError
@@ -301,6 +315,10 @@ def load_ready(folder: Path) -> ReadyInspection:
         if not isinstance(status, str):
             raise ValueError
         sections = [_parse_section(folder, s) for s in sections_raw]
+        method = data.get("method", METHOD_STANDARD)  # versiones 1 y 2: siempre Standard
+        source = data.get("source")
+        if not (source is None or isinstance(source, str)):
+            raise ValueError
     except ValueError:
         raise ReadyError(CORRUPT.format(name=path.name)) from None
     missing_strips = [s.strip_path for s in sections if not s.strip_path.is_file()]
@@ -321,4 +339,5 @@ def load_ready(folder: Path) -> ReadyInspection:
         if current is not None and sorted(map(str, current)) == sorted(map(str, saved)):
             wtg.blades[s.blade][s.face] = saved
     return ReadyInspection(folder=folder, status=status, turbine_name=data["turbine_name"] or folder.name,
-                           blade_length_m=float(length), sections=sections, wtg=wtg)
+                           blade_length_m=float(length), sections=sections, wtg=wtg,
+                           method=method, source=source)

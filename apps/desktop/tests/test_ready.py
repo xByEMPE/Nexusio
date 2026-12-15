@@ -70,7 +70,7 @@ def test_calibration_is_stored_in_original_strip_pixels(tmp_path):
     state = make_state(tmp_path)
     path = ready.save_ready(state)
     data = json.loads(path.read_text(encoding="utf-8"))
-    assert data["version"] == 2 and data["status"] == "ready"
+    assert data["version"] == 3 and data["status"] == "ready"
     assert data["turbine_name"] == "WTG 25" and data["blade_length_m"] == 61.5
     for stored, section in zip(data["sections"], state.sections):
         assert stored["calibration"] == section.calibration  # sin pre-escalar
@@ -151,7 +151,7 @@ def test_corrupt_file_gives_clear_spanish_message(tmp_path, content):
 
 
 @pytest.mark.parametrize("change", [
-    lambda d: d.update(version=3),
+    lambda d: d.update(version=4),
     lambda d: d.update(version="1"),
     lambda d: d.pop("version"),
     lambda d: d.update(blade_length_m="61,5"),
@@ -398,3 +398,80 @@ def test_estimated_photo_with_inconsistent_gsd_fields_is_refused(tmp_path, chang
     with pytest.raises(ReadyError) as err:
         ready.load_ready(state.wtg.path)
     assert "Traceback" not in str(err.value) and str(err.value).strip()
+
+
+# --- versión 3: método (Standard / Single Stop) --------------------------------------------
+
+def _single_stop_state(root: Path, source: str = "nexus_app", with_id: bool = True) -> AppState:
+    from nexus_desktop.singlestop.model import METHOD_SINGLE_STOP, SingleStopInspection
+
+    state = make_state(root)
+    state.method = METHOD_SINGLE_STOP
+    state.single_stop = SingleStopInspection(folder=state.wtg.path, source=source, turbine="WTG 25",
+                                             blade_length_m=61.5, shots=[])
+    state.wtg.id_photo = (state.wtg.path / "id.jpg") if with_id else None
+    return state
+
+
+def test_v3_roundtrip_keeps_method_and_source(tmp_path):
+    state = _single_stop_state(tmp_path, source="excel_folder")
+    path = ready.save_ready(state)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["version"] == 3 and data["method"] == "single_stop" and data["source"] == "excel_folder"
+    loaded = ready.load_ready(state.wtg.path)
+    assert loaded.method == "single_stop" and loaded.source == "excel_folder"
+    assert loaded.to_state().method == "single_stop"
+    # Standard: método standard y origen None
+    std = make_state(tmp_path / "std", name="WTG 30")
+    data = json.loads(ready.save_ready(std).read_text(encoding="utf-8"))
+    assert data["method"] == "standard" and data["source"] is None
+    loaded = ready.load_ready(std.wtg.path)
+    assert loaded.method == "standard" and loaded.source is None
+
+
+def test_v2_file_loads_as_standard(tmp_path):
+    state = make_state(tmp_path)
+    ready.save_ready(state)
+
+    def to_v2(d):
+        d["version"] = 2
+        d.pop("method", None)
+        d.pop("source", None)
+
+    rewrite(state.wtg.path, to_v2)
+    loaded = ready.load_ready(state.wtg.path)
+    assert loaded.method == "standard" and loaded.source is None
+    assert loaded.to_state().method == "standard"
+
+
+def test_unknown_method_is_rejected(tmp_path):
+    state = make_state(tmp_path)
+    ready.save_ready(state)
+    rewrite(state.wtg.path, lambda d: d.update(method="otro"))
+    with pytest.raises(ReadyError) as err:
+        ready.load_ready(state.wtg.path)
+    assert "otra versión" in str(err.value)
+
+
+def test_single_stop_without_id_photo_cannot_be_saved(tmp_path):
+    state = _single_stop_state(tmp_path, with_id=False)
+    with pytest.raises(ReadyError) as err:
+        ready.save_ready(state)
+    assert str(err.value) == ("Falta la foto de identificación de la turbina. Elígela en la pantalla "
+                              "de importar.")
+    assert ready.find_file(state.wtg.path) is None
+
+
+def test_standard_without_id_photo_still_saves(tmp_path):
+    state = make_state(tmp_path)
+    state.wtg.id_photo = None
+    assert ready.save_ready(state).is_file()
+
+
+def test_forget_folder_resets_method():
+    from nexus_desktop.singlestop.model import METHOD_SINGLE_STOP, METHOD_STANDARD
+
+    state = AppState()
+    state.method, state.single_stop = METHOD_SINGLE_STOP, object()
+    state.forget_folder()
+    assert state.method == METHOD_STANDARD and state.single_stop is None

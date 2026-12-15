@@ -16,6 +16,7 @@ from nexus_desktop.domain.marking import MarkingState
 from nexus_desktop.domain.wtg_folder import WtgFolder
 from nexus_desktop.nexus.projects import Asset, Project
 from nexus_desktop.nexus.session import Session
+from nexus_desktop.singlestop.model import METHOD_STANDARD, SingleStopInspection
 from nexus_desktop.storage import project_cache
 from nexus_desktop.ui import theme
 from nexus_desktop.ui.screens.base import Screen
@@ -62,12 +63,16 @@ class AppState:
     # Resultado del procesamiento: domain.reconstruction.SectionResult por sección cosida
     # (tira, calibración en píxeles de la tira guardada, radio y GSD de cada foto).
     sections: list = field(default_factory=list)
+    # Método de la inspección (Standard o Single Stop) y, en Single Stop, lo leído de la carpeta.
+    method: str = METHOD_STANDARD
+    single_stop: SingleStopInspection | None = None
 
     def forget_folder(self) -> None:
         """Olvida la carpeta WTG y todo lo calculado sobre ella (marcas, tiras, resultados)."""
         self.wtg, self.marks, self.blade_length_m = None, None, None
         self.turbine_name = ""
         self.strips, self.sections = {}, []
+        self.method, self.single_stop = METHOD_STANDARD, None
         self.asset = None  # la máquina es de la carpeta; el proyecto se conserva para la siguiente
 
     def title_parts(self) -> list[str]:
