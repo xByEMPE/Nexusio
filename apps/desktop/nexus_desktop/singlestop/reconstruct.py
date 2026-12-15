@@ -22,6 +22,7 @@ import os
 import threading
 from pathlib import Path
 
+import cv2
 import numpy as np
 
 from nexus_desktop.domain.exif import num, read_exif_batch
@@ -55,9 +56,9 @@ from nexus_desktop.vision.stitcher import resize_for_processing
 
 log = logging.getLogger(__name__)
 
-FULL_FRAME_WIDTH_MM = 36.0            # ancho del sensor de referencia de FocalLengthIn35mmFormat
+FULL_FRAME_DIAGONAL_MM = 43.2666      # FocalLengthIn35mmFormat se define por la diagonal del formato 35 mm
 P1_SENSOR_WIDTH_MM = 35.9             # cámara P1 sin FocalLengthIn35mmFormat en el EXIF
-MAX_PADDED_ROWS = 4 * MAX_STRIP_SIDE  # más filas que esto: la escala calculada no tiene sentido
+SCALE_TOLERANCE = 2.0                 # escala de la calibración frente a la de la geometría: más, no fiable
 
 NO_MODEL_WARNING = ("Aviso: no se encontró el modelo de segmentación (blade_unet_512.onnx); "
                     "las tiras no se recortan a la banda de la pala.")
@@ -66,8 +67,16 @@ EXCEL_ROOT_WARNING = "Posición en la pala estimada con el recorrido del dron (s
 TOO_FEW = "No se pudo unir {code}: hacen falta al menos 2 fotos legibles en la tira y hay {n}."
 NO_SENSOR = ("No se pudo unir {code}: el EXIF de las fotos no trae la focal ni el tamaño del sensor "
              "de la cámara.")
-BAD_SCALE = ("No se pudo unir {code}: la escala calculada no es fiable (la raíz y la punta quedan "
-             "demasiado lejos de las fotos).")
+INCONSISTENT = ("No se pudo unir {code}: las posiciones de las fotos no son coherentes (la tira mediría "
+                "{extent} px, más que el límite de {limit}).")
+BAD_SCALE = ("No se pudo unir {code}: la escala de los metros a la raíz ({fit} mm/px) no cuadra con la de "
+             "la geometría del vuelo ({geo} mm/px).")
+TOO_TALL = ("No se pudo unir {code}: con la raíz y la punta la tira mediría {rows} filas, más que el "
+            "límite de {limit}.")
+FAILED = ("No se pudo unir {code}: no hay memoria suficiente o falló el procesado de las imágenes "
+          "({error}).")
+EXIF_UNREAD = ("Atención: exiftool no pudo leer {n} de {total} fotos de {code}; sin sus metadatos el GSD "
+               "sale de la distancia del vuelo.")
 UNREADABLE = "No se pudo leer {name}; se omite de la tira de {code}."
 DOUBTFUL = "Foto dudosa en {code}: {name} ({reason})."
 PLANNED = "{n} {noun} de {code} sin distancia medida: se usa la del plan de vuelo."
@@ -84,8 +93,21 @@ def _turbine_name(inspection: SingleStopInspection) -> str:
     return inspection.folder.name.replace(" ", "")
 
 
-def _camera(metas: list[dict | None]) -> tuple[float, float] | None:
-    """(focal mm, ancho del sensor mm) del EXIF de la primera foto legible que trae la focal."""
+def _decimal(value: float) -> str:
+    return f"{value:.2f}".replace(".", ",")
+
+
+def sensor_width_mm(focal_mm: float, focal_35mm: float, width_px: float, height_px: float) -> float:
+    """Ancho del sensor: la focal equivalente da la diagonal; el ancho sale del formato de la foto."""
+    diagonal = focal_mm * FULL_FRAME_DIAGONAL_MM / focal_35mm
+    return diagonal * width_px / math.hypot(width_px, height_px)
+
+
+def _camera(metas: list[dict | None], fallback_size: tuple[int, int]) -> tuple[float, float] | None:
+    """(focal mm, ancho del sensor mm) del EXIF de la primera foto legible que trae la focal.
+
+    `fallback_size` (ancho, alto en px de la foto original) se usa si el EXIF no trae el tamaño.
+    """
     for meta in metas:
         if not meta:
             continue
@@ -94,7 +116,11 @@ def _camera(metas: list[dict | None]) -> tuple[float, float] | None:
             continue
         f35 = num(meta.get("FocalLengthIn35mmFormat"))
         if f35 and f35 > 0:
-            return focal, focal * FULL_FRAME_WIDTH_MM / f35
+            w = num(meta.get("ImageWidth")) or num(meta.get("ExifImageWidth"))
+            h = num(meta.get("ImageHeight")) or num(meta.get("ExifImageHeight"))
+            if not (w and h and w > 0 and h > 0):
+                w, h = fallback_size
+            return focal, sensor_width_mm(focal, f35, w, h)
         if "p1" in str(meta.get("Model") or "").lower():
             return focal, P1_SENSOR_WIDTH_MM
         return None
@@ -142,11 +168,16 @@ def reconstruct_single_stop(inspection: SingleStopInspection, blade_length_m: fl
             break
         progress(f"Procesando pala {blade}, cara {face}…", start)
         try:
-            result = _face(blade, face, inspection.face(blade, face), inspection.source, exif, blade_length_m,
-                           segmenter, out_dir, name, lambda m, f: progress(m, start + span * f), cancel,
-                           fine, excluded)
+            result = _face(blade, face, inspection.face(blade, face), exif, blade_length_m, segmenter,
+                           out_dir, name, lambda m, f: progress(m, start + span * f), cancel, fine, excluded)
         except _Cancelled:
             break
+        except (MemoryError, cv2.error) as exc:   # último recurso: se pierde esta cara, no el proceso
+            error = (str(exc).strip().splitlines() or [type(exc).__name__])[-1][:200]
+            message = FAILED.format(code=f"{blade}/{face}", error=error)
+            log.warning(message)
+            progress(message, start + span)
+            result = None
         if result is not None:
             results.append(result)
             progress(f"Tira guardada: {result.strip_path.name} ({result.width_px}x{result.height_px} px)",
@@ -164,7 +195,7 @@ def reconstruct_single_stop(inspection: SingleStopInspection, blade_length_m: fl
     return results
 
 
-def _face(blade: str, face: str, shots: list[Shot], source: str, exif: dict[Path, dict | None],
+def _face(blade: str, face: str, shots: list[Shot], exif: dict[Path, dict | None],
           blade_length_m: float, segmenter, out_dir: Path, name: str, progress: Progress,
           cancel: threading.Event, fine: bool, excluded: frozenset[Path]) -> SectionResult | None:
     code = f"{blade}/{face}"
@@ -188,6 +219,9 @@ def _face(blade: str, face: str, shots: list[Shot], source: str, exif: dict[Path
     planned = sum(1 for s in shots if s.distance_kind == DIST_PLANNED)
     if planned:
         warn(PLANNED.format(n=planned, noun="foto" if planned == 1 else "fotos", code=code), 0.0)
+    unread = sum(1 for s in shots if exif.get(s.path) is None)
+    if unread:
+        warn(EXIF_UNREAD.format(n=unread, total=len(shots), code=code), 0.0)
 
     # metros a la raíz: los de la app o, si faltan (carpeta con Excel), por el recorrido del dron
     roots = [s.root_m for s in shots]
@@ -199,17 +233,13 @@ def _face(blade: str, face: str, shots: list[Shot], source: str, exif: dict[Path
         roots = [e if r is None else r for r, e in zip(roots, estimated)]
         warn(EXCEL_ROOT_WARNING, 0.0)
 
-    camera = _camera([exif.get(s.path) for s in shots])
-    if camera is None:
-        return skip(NO_SENSOR.format(code=code))
-    focal_mm, sensor_mm = camera
-
     # fotos de la tira, reducidas
     in_strip = [i for i, s in enumerate(shots) if s.path not in excluded]
     images: list[np.ndarray] = []
     masks: list[np.ndarray | None] = []
     used: list[int] = []                     # índice en `shots` de cada foto cargada
     widths: dict[Path, int] = {}             # ancho de la foto original
+    first_size: tuple[int, int] | None = None   # (ancho, alto) de la primera foto original cargada
     for n, idx in enumerate(in_strip):
         if cancel.is_set():
             raise _Cancelled
@@ -220,7 +250,9 @@ def _face(blade: str, face: str, shots: list[Shot], source: str, exif: dict[Path
             warn(UNREADABLE.format(name=path.name, code=code), 0.8 * n / len(in_strip))
             continue
         widths[path] = img.shape[1]
+        first_size = first_size or (img.shape[1], img.shape[0])
         small = resize_for_processing(img)
+        del img                              # la foto completa no sigue en memoria durante la unión
         images.append(small)
         masks.append(segmenter.predict(small) if segmenter is not None else None)
         used.append(idx)
@@ -228,6 +260,10 @@ def _face(blade: str, face: str, shots: list[Shot], source: str, exif: dict[Path
         return skip(TOO_FEW.format(code=code, n=len(images)))
     if cancel.is_set():
         raise _Cancelled
+    camera = _camera([exif.get(s.path) for s in shots], first_size)
+    if camera is None:
+        return skip(NO_SENSOR.format(code=code))
+    focal_mm, sensor_mm = camera
 
     # posición de cada foto, giro y unión
     f_px = focal_px(images[0].shape[1], focal_mm, sensor_mm)
@@ -236,6 +272,9 @@ def _face(blade: str, face: str, shots: list[Shot], source: str, exif: dict[Path
         angle = blade_angle_deg(offsets, root_to_tip)
     except NoGeometry:
         return skip(NO_POSITION.format(code=code))
+    extent = float(np.ptp(offsets, axis=0).max())
+    if extent > MAX_STRIP_SIDE:   # una posición errónea no debe pedir un lienzo gigante
+        return skip(INCONSISTENT.format(code=code, extent=int(extent), limit=MAX_STRIP_SIDE))
     progress(f"  {face}: uniendo {len(images)} fotos…", 0.8)
     strip = stitch_face(images, offsets, angle, masks if segmenter is not None else None, fine=fine)
     for message in strip.warnings:
@@ -247,11 +286,16 @@ def _face(blade: str, face: str, shots: list[Shot], source: str, exif: dict[Path
                                                        [roots[i] for i in used], blade_length_m)
     except NoGeometry:
         return skip(NO_POSITION.format(code=code))
+    distances = [shots[i].distance_m for i in used if shots[i].distance_m is not None and shots[i].distance_m > 0]
+    if distances:   # metros a la raíz casi iguales en toda la cara: la recta no significa nada
+        geometric = 1000.0 * float(np.median(distances)) / f_px
+        if not 1 / SCALE_TOLERANCE <= mm_per_px / geometric <= SCALE_TOLERANCE:
+            return skip(BAD_SCALE.format(code=code, fit=_decimal(mm_per_px), geo=_decimal(geometric)))
     h = strip.image.shape[0]
     top = max(0, math.ceil(-min(root_row, tip_row)))
     bottom = max(0, math.ceil(max(root_row, tip_row) - (h - 1)))
-    if h + top + bottom > MAX_PADDED_ROWS:
-        return skip(BAD_SCALE.format(code=code))
+    if h + top + bottom > MAX_STRIP_SIDE:
+        return skip(TOO_TALL.format(code=code, rows=h + top + bottom, limit=MAX_STRIP_SIDE))
     if top or bottom:
         strip = pad_rows(strip, top, bottom)
         root_row, tip_row = root_row + top, tip_row + top

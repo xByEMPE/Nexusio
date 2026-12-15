@@ -107,3 +107,34 @@ def test_root_distances_tip_to_root_are_mirrored():
 def test_fit_calibration_needs_two_points():
     with pytest.raises(NoGeometry):
         fit_calibration([900.0], [10.0], 82.0)
+
+
+@pytest.mark.parametrize("alt", [0.0, 120.0])
+def test_photo_with_gps_at_zero_counts_as_missing_and_is_interpolated(alt):
+    clean = image_offsets(_climb([0, 0, 0, 0]), 1000.0)
+    shots = _climb([0, 0, 0, 0])
+    shots[2].lat, shots[2].lon, shots[2].alt_m = 0.0, 0.0, alt
+    assert image_offsets(shots, 1000.0) == pytest.approx(clean, abs=1e-6)
+
+
+def test_gps_at_zero_in_most_photos_has_no_geometry():
+    shots = _climb([0, 0, 0, 0, 0])
+    for s in shots[1:4]:
+        s.lat, s.lon, s.alt_m = 0.0, 0.0, 0.0
+    with pytest.raises(NoGeometry):
+        image_offsets(shots, 1000.0)
+    with pytest.raises(NoGeometry):
+        root_distances_from_path(shots, 82.0, root_to_tip=True)
+
+
+def test_root_distances_ignore_a_photo_with_gps_at_zero():
+    clean = [shot(i, 20.0, -100.0, 50 + 10 * i, 0, 0) for i in range(10)]
+    shots = [shot(i, 20.0, -100.0, 50 + 10 * i, 0, 0) for i in range(10)]
+    shots[4].lat, shots[4].lon, shots[4].alt_m = 0.0, 0.0, 0.0
+    assert root_distances_from_path(shots, 82.0, True) == pytest.approx(
+        root_distances_from_path(clean, 82.0, True))
+
+
+def test_equator_or_meridian_alone_is_a_valid_position():
+    shots = [shot(i, 0.0, -100.0, 50 + 3 * i, 0, 0) for i in range(4)]
+    assert image_offsets(shots, 1000.0)[:, 1] == pytest.approx([0, -300, -600, -900])

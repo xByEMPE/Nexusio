@@ -9,6 +9,7 @@ from nexus_desktop.singlestop.model import Shot
 
 EARTH_RADIUS_M = 6_371_000.0
 MIN_TRAVEL_PX = 1.0   # por debajo de esto no hay dirección de pala
+ZERO_GPS_DEG = 1e-6   # latitud y longitud por debajo de esto: GPS a cero (sin posición)
 
 
 class NoGeometry(ValueError):
@@ -48,11 +49,21 @@ def _filled(shots: list[Shot], getter, circular: bool = False) -> np.ndarray:
     return np.interp(np.array([s.order for s in shots], dtype=float), xs[idx], ys[idx])
 
 
+def _located(shot: Shot) -> bool:
+    """False si la foto trae el GPS a cero (latitud y longitud 0): su posición no vale."""
+    return not (shot.lat is not None and shot.lon is not None
+                and abs(shot.lat) < ZERO_GPS_DEG and abs(shot.lon) < ZERO_GPS_DEG)
+
+
 def enu(shots: list[Shot]) -> np.ndarray:
-    """(n, 3) metros este/norte/arriba respecto a la primera foto (aproximación plana)."""
-    lat = _filled(shots, lambda s: s.lat)
-    lon = _filled(shots, lambda s: s.lon)
-    alt = _filled(shots, lambda s: s.alt_m)
+    """(n, 3) metros este/norte/arriba respecto a la primera foto (aproximación plana).
+
+    Las fotos con el GPS a cero cuentan como sin posición (latitud, longitud y altitud): se
+    interpolan entre sus vecinas, o NoGeometry si son más de la mitad.
+    """
+    lat = _filled(shots, lambda s: s.lat if _located(s) else None)
+    lon = _filled(shots, lambda s: s.lon if _located(s) else None)
+    alt = _filled(shots, lambda s: s.alt_m if _located(s) else None)
     east = np.radians(lon - lon[0]) * math.cos(math.radians(lat[0])) * EARTH_RADIUS_M
     north = np.radians(lat - lat[0]) * EARTH_RADIUS_M
     return np.column_stack([east, north, alt - alt[0]])
