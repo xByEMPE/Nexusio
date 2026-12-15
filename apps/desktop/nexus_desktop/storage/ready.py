@@ -3,7 +3,8 @@
 Guarda lo que `build_upload_plan` necesita para subir más tarde, incluso tras cerrar y volver a
 abrir la app: nombre de la turbina, longitud de pala y, por sección, cara, pala, tira, tamaño,
 calibración (en píxeles de la tira ORIGINAL: no se pre-escala, el orquestador de la subida la
-escala) y las fotos con radio, GSD y la dirección de captura.
+escala) y las fotos con radio, GSD y la dirección de captura. Desde la versión 4, también el eje de
+la pala por foto y el anclaje del radio de Single Stop (None en Standard y en versiones anteriores).
 
 Todas las rutas son relativas a la carpeta WTG (separador «/»), así el archivo sobrevive a mover
 o renombrar la carpeta. No lleva sesión, proyecto ni turbina del servidor (la máquina elegida al
@@ -28,12 +29,19 @@ from nexus_desktop.singlestop.model import METHOD_SINGLE_STOP, METHOD_STANDARD
 
 log = logging.getLogger(__name__)
 
-VERSION = 3            # 2: por foto gsd_source / gsd_confidence / gsd_estimated; 3: method / source
-SUPPORTED_VERSIONS = (1, 2, 3)  # la 1 y la 2 (sin method) se siguen leyendo como Standard
+VERSION = 4            # 2: por foto gsd_source / gsd_confidence / gsd_estimated; 3: method / source;
+                       # 4: por foto axis_image_deg / axis_view_deg / focal_px / s_m / center_row_px /
+                       # axis_confidence y por sección radius_confidence / anchors
+SUPPORTED_VERSIONS = (1, 2, 3, 4)  # la 1 y la 2 (sin method) se siguen leyendo como Standard
 METHODS = (METHOD_STANDARD, METHOD_SINGLE_STOP)
 NO_ID_PHOTO = ("Falta la foto de identificación de la turbina. Elígela en la pantalla de importar.")
 GSD_SOURCES = ("lrf", "altitude", "focus", "mosaic_calibration")
 GSD_CONFIDENCES = ("high", "medium", "low")
+AXIS_CONFIDENCES = ("high", "low")
+RADIUS_CONFIDENCES = ("high", "medium", "low")
+AXIS_FIELDS = ("axis_image_deg", "axis_view_deg", "focal_px", "s_m", "center_row_px", "axis_confidence")
+ANCHOR_ROWS = ("root_row_px", "tip_row_px")
+ANCHOR_FLAGS = ("root_confirmed", "tip_confirmed")
 FILE_SUFFIX = "_inspeccion_lista.json"
 STATUS_READY = "ready"
 STATUS_UPLOADED = "uploaded"
@@ -173,9 +181,11 @@ def save_ready(state) -> Path:
             "blade": s.blade, "face": s.face, "strip": _rel(folder, s.strip_path),
             "width_px": s.width_px, "height_px": s.height_px, "direction": s.direction,
             "calibration": s.calibration, "warnings": list(s.warnings),
+            "radius_confidence": s.radius_confidence, "anchors": s.anchors,
             "photos": [{"file": _rel(folder, p.path), "radius_m": p.radius_m, "gsd_mm_px": p.gsd_mm_px,
                         "gsd_source": p.gsd_source, "gsd_confidence": p.gsd_confidence,
-                        "gsd_estimated": bool(p.gsd_estimated)} for p in s.photos],
+                        "gsd_estimated": bool(p.gsd_estimated),
+                        **{f: getattr(p, f) for f in AXIS_FIELDS}} for p in s.photos],
         } for s in state.sections],
     }
     path = ready_path(folder)
@@ -259,10 +269,25 @@ def _parse_photo(folder: Path, item) -> PhotoResult:
         if not (_is_number(gsd) and gsd > 0 and item.get("gsd_source") == "mosaic_calibration"
                 and item.get("gsd_confidence") == "low"):
             raise ValueError
+    # versión 4: eje de la pala por foto (versiones anteriores y Standard: sin estos campos o None)
+    if not (all(_optional_number(item.get(f)) for f in ("axis_image_deg", "axis_view_deg", "s_m", "center_row_px"))
+            and (item.get("focal_px") is None or (_is_number(item["focal_px"]) and item["focal_px"] > 0))
+            and item.get("axis_confidence") in (None, *AXIS_CONFIDENCES)):
+        raise ValueError
     rel = _safe_relative(item.get("file"))
     return PhotoResult(folder.joinpath(*rel.parts), item.get("radius_m"), item.get("gsd_mm_px"),
                        gsd_source=item.get("gsd_source"), gsd_confidence=item.get("gsd_confidence"),
-                       gsd_estimated=item.get("gsd_estimated", False))
+                       gsd_estimated=item.get("gsd_estimated", False),
+                       **{f: item.get(f) for f in AXIS_FIELDS})
+
+
+def _parse_anchors(value) -> dict | None:
+    if value is None:
+        return None
+    if not (isinstance(value, dict) and all(_is_number(value.get(k)) for k in ANCHOR_ROWS)
+            and all(isinstance(value.get(k), bool) for k in ANCHOR_FLAGS)):
+        raise ValueError
+    return {**{k: float(value[k]) for k in ANCHOR_ROWS}, **{k: value[k] for k in ANCHOR_FLAGS}}
 
 
 def _parse_section(folder: Path, item) -> SectionResult:
@@ -272,7 +297,8 @@ def _parse_section(folder: Path, item) -> SectionResult:
             and isinstance(item.get("direction", "unknown"), str)
             and isinstance(item.get("calibration"), (dict, type(None)))
             and isinstance(item.get("photos"), list)
-            and isinstance(item.get("warnings", []), list)):
+            and isinstance(item.get("warnings", []), list)
+            and item.get("radius_confidence") in (None, *RADIUS_CONFIDENCES)):
         raise ValueError
     rel = _safe_relative(item.get("strip"))
     return SectionResult(
@@ -281,7 +307,8 @@ def _parse_section(folder: Path, item) -> SectionResult:
         calibration=item.get("calibration") or {},
         photos=[_parse_photo(folder, p) for p in item["photos"]],
         direction=item.get("direction", "unknown"),
-        warnings=[str(w) for w in item.get("warnings", [])])
+        warnings=[str(w) for w in item.get("warnings", [])],
+        radius_confidence=item.get("radius_confidence"), anchors=_parse_anchors(item.get("anchors")))
 
 
 def _named(paths: list[Path]) -> tuple[str, str]:

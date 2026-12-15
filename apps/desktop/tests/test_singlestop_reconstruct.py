@@ -2,6 +2,7 @@
 import hashlib
 import json
 import math
+import re
 import threading
 from dataclasses import replace
 from pathlib import Path
@@ -11,12 +12,13 @@ import numpy as np
 import pytest
 
 from nexus_desktop.domain.reconstruction import load_image
+from nexus_desktop.singlestop.anchor import AnchorError
 from nexus_desktop.singlestop.geometry import EARTH_RADIUS_M, root_distances_from_path
 from nexus_desktop.singlestop.model import (
     DIST_MEASURED, DIST_PLANNED, SOURCE_EXCEL, SOURCE_NEXUS, Shot, SingleStopInspection,
 )
 from nexus_desktop.singlestop import reconstruct as rc
-from nexus_desktop.singlestop.reconstruct import reconstruct_single_stop, sensor_width_mm
+from nexus_desktop.singlestop.reconstruct import reanchor, reconstruct_single_stop, sensor_width_mm
 from nexus_desktop.singlestop.stitch import rotate_image
 from tests.singlestop_helpers import SCENE, VIEW_H, VIEW_W, views
 
@@ -531,3 +533,191 @@ def test_one_photo_without_gps_is_interpolated_between_its_neighbours(tmp_path, 
     s = run(inspection(wtg, shifted(true_le)), tmp_path / "out", exif_reader=reader)[0]
     ys = [c["center_y_global"] for c in s.chord["image_centers"]]
     assert np.diff(ys) == pytest.approx([-200.0] * 5, abs=2)
+
+
+# --- eje de la pala por foto y anclaje en la raíz y la punta (Task 10) ----------------------
+
+PERPENDICULAR = "fotos con la cámara a más de 15° de la perpendicular a la pala: medidas poco fiables en ellas"
+
+
+def test_each_photo_carries_its_blade_axis_and_place_in_the_strip(tmp_path, wtg):
+    le = make_face(wtg, "A", "LE", upscale=4)
+    s = run(inspection(wtg, le), tmp_path / "out", exif_reader=fake_exif(width=1600),
+            excluded=frozenset({le[4].path}))[0]
+    factor = s.chord["scale_to_strip"]
+    rows = {name: c["center_y_global"] * factor for name, c in zip(s.chord["photos"], s.chord["image_centers"])}
+    for i, p in enumerate(s.photos):
+        assert p.axis_image_deg == pytest.approx(0.0, abs=0.5)     # la pala vertical, punta arriba
+        assert p.axis_view_deg == pytest.approx(90.0, abs=0.5)
+        assert p.focal_px == pytest.approx(1600 * FOCAL / SENSOR)   # ancho ORIGINAL, no el reducido (800)
+        assert p.s_m == pytest.approx(le[i].root_m - le[0].root_m, abs=0.05)
+        assert p.axis_confidence == "high"
+        if i == 4:
+            assert p.center_row_px is None                          # excluida de la tira
+        else:
+            assert p.center_row_px == pytest.approx(rows[le[i].path.name])
+    cal = s.calibration
+    assert s.radius_confidence == "low"
+    assert s.anchors == {"root_row_px": cal["root_row_px"], "tip_row_px": cal["tip_row_px"],
+                         "root_confirmed": False, "tip_confirmed": False}
+    assert [p.radius_m for p in s.photos] == pytest.approx([x.root_m for x in le])   # los de hoy
+    assert not any("perpendicular" in w for w in s.warnings)
+
+
+def test_reconstruction_summary_has_the_new_fields(tmp_path, wtg):
+    s = run(inspection(wtg, make_face(wtg, "A", "LE")), tmp_path / "out")[0]
+    summary = json.loads((tmp_path / "out" / "T01_reconstruction.json").read_text(encoding="utf-8"))
+    sec = summary["sections"][0]
+    assert sec["radius_confidence"] == "low" and sec["anchors"] == s.anchors
+    first = sec["photos"][0]
+    assert first["axis_image_deg"] == pytest.approx(s.photos[0].axis_image_deg)
+    assert first["focal_px"] == pytest.approx(s.photos[0].focal_px)
+    assert first["center_row_px"] == pytest.approx(s.photos[0].center_row_px)
+    assert first["axis_confidence"] == "high" and "s_m" in first and "axis_view_deg" in first
+
+
+def test_low_resolution_is_warned(tmp_path, wtg):
+    s = run(inspection(wtg, make_face(wtg, "A", "LE")), tmp_path / "out")[0]
+    assert s.photos[0].gsd_mm_px > 1                                # 37,5 mm/px en la escena sintética
+    assert "Resolución menor de 1 px/mm en 6 fotos" in s.warnings
+    laser = run(inspection(wtg, make_face(wtg, "A", "LE")), tmp_path / "laser",
+                exif_reader=fake_exif(extra={"LRFTargetDistance": 2.0, "CalibratedFocalLength": 3000.0}))[0]
+    assert laser.photos[0].gsd_mm_px < 1
+    assert not any(w.startswith("Resolución menor") for w in laser.warnings)
+
+
+def test_photo_seen_far_from_perpendicular_has_low_axis_confidence(tmp_path, wtg, monkeypatch):
+    real = rc.photo_axes
+
+    def tilted(shots, root_to_tip):
+        axes = real(shots, root_to_tip)
+        axes[1] = replace(axes[1], axis_view_deg=60.0)
+        axes[3] = replace(axes[3], axis_image_deg=None, axis_view_deg=None)   # mira a lo largo de la pala
+        return axes
+
+    monkeypatch.setattr(rc, "photo_axes", tilted)
+    s = run(inspection(wtg, make_face(wtg, "A", "LE")), tmp_path / "out")[0]
+    assert s.photos[1].axis_confidence == "low" and s.photos[1].axis_view_deg == 60.0
+    assert s.photos[3].axis_confidence == "low"
+    assert (s.photos[3].axis_image_deg, s.photos[3].axis_view_deg, s.photos[3].focal_px) == (None, None, None)
+    assert s.photos[3].s_m is not None
+    assert [p.axis_confidence for i, p in enumerate(s.photos) if i not in (1, 3)] == ["high"] * 4
+    assert f"2 {PERPENDICULAR}" in s.warnings
+
+
+@pytest.mark.parametrize("residual, low", [((2.9, 3.9), False), ((3.1, 0.0), True), ((0.0, -4.1), True),
+                                           ((-3.1, 0.0), True)])
+def test_large_residuals_give_low_axis_confidence(tmp_path, wtg, monkeypatch, residual, low):
+    real = rc.photo_axes
+
+    def off(shots, root_to_tip):
+        axes = real(shots, root_to_tip)
+        axes[2] = replace(axes[2], depth_residual_m=residual[0], side_residual_m=residual[1])
+        return axes
+
+    monkeypatch.setattr(rc, "photo_axes", off)
+    s = run(inspection(wtg, make_face(wtg, "A", "LE")), tmp_path / "out")[0]
+    assert s.photos[2].axis_confidence == ("low" if low else "high")
+    assert not any("perpendicular" in w for w in s.warnings)        # el ángulo sigue cerca de 90°
+
+
+def test_face_without_axis_geometry_keeps_the_strip_without_axis_fields(tmp_path, wtg, monkeypatch):
+    def none(shots, root_to_tip):
+        raise rc.NoGeometry("sin eje")
+
+    monkeypatch.setattr(rc, "photo_axes", none)
+    s = run(inspection(wtg, make_face(wtg, "A", "LE")), tmp_path / "out")[0]
+    assert all(p.axis_image_deg is None and p.s_m is None and p.axis_confidence is None for p in s.photos)
+    assert all(p.center_row_px is not None for p in s.photos)
+    assert s.radius_confidence == "low"
+
+
+def _processed(tmp_path, wtg, face="LE"):
+    shots = make_face(wtg, "A", face)
+    return shots, run(inspection(wtg, shots), tmp_path / "out")[0]
+
+
+def test_reanchor_with_root_and_tip_is_high_confidence(tmp_path, wtg):
+    shots, s = _processed(tmp_path, wtg)
+    cal = s.calibration
+    before = [p.radius_m for p in s.photos]
+    out = reanchor(s, L, float(cal["root_row_px"]), float(cal["tip_row_px"]))
+    assert out.radius_confidence == "high"
+    assert out.anchors == {"root_row_px": cal["root_row_px"], "tip_row_px": cal["tip_row_px"],
+                           "root_confirmed": True, "tip_confirmed": True}
+    radii = [p.radius_m for p in out.photos]
+    assert radii == sorted(radii) and len(set(radii)) == len(radii)          # monótonos
+    assert radii == pytest.approx([x.root_m for x in shots], abs=0.5)        # la calibración ya cuadraba
+    assert out.calibration["mm_per_px"] == pytest.approx(L * 1000 / (cal["root_row_px"] - cal["tip_row_px"]))
+    assert out.calibration["root_at_top"] is False
+    assert [p.radius_m for p in s.photos] == before and s.radius_confidence == "low"   # la original no cambia
+    assert not any(w.startswith("Longitud medida") for w in out.warnings)
+
+
+def test_reanchor_moves_the_radii_with_the_confirmed_rows(tmp_path, wtg):
+    shots, s = _processed(tmp_path, wtg)
+    cal = s.calibration
+    px_per_m = 1000 / cal["mm_per_px"]
+    # la raíz confirmada 2 m más arriba (hacia la punta) que la de la calibración, la punta igual
+    out = reanchor(s, L, cal["root_row_px"] - 2 * px_per_m, float(cal["tip_row_px"]))
+    assert out.calibration["root_row_px"] == round(cal["root_row_px"] - 2 * px_per_m)
+    gap = cal["root_row_px"] - 2 * px_per_m - cal["tip_row_px"]
+    assert out.calibration["mm_per_px"] == pytest.approx(L * 1000 / gap, rel=1e-9)
+    assert gap * cal["mm_per_px"] / 1000 == pytest.approx(L - 2, abs=0.1)
+    expected = [L * (x.root_m - 2) / (L - 2) for x in shots]
+    assert [p.radius_m for p in out.photos] == pytest.approx(expected, abs=0.5)
+    warning = [w for w in out.warnings if w.startswith("Longitud medida con el vuelo")]
+    assert len(warning) == 1
+    assert re.fullmatch(r"Longitud medida con el vuelo: (79,\d|80,\d) m frente a 82,0 m \(-2,\d %\)", warning[0])
+    again = reanchor(out, L, float(cal["root_row_px"]), float(cal["tip_row_px"]))
+    assert not any(w.startswith("Longitud medida") for w in again.warnings)   # el aviso anterior se quita
+
+
+@pytest.mark.parametrize("which", ["root", "tip"])
+def test_reanchor_with_one_row_is_medium_confidence(tmp_path, wtg, which):
+    shots, s = _processed(tmp_path, wtg)
+    cal = s.calibration
+    root = float(cal["root_row_px"]) if which == "root" else None
+    tip = float(cal["tip_row_px"]) if which == "tip" else None
+    out = reanchor(s, L, root, tip)
+    assert out.radius_confidence == "medium"
+    assert out.anchors["root_confirmed"] is (which == "root") and out.anchors["tip_confirmed"] is (which == "tip")
+    assert [p.radius_m for p in out.photos] == pytest.approx([x.root_m for x in shots], abs=0.5)
+    assert out.calibration["mm_per_px"] == pytest.approx(cal["mm_per_px"], rel=0.02)
+    assert abs(out.calibration["root_row_px"] - cal["root_row_px"]) <= 10
+    assert abs(out.calibration["tip_row_px"] - cal["tip_row_px"]) <= 10
+
+
+def test_reanchor_with_inverted_rows_fails_and_keeps_the_section(tmp_path, wtg):
+    _shots, s = _processed(tmp_path, wtg)
+    cal = s.calibration
+    before = (dict(s.calibration), dict(s.anchors), s.radius_confidence, [p.radius_m for p in s.photos],
+              list(s.warnings))
+    with pytest.raises(AnchorError):
+        reanchor(s, L, float(cal["tip_row_px"]), float(cal["root_row_px"]))
+    assert (s.calibration, s.anchors, s.radius_confidence, [p.radius_m for p in s.photos], s.warnings) == before
+
+
+def test_reanchor_outside_the_strip_fails(tmp_path, wtg):
+    _shots, s = _processed(tmp_path, wtg)
+    with pytest.raises(AnchorError):
+        reanchor(s, L, float(s.height_px + 50), float(s.calibration["tip_row_px"]))
+    with pytest.raises(AnchorError):
+        reanchor(s, L, float(s.calibration["root_row_px"]), -1.0)
+
+
+def test_reanchor_without_rows_keeps_the_estimated_radii(tmp_path, wtg):
+    _shots, s = _processed(tmp_path, wtg)
+    out = reanchor(s, L, None, None)
+    assert out.radius_confidence == "low"
+    assert [p.radius_m for p in out.photos] == [p.radius_m for p in s.photos]
+    assert out.anchors["root_confirmed"] is False and out.anchors["tip_confirmed"] is False
+    assert out.calibration == s.calibration
+
+
+def test_reanchor_on_a_tip_to_root_face(tmp_path, wtg):
+    shots, s = _processed(tmp_path, wtg, face="PS")
+    cal = s.calibration
+    out = reanchor(s, L, float(cal["root_row_px"]), float(cal["tip_row_px"]))
+    assert out.radius_confidence == "high"
+    assert [p.radius_m for p in out.photos] == pytest.approx([x.root_m for x in shots], abs=0.5)

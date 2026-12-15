@@ -67,6 +67,13 @@ class PhotoResult:
     gsd_source: str | None = None       # lrf / altitude / focus / mosaic_calibration
     gsd_confidence: str | None = None   # high / medium / low
     gsd_estimated: bool = False
+    # Single Stop (None en Standard): eje de la pala visto desde la foto, para medir sobre su plano.
+    axis_image_deg: float | None = None  # α: dirección raíz → punta en la foto, 0° = arriba, horario
+    axis_view_deg: float | None = None   # φ: ángulo entre el eje óptico y el eje raíz → punta
+    focal_px: float | None = None        # F: focal en píxeles de la foto ORIGINAL
+    s_m: float | None = None             # coordenada del punto mirado sobre el eje de la pala (m)
+    center_row_px: float | None = None   # fila del centro de la foto en la tira guardada; None si no entró
+    axis_confidence: str | None = None   # high / low
 
 
 @dataclass
@@ -83,6 +90,11 @@ class SectionResult:
     # Avisos de la sección (EXIF ilegible, sin altitud, punta más baja que la raíz): la tira y
     # los radios pueden no ser fiables. También se envían por `progress`.
     warnings: list[str] = field(default_factory=list)
+    # Single Stop (None en Standard): confianza del radio (low: estimado con el vuelo; medium: anclado
+    # en la raíz o la punta; high: en las dos) y filas de la raíz y la punta en la tira guardada:
+    # {"root_row_px", "tip_row_px", "root_confirmed", "tip_confirmed"}.
+    radius_confidence: str | None = None
+    anchors: dict | None = None
 
     @property
     def gsd_estimated_count(self) -> int:

@@ -494,7 +494,7 @@ def test_verification_photo_excluded_from_the_strip_has_no_line(app, tmp_path):
     assert len(tree.get_children()) == 6  # sigue en la lista (se sube)
 
 
-def test_saving_from_verification_writes_v3_with_method(app, tmp_path):
+def test_saving_from_verification_writes_v4_with_method(app, tmp_path):
     insp = single_stop_state(app, tmp_path)
     screen = app.show(VerificationScreen)
     app.tasks.pump()
@@ -505,7 +505,7 @@ def test_saving_from_verification_writes_v3_with_method(app, tmp_path):
     assert isinstance(app.current, StartScreen)
     path = ready.ready_path(insp.folder)
     data = json.loads(path.read_text(encoding="utf-8"))
-    assert data["version"] == 3 and data["method"] == METHOD_SINGLE_STOP and data["source"] == SOURCE_NEXUS
+    assert data["version"] == 4 and data["method"] == METHOD_SINGLE_STOP and data["source"] == SOURCE_NEXUS
     assert [(s["blade"], s["face"]) for s in data["sections"]] == [("A", "LE"), ("A", "PS")]
     loaded = ready.load_ready(insp.folder)
     assert loaded.method == METHOD_SINGLE_STOP and loaded.source == SOURCE_NEXUS

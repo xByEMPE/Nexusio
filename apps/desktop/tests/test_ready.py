@@ -70,7 +70,7 @@ def test_calibration_is_stored_in_original_strip_pixels(tmp_path):
     state = make_state(tmp_path)
     path = ready.save_ready(state)
     data = json.loads(path.read_text(encoding="utf-8"))
-    assert data["version"] == 3 and data["status"] == "ready"
+    assert data["version"] == 4 and data["status"] == "ready"
     assert data["turbine_name"] == "WTG 25" and data["blade_length_m"] == 61.5
     for stored, section in zip(data["sections"], state.sections):
         assert stored["calibration"] == section.calibration  # sin pre-escalar
@@ -151,7 +151,7 @@ def test_corrupt_file_gives_clear_spanish_message(tmp_path, content):
 
 
 @pytest.mark.parametrize("change", [
-    lambda d: d.update(version=4),
+    lambda d: d.update(version=5),
     lambda d: d.update(version="1"),
     lambda d: d.pop("version"),
     lambda d: d.update(blade_length_m="61,5"),
@@ -173,6 +173,18 @@ def test_corrupt_file_gives_clear_spanish_message(tmp_path, content):
     lambda d: d["sections"][0]["photos"][0].update(gsd_estimated="si"),
     lambda d: d["sections"][0]["photos"][0].update(gsd_source="gps"),
     lambda d: d["sections"][0]["photos"][0].update(gsd_confidence="alta"),
+    lambda d: d["sections"][0]["photos"][0].update(axis_image_deg="10"),
+    lambda d: d["sections"][0]["photos"][0].update(axis_view_deg=True),
+    lambda d: d["sections"][0]["photos"][0].update(focal_px=0),
+    lambda d: d["sections"][0]["photos"][0].update(s_m="1"),
+    lambda d: d["sections"][0]["photos"][0].update(center_row_px=[1]),
+    lambda d: d["sections"][0]["photos"][0].update(axis_confidence="alta"),
+    lambda d: d["sections"][0].update(radius_confidence="alta"),
+    lambda d: d["sections"][0].update(anchors="x"),
+    lambda d: d["sections"][0].update(anchors={"root_row_px": 1.0, "tip_row_px": 2.0, "root_confirmed": "no",
+                                               "tip_confirmed": False}),
+    lambda d: d["sections"][0].update(anchors={"root_row_px": None, "tip_row_px": 2.0, "root_confirmed": False,
+                                               "tip_confirmed": False}),
 ])
 def test_invalid_content_is_refused_with_clear_message(tmp_path, change):
     state = make_state(tmp_path)
@@ -418,7 +430,7 @@ def test_v3_roundtrip_keeps_method_and_source(tmp_path):
     state = _single_stop_state(tmp_path, source="excel_folder")
     path = ready.save_ready(state)
     data = json.loads(path.read_text(encoding="utf-8"))
-    assert data["version"] == 3 and data["method"] == "single_stop" and data["source"] == "excel_folder"
+    assert data["version"] == 4 and data["method"] == "single_stop" and data["source"] == "excel_folder"
     loaded = ready.load_ready(state.wtg.path)
     assert loaded.method == "single_stop" and loaded.source == "excel_folder"
     assert loaded.to_state().method == "single_stop"
@@ -487,3 +499,69 @@ def test_workday_upload_keeps_the_source_in_the_ready_file(tmp_path):
     assert data["method"] == "single_stop" and data["source"] == "nexus_app"
     again.forget_folder()
     assert again.source is None
+
+
+# --- versión 4: eje de la pala por foto y anclaje del radio ---------------------------------
+
+AXIS_FIELDS = ("axis_image_deg", "axis_view_deg", "focal_px", "s_m", "center_row_px", "axis_confidence")
+
+
+def _with_axes(state: AppState) -> AppState:
+    for s in state.sections:
+        s.radius_confidence = "medium"
+        s.anchors = {"root_row_px": 812.5, "tip_row_px": 10.25, "root_confirmed": True, "tip_confirmed": False}
+        for k, p in enumerate(s.photos):
+            p.axis_image_deg, p.axis_view_deg, p.focal_px = -12.5 + k, 84.0, 3712.4
+            p.s_m, p.center_row_px, p.axis_confidence = 7.5 * k, 640.0 - 200.0 * k, "high"
+    state.sections[0].photos[0].center_row_px = None                    # excluida de la tira
+    state.sections[0].photos[1].axis_confidence = "low"
+    state.sections[0].photos[1].axis_image_deg = state.sections[0].photos[1].axis_view_deg = None
+    state.sections[0].photos[1].focal_px = None
+    return state
+
+
+def test_v4_round_trip_keeps_axis_and_anchor_fields(tmp_path):
+    state = _with_axes(_single_stop_state(tmp_path))
+    data = json.loads(ready.save_ready(state).read_text(encoding="utf-8"))
+    assert data["version"] == 4
+    stored = data["sections"][0]
+    assert stored["radius_confidence"] == "medium" and stored["anchors"] == state.sections[0].anchors
+    assert all(set(AXIS_FIELDS) <= set(p) for p in stored["photos"])
+    loaded = ready.load_ready(state.wtg.path)
+    for got, want in zip(loaded.sections, state.sections):
+        assert got.radius_confidence == want.radius_confidence and got.anchors == want.anchors
+        for gp, wp in zip(got.photos, want.photos):
+            assert tuple(getattr(gp, f) for f in AXIS_FIELDS) == tuple(getattr(wp, f) for f in AXIS_FIELDS)
+            assert (gp.radius_m, gp.gsd_mm_px) == (wp.radius_m, wp.gsd_mm_px)
+
+
+def test_v3_file_loads_with_the_new_fields_empty(tmp_path):
+    state = _with_axes(_single_stop_state(tmp_path))
+    ready.save_ready(state)
+
+    def to_v3(d):
+        d["version"] = 3
+        for section in d["sections"]:
+            section.pop("radius_confidence")
+            section.pop("anchors")
+            for p in section["photos"]:
+                for key in AXIS_FIELDS:
+                    p.pop(key)
+
+    rewrite(state.wtg.path, to_v3)
+    loaded = ready.load_ready(state.wtg.path)
+    assert loaded.method == "single_stop"
+    for s in loaded.sections:
+        assert s.radius_confidence is None and s.anchors is None
+        assert all(getattr(p, f) is None for p in s.photos for f in AXIS_FIELDS)
+    assert [p.radius_m for p in loaded.sections[0].photos] == [p.radius_m for p in state.sections[0].photos]
+
+
+def test_standard_sections_save_the_new_fields_empty(tmp_path):
+    state = make_state(tmp_path)
+    data = json.loads(ready.save_ready(state).read_text(encoding="utf-8"))
+    for s in data["sections"]:
+        assert s["radius_confidence"] is None and s["anchors"] is None
+        assert all(p[f] is None for p in s["photos"] for f in AXIS_FIELDS)
+    loaded = ready.load_ready(state.wtg.path)
+    assert all(s.anchors is None and s.radius_confidence is None for s in loaded.sections)

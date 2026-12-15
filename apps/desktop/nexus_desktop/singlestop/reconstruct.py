@@ -12,6 +12,10 @@ Por cara (fotos en `order`, sin las excluidas):
 3. La calibración sale de los metros a la raíz de cada foto (`geometry.fit_calibration`); si la
    raíz o la punta caen fuera de la tira se añaden filas negras hasta incluirlas.
 4. La tira se guarda como en Standard (`strip_path`, `clamp_strip`, `write_jpeg`).
+5. Cada foto lleva el eje de la pala visto desde su cámara (`geometry.photo_axes`: α, φ, su
+   coordenada `s_m` sobre el eje), la focal en píxeles de su foto ORIGINAL y la fila de su centro
+   en la tira guardada. El radio sigue siendo el de los metros a la raíz (confianza «low») hasta
+   que el técnico confirma la raíz o la punta sobre la tira (`reanchor`).
 
 Coordenadas, igual que en Standard: `chord` está en píxeles de la tira sin reducir por
 `clamp_strip` (`scale_to_strip` = factor aplicado; verificación lo multiplica) y `calibration`
@@ -46,12 +50,15 @@ from nexus_desktop.domain.reconstruction import (
     to_uint8,
     write_jpeg,
 )
+from nexus_desktop.singlestop.anchor import AnchorError, anchored_radii, length_error_pct, row_to_s
 from nexus_desktop.singlestop.geometry import (
     EARTH_RADIUS_M,
     ZERO_GPS_DEG,
     NoGeometry,
+    PhotoAxis,
     fit_calibration,
     focal_px,
+    photo_axes,
     photo_layout,
     root_distances_from_path,
     shot_gsd_mm_px,
@@ -70,6 +77,11 @@ P1_SENSOR_WIDTH_MM = 35.9             # cámara P1 sin FocalLengthIn35mmFormat e
 SCALE_TOLERANCE = 2.0                 # escala de la calibración frente a la de la geometría: más, no fiable
 TURNING_DEG = 25.0                    # rumbo de una foto frente al de la cara: más, el dron giraba
 GPS_MISMATCH_M = 20.0                 # posición del Excel/app frente a la del EXIF: más, se avisa
+PERPENDICULAR_TOL_DEG = 15.0          # φ fuera de 90° ± esto: la cámara mira la pala de lado, medidas poco fiables
+MAX_DEPTH_RESIDUAL_M = 3.0            # |residuo| sobre el eje óptico mayor: eje de la foto poco fiable
+MAX_SIDE_RESIDUAL_M = 4.0             # |residuo| lateral mayor: eje de la foto poco fiable
+LOW_RESOLUTION_MM_PX = 1.0            # GSD mayor: menos de 1 px por mm
+LENGTH_WARN_PCT = 1.0                 # raíz-punta medida con el vuelo frente a la longitud: más, se avisa
 
 NO_MODEL_WARNING = ("Aviso: no se encontró el modelo de segmentación (blade_unet_512.onnx); "
                     "las fotos se colocan solo con los datos del vuelo, sin alinearlas con la pala.")
@@ -96,6 +108,11 @@ GPS_MISMATCH = ("Atención: las coordenadas {origin} no coinciden con las del GP
 TURNING = ("Fotos de {code} tomadas mientras el dron giraba: {names}; puede excluirlas en resultados.")
 ROOT_ABOVE = ("Atención: en {code} la raíz queda por encima de la punta en la tira; revisa los metros "
               "a la raíz de las fotos.")
+OBLIQUE = "{n} fotos con la cámara a más de 15° de la perpendicular a la pala: medidas poco fiables en ellas"
+LOW_RESOLUTION = "Resolución menor de 1 px/mm en {n} fotos"
+LENGTH_PREFIX = "Longitud medida con el vuelo:"
+LENGTH_MISMATCH = LENGTH_PREFIX + " {measured} m frente a {length} m ({pct} %)"
+ANCHOR_OUTSIDE = "La línea de la {line} queda fuera de la tira."
 
 
 class _Cancelled(Exception):
@@ -404,6 +421,15 @@ def _face(blade: str, face: str, shots: list[Shot], exif: dict[Path, dict | None
     if root_px < tip_px:
         warn(ROOT_ABOVE.format(code=code), 0.9)
 
+    # eje de la pala por foto (todas las de la cara, también las excluidas de la tira)
+    try:
+        axes: list[PhotoAxis] | None = photo_axes(located, root_to_tip)
+    except NoGeometry as exc:   # la tira ya está: la cara se queda sin medida sobre el plano de la pala
+        log.warning("Sin eje de la pala por foto en %s (%s)", code, exc)
+        axes = None
+    # fila del centro de cada foto en la tira GUARDADA (mismas coordenadas que `calibration`)
+    center_rows = {shots[i].path: float(y) * factor for i, (_x, y) in zip(used, strip.centers)}
+
     x_mid = float(np.median([x for x, _y in strip.centers]))
     chord = {
         "photos": [shots[i].path.name for i in used],   # foto de cada image_centers[k]
@@ -414,46 +440,145 @@ def _face(blade: str, face: str, shots: list[Shot], exif: dict[Path, dict | None
         "chord_end_root": {"x": x_mid, "y": float(root_row)},
     }
 
-    photos = _photo_results(shots, roots, exif, widths, focal_mm, sensor_mm, blade_length_m)
+    photos = _photo_results(shots, roots, exif, widths, focal_mm, sensor_mm, blade_length_m, axes, center_rows)
+    if axes is not None:
+        oblique = sum(1 for a in axes if not _near_perpendicular(a))
+        if oblique:
+            warn(OBLIQUE.format(n=oblique), 0.95)
+    coarse = sum(1 for p in photos if p.gsd_mm_px is not None and p.gsd_mm_px > LOW_RESOLUTION_MM_PX)
+    if coarse:
+        warn(LOW_RESOLUTION.format(n=coarse), 0.95)
+    anchors = {"root_row_px": float(root_px), "tip_row_px": float(tip_px),
+               "root_confirmed": False, "tip_confirmed": False}
     progress(f"  {face}: tira de {width}x{height} px", 1.0)
     return SectionResult(blade=blade, face=face, strip_path=out, width_px=width, height_px=height,
                          calibration=calibration, photos=photos,
                          direction="root_to_tip" if root_to_tip else "tip_to_root",
-                         chord=chord, warnings=warnings)
+                         chord=chord, warnings=warnings, radius_confidence="low", anchors=anchors)
+
+
+def _near_perpendicular(axis: PhotoAxis) -> bool:
+    """La cámara mira la pala a menos de PERPENDICULAR_TOL_DEG de la perpendicular."""
+    return axis.axis_view_deg is not None and abs(axis.axis_view_deg - 90.0) <= PERPENDICULAR_TOL_DEG
+
+
+def _axis_confidence(axis: PhotoAxis) -> str:
+    """«low» si la cámara mira la pala de lado o el punto mirado se aparta de la recta; si no, «high»."""
+    if (not _near_perpendicular(axis) or abs(axis.depth_residual_m) > MAX_DEPTH_RESIDUAL_M
+            or abs(axis.side_residual_m) > MAX_SIDE_RESIDUAL_M):
+        return "low"
+    return "high"
 
 
 def _photo_results(shots: list[Shot], roots: list[float | None], exif: dict[Path, dict | None],
                    widths: dict[Path, int], focal_mm: float, sensor_mm: float,
-                   blade_length_m: float) -> list[PhotoResult]:
-    """Radio y GSD de todas las fotos de la cara (también las excluidas de la tira).
+                   blade_length_m: float, axes: list[PhotoAxis] | None = None,
+                   center_rows: dict[Path, float] | None = None) -> list[PhotoResult]:
+    """Radio, GSD y eje de la pala de todas las fotos de la cara (también las excluidas de la tira).
 
     GSD: el del EXIF (`compute_gsd`, p. ej. láser) si da valor; si no, el de la distancia del
     vuelo (estimado, confianza baja); sin distancia, sin GSD. Siempre con el ancho de la foto
-    original.
+    original, igual que la focal en píxeles. Con `axes` (uno por foto) cada foto lleva α, φ, F,
+    `s_m` y su confianza; una foto sin dirección de la pala (la cámara mira a lo largo de ella) se
+    queda sin α, φ ni F, con confianza «low». `center_rows`: fila del centro en la tira guardada.
     """
     fallback_width = next(iter(widths.values()), 0)
+    center_rows = center_rows or {}
     photos = []
-    for shot, root in zip(shots, roots):
+    for k, (shot, root) in enumerate(zip(shots, roots)):
         meta = exif.get(shot.path) or {}
         width = int(widths.get(shot.path) or num(meta.get("ImageWidth")) or num(meta.get("ExifImageWidth"))
                     or fallback_width)
         radius = None if root is None else min(max(float(root), 0.0), blade_length_m)
         measured = compute_gsd(meta, width) if meta else None
         if measured is not None:
-            photos.append(PhotoResult(path=shot.path, radius_m=radius, gsd_mm_px=measured.mm_px,
-                                      gsd_source=measured.source, gsd_confidence=measured.confidence))
+            photo = PhotoResult(path=shot.path, radius_m=radius, gsd_mm_px=measured.mm_px,
+                                gsd_source=measured.source, gsd_confidence=measured.confidence)
         elif shot.distance_m is not None and shot.distance_m > 0 and width > 0:
-            photos.append(PhotoResult(path=shot.path, radius_m=radius,
-                                      gsd_mm_px=shot_gsd_mm_px(shot.distance_m, focal_mm, sensor_mm, width),
-                                      gsd_source=ESTIMATED_SOURCE, gsd_confidence=ESTIMATED_CONFIDENCE,
-                                      gsd_estimated=True))
+            photo = PhotoResult(path=shot.path, radius_m=radius,
+                                gsd_mm_px=shot_gsd_mm_px(shot.distance_m, focal_mm, sensor_mm, width),
+                                gsd_source=ESTIMATED_SOURCE, gsd_confidence=ESTIMATED_CONFIDENCE,
+                                gsd_estimated=True)
         else:
-            photos.append(PhotoResult(path=shot.path, radius_m=radius, gsd_mm_px=None))
+            photo = PhotoResult(path=shot.path, radius_m=radius, gsd_mm_px=None)
+        photo.center_row_px = center_rows.get(shot.path)
+        if axes is not None:
+            axis = axes[k]
+            photo.s_m = axis.s_m
+            photo.axis_confidence = _axis_confidence(axis)
+            if axis.axis_image_deg is not None and axis.axis_view_deg is not None:
+                photo.axis_image_deg, photo.axis_view_deg = axis.axis_image_deg, axis.axis_view_deg
+                photo.focal_px = focal_px(width, focal_mm, sensor_mm) if width > 0 else None
+        photos.append(photo)
     return photos
 
 
+def _decimal1(value: float) -> str:
+    return f"{value:.1f}".replace(".", ",")
+
+
+def reanchor(section: SectionResult, blade_length_m: float, root_row_px: float | None,
+             tip_row_px: float | None) -> SectionResult:
+    """La sección con el radio anclado en la raíz y/o la punta confirmadas sobre la tira guardada.
+
+    Las filas se pasan a la coordenada `s` del eje de la pala con las fotos que están en la tira
+    (`row_to_s`) y el radio de cada foto con `s_m` sale de `anchored_radii` (las demás conservan el
+    suyo). La calibración pasa a las filas confirmadas: con las dos, mm/px = longitud / distancia
+    entre ellas; con una, la otra fila y la escala salen de la relación fila ↔ s de las fotos. Sin
+    ninguna, el radio que traen las fotos (confianza «low») y la calibración no cambian. Avisa si la
+    distancia raíz-punta medida con el vuelo se aparta más de LENGTH_WARN_PCT de la longitud.
+
+    No modifica `section`. Lanza AnchorError (sección sin cambios) si una fila cae fuera de la tira,
+    no hay fotos suficientes para ubicarla o las anclas no son coherentes (p. ej. invertidas).
+    """
+    last = max(0, section.height_px - 1)
+    for line, row in (("raíz", root_row_px), ("punta", tip_row_px)):
+        if row is not None and not (math.isfinite(row) and 0 <= row <= last):
+            raise AnchorError(ANCHOR_OUTSIDE.format(line=line))
+    placed = [p for p in section.photos if p.center_row_px is not None and p.s_m is not None]
+    rows, positions = [p.center_row_px for p in placed], [p.s_m for p in placed]
+    s_root = None if root_row_px is None else row_to_s(rows, positions, root_row_px)
+    s_tip = None if tip_row_px is None else row_to_s(rows, positions, tip_row_px)
+    indices = [k for k, p in enumerate(section.photos) if p.s_m is not None]
+    radii, level = anchored_radii([section.photos[k].s_m for k in indices], blade_length_m,
+                                  [section.photos[k].radius_m for k in indices], s_root, s_tip)
+
+    photos = [replace(p) for p in section.photos]
+    for k, radius in zip(indices, radii):
+        photos[k].radius_m = radius
+    calibration = dict(section.calibration)
+    if root_row_px is None and tip_row_px is None:
+        root, tip = calibration.get("root_row_px"), calibration.get("tip_row_px")
+    else:
+        if root_row_px is not None and tip_row_px is not None:
+            root, tip = float(root_row_px), float(tip_row_px)
+        else:   # filas por metro de s, con la misma relación fila ↔ s que `row_to_s`
+            lo, hi = min(rows), max(rows)
+            rows_per_m = (hi - lo) / (row_to_s(rows, positions, hi) - row_to_s(rows, positions, lo))
+            if root_row_px is not None:
+                root, tip = float(root_row_px), float(root_row_px) + rows_per_m * blade_length_m
+            else:
+                root, tip = float(tip_row_px) - rows_per_m * blade_length_m, float(tip_row_px)
+        calibration.update(root_row_px=min(max(int(round(root)), 0), last),
+                           tip_row_px=min(max(int(round(tip)), 0), last),
+                           blade_length_m=blade_length_m,
+                           mm_per_px=blade_length_m * 1000.0 / abs(tip - root), root_at_top=root < tip)
+    anchors = {"root_row_px": None if root is None else float(root),
+               "tip_row_px": None if tip is None else float(tip),
+               "root_confirmed": root_row_px is not None, "tip_confirmed": tip_row_px is not None}
+    warnings = [w for w in section.warnings if not w.startswith(LENGTH_PREFIX)]
+    if s_root is not None and s_tip is not None:
+        pct = length_error_pct(s_root, s_tip, blade_length_m)
+        if abs(pct) > LENGTH_WARN_PCT:
+            warnings.append(LENGTH_MISMATCH.format(measured=_decimal1(s_tip - s_root),
+                                                   length=_decimal1(blade_length_m), pct=_decimal1(pct)))
+    return replace(section, photos=photos, calibration=calibration, anchors=anchors,
+                   radius_confidence=level, warnings=warnings)
+
+
 def _write_summary(path: Path, blade_length_m: float, results: list[SectionResult]) -> None:
-    """Mismo formato que `reconstruction._write_summary`, más `"method": "single_stop"`."""
+    """Mismo formato que `reconstruction._write_summary`, más `"method": "single_stop"`, la confianza
+    del radio y las anclas por cara y el eje de la pala por foto."""
     data = {
         "version": 1,
         "method": METHOD_SINGLE_STOP,
@@ -462,9 +587,13 @@ def _write_summary(path: Path, blade_length_m: float, results: list[SectionResul
             "blade": r.blade, "face": r.face, "strip": r.strip_path.name,
             "width_px": r.width_px, "height_px": r.height_px, "calibration": r.calibration,
             "direction": r.direction, "chord": r.chord, "warnings": r.warnings,
+            "radius_confidence": r.radius_confidence, "anchors": r.anchors,
             "photos": [{"file": p.path.name, "radius_m": p.radius_m, "gsd_mm_px": p.gsd_mm_px,
                         "gsd_source": p.gsd_source, "gsd_confidence": p.gsd_confidence,
-                        "gsd_estimated": p.gsd_estimated} for p in r.photos],
+                        "gsd_estimated": p.gsd_estimated, "axis_image_deg": p.axis_image_deg,
+                        "axis_view_deg": p.axis_view_deg, "focal_px": p.focal_px, "s_m": p.s_m,
+                        "center_row_px": p.center_row_px, "axis_confidence": p.axis_confidence}
+                       for p in r.photos],
         } for r in results],
     }
     path.parent.mkdir(parents=True, exist_ok=True)
