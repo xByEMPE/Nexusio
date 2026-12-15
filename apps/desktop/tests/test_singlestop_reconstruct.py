@@ -11,9 +11,9 @@ import cv2
 import numpy as np
 import pytest
 
-from nexus_desktop.domain.reconstruction import load_image
+from nexus_desktop.domain.reconstruction import PhotoResult, SectionResult, load_image
 from nexus_desktop.singlestop.anchor import AnchorError
-from nexus_desktop.singlestop.geometry import EARTH_RADIUS_M, root_distances_from_path
+from nexus_desktop.singlestop.geometry import EARTH_RADIUS_M, PhotoAxis, root_distances_from_path
 from nexus_desktop.singlestop.model import (
     DIST_MEASURED, DIST_PLANNED, SOURCE_EXCEL, SOURCE_NEXUS, Shot, SingleStopInspection,
 )
@@ -721,3 +721,138 @@ def test_reanchor_on_a_tip_to_root_face(tmp_path, wtg):
     out = reanchor(s, L, float(cal["root_row_px"]), float(cal["tip_row_px"]))
     assert out.radius_confidence == "high"
     assert [p.radius_m for p in out.photos] == pytest.approx([x.root_m for x in shots], abs=0.5)
+
+
+# --- ronda de arreglos 1 (Task 10) ------------------------------------------------------------
+
+def _found_row(strip: np.ndarray, photo: np.ndarray, factor: float) -> float:
+    """Fila del centro de `photo` en la tira guardada, buscando su parte central en la imagen."""
+    half_h, half_w = 120, 160
+    cy, cx = VIEW_H // 2, VIEW_W // 2
+    patch = photo[cy - half_h:cy + half_h, cx - half_w:cx + half_w]
+    if factor != 1.0:
+        patch = cv2.resize(patch, None, fx=factor, fy=factor, interpolation=cv2.INTER_AREA)
+    result = cv2.matchTemplate(cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY), cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY),
+                               cv2.TM_CCOEFF_NORMED)
+    _min, best, _minloc, (_x, y) = cv2.minMaxLoc(result)
+    assert best > 0.9
+    # el centro del recorte es la fila VIEW_H // 2 de la foto; su centro, (VIEW_H − 1) / 2
+    return y + patch.shape[0] / 2 - (VIEW_H // 2 - (VIEW_H - 1) / 2) * factor
+
+
+@pytest.mark.parametrize("max_side", [None, 1000])
+def test_center_row_is_where_the_photo_is_in_the_saved_strip(tmp_path, wtg, monkeypatch, max_side):
+    if max_side:   # tira reducida por clamp_strip
+        monkeypatch.setattr("nexus_desktop.domain.reconstruction.MAX_STRIP_SIDE", max_side)
+    shots = make_face(wtg, "A", "LE")
+    s = run(inspection(wtg, shots), tmp_path / "out", fine=False)[0]
+    factor = s.chord["scale_to_strip"]
+    assert (factor < 1) == bool(max_side)
+    strip = load_image(s.strip_path)
+    for shot, photo in zip(shots, s.photos):
+        found = _found_row(strip, load_image(shot.path), factor)
+        assert photo.center_row_px == pytest.approx(found, abs=1.5)
+
+
+def _synthetic_section(height=1000, rows_per_m=10.0, first_row=100.0, n=6) -> SectionResult:
+    """Sección hecha a mano: la foto k mira s = 10·k m y su centro está en first_row + rows_per_m·s."""
+    photos = [PhotoResult(path=Path(f"f{k}.jpg"), radius_m=10.0 * k, gsd_mm_px=1.0, s_m=10.0 * k,
+                          center_row_px=first_row + rows_per_m * 10.0 * k) for k in range(n)]
+    return SectionResult(blade="A", face="LE", strip_path=Path("tira.jpg"), width_px=400, height_px=height,
+                         calibration={"root_row_px": 0, "tip_row_px": 0, "blade_length_m": L, "mm_per_px": 1.0,
+                                      "root_at_top": False},
+                         photos=photos, radius_confidence="low",
+                         anchors={"root_row_px": 0.0, "tip_row_px": 0.0, "root_confirmed": False,
+                                  "tip_confirmed": False})
+
+
+def _snapshot(s):
+    return (dict(s.calibration), dict(s.anchors), s.radius_confidence, [p.radius_m for p in s.photos],
+            list(s.warnings))
+
+
+@pytest.mark.parametrize("which", ["root", "tip"])
+def test_one_anchor_on_the_wrong_end_is_refused(tmp_path, wtg, which):
+    _shots, s = _processed(tmp_path, wtg)
+    cal = s.calibration
+    before = _snapshot(s)
+    with pytest.raises(AnchorError, match="muy fuera de la tira"):
+        if which == "root":    # la raíz confirmada donde está la punta
+            reanchor(s, L, float(cal["tip_row_px"]), None)
+        else:                  # la punta confirmada donde está la raíz
+            reanchor(s, L, None, float(cal["root_row_px"]))
+    assert _snapshot(s) == before
+
+
+def test_derived_end_slightly_outside_the_strip_is_kept_unclamped(tmp_path, wtg):
+    shots, s = _processed(tmp_path, wtg)
+    cal = s.calibration
+    px_per_m = 1000 / cal["mm_per_px"]
+    assert cal["tip_row_px"] <= 2                                    # la punta, arriba del todo
+    root = cal["root_row_px"] - 2 * px_per_m                         # 2 m (2,4 % de L) hacia la punta
+    out = reanchor(s, L, root, None)
+    tip = out.calibration["tip_row_px"]
+    assert isinstance(tip, int) and tip < 0                          # fuera de la tira, sin recortar
+    assert out.anchors["tip_row_px"] == tip
+    assert out.calibration["root_row_px"] == round(root)
+    span = abs(tip - out.calibration["root_row_px"])
+    assert span * out.calibration["mm_per_px"] == pytest.approx(L * 1000, rel=0.005)
+    assert out.radius_confidence == "medium"
+    assert [p.radius_m for p in out.photos] == pytest.approx([max(x.root_m - 2, 0.0) for x in shots], abs=0.5)
+    # más allá del 5 % (5 m): no se acepta
+    with pytest.raises(AnchorError):
+        reanchor(s, L, cal["root_row_px"] - 5 * px_per_m, None)
+
+
+@pytest.mark.parametrize("which", ["root", "tip"])
+def test_one_anchor_with_the_root_at_the_top(which):
+    s = _synthetic_section()                       # 10 filas por metro, la raíz (s = 0) en la fila 100
+    if which == "root":
+        out = reanchor(s, L, 100.0, None)
+    else:
+        out = reanchor(s, L, None, 100.0 + 10.0 * L)
+    cal = out.calibration
+    assert (cal["root_row_px"], cal["tip_row_px"]) == (100, 920)
+    assert cal["root_at_top"] is True and cal["mm_per_px"] == pytest.approx(100.0)
+    assert out.anchors["root_row_px"] == 100.0 and out.anchors["tip_row_px"] == 920.0
+    assert out.radius_confidence == "medium"
+    assert [p.radius_m for p in out.photos] == pytest.approx([10.0 * k for k in range(6)])
+
+
+def test_axis_values_are_all_set_or_all_none(tmp_path):
+    shots = [Shot(path=tmp_path / f"{k}.jpg", blade="A", face="LE", order=k, lat=None, lon=None, alt_m=None,
+                  yaw_deg=0.0, pitch_deg=0.0, distance_m=None, distance_kind=None, root_m=5.0 * k)
+             for k in range(2)]
+    axes = [PhotoAxis(axis_image_deg=1.0, axis_view_deg=90.0, s_m=5.0 * k, depth_residual_m=0.0,
+                      side_residual_m=0.0) for k in range(2)]
+    # sin ancho conocido (ni foto cargada ni EXIF): no hay F, así que tampoco α ni φ
+    photos = rc._photo_results(shots, [0.0, 5.0], {}, {}, FOCAL, SENSOR, L, axes, {})
+    for p, a in zip(photos, axes):
+        assert (p.axis_image_deg, p.axis_view_deg, p.focal_px) == (None, None, None)
+        assert p.axis_confidence == "low" and p.s_m == a.s_m
+    with_width = rc._photo_results(shots, [0.0, 5.0], {}, {shots[0].path: VIEW_W}, FOCAL, SENSOR, L, axes, {})
+    for p in with_width:   # el ancho de la primera foto cargada vale para las demás
+        assert None not in (p.axis_image_deg, p.axis_view_deg, p.focal_px) and p.axis_confidence == "high"
+
+
+def test_warnings_use_the_singular_for_one_photo(tmp_path, wtg, monkeypatch):
+    real = rc.photo_axes
+
+    def one_tilted(shots, root_to_tip):
+        axes = real(shots, root_to_tip)
+        axes[1] = replace(axes[1], axis_view_deg=60.0)
+        return axes
+
+    shots = make_face(wtg, "A", "LE")
+    base = fake_exif(extra={"LRFTargetDistance": 2.0, "CalibratedFocalLength": 3000.0})   # 0,67 mm/px
+
+    def reader(paths, exiftool, cancel=None):
+        out = base(paths, exiftool, cancel)
+        out[shots[3].path]["LRFTargetDistance"] = 9.0                                    # 3 mm/px
+        return out
+
+    monkeypatch.setattr(rc, "photo_axes", one_tilted)
+    s = run(inspection(wtg, shots), tmp_path / "out", exif_reader=reader)[0]
+    assert ("1 foto con la cámara a más de 15° de la perpendicular a la pala: medidas poco fiables en ella"
+            in s.warnings)
+    assert "Resolución menor de 1 px/mm en 1 foto" in s.warnings

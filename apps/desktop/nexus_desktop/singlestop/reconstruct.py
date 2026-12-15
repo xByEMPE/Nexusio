@@ -82,6 +82,8 @@ MAX_DEPTH_RESIDUAL_M = 3.0            # |residuo| sobre el eje óptico mayor: ej
 MAX_SIDE_RESIDUAL_M = 4.0             # |residuo| lateral mayor: eje de la foto poco fiable
 LOW_RESOLUTION_MM_PX = 1.0            # GSD mayor: menos de 1 px por mm
 LENGTH_WARN_PCT = 1.0                 # raíz-punta medida con el vuelo frente a la longitud: más, se avisa
+DERIVED_OUTSIDE_FRACTION = 0.05       # con un ancla, el otro extremo puede salirse de la tira hasta esta
+                                      # fracción de la longitud de la pala; más, el ancla no es coherente
 
 NO_MODEL_WARNING = ("Aviso: no se encontró el modelo de segmentación (blade_unet_512.onnx); "
                     "las fotos se colocan solo con los datos del vuelo, sin alinearlas con la pala.")
@@ -108,11 +110,13 @@ GPS_MISMATCH = ("Atención: las coordenadas {origin} no coinciden con las del GP
 TURNING = ("Fotos de {code} tomadas mientras el dron giraba: {names}; puede excluirlas en resultados.")
 ROOT_ABOVE = ("Atención: en {code} la raíz queda por encima de la punta en la tira; revisa los metros "
               "a la raíz de las fotos.")
-OBLIQUE = "{n} fotos con la cámara a más de 15° de la perpendicular a la pala: medidas poco fiables en ellas"
-LOW_RESOLUTION = "Resolución menor de 1 px/mm en {n} fotos"
+OBLIQUE = "{n} {noun} con la cámara a más de 15° de la perpendicular a la pala: medidas poco fiables en {them}"
+LOW_RESOLUTION = "Resolución menor de 1 px/mm en {n} {noun}"
 LENGTH_PREFIX = "Longitud medida con el vuelo:"
 LENGTH_MISMATCH = LENGTH_PREFIX + " {measured} m frente a {length} m ({pct} %)"
 ANCHOR_OUTSIDE = "La línea de la {line} queda fuera de la tira."
+DERIVED_OUTSIDE = ("Con la línea de la {line} ahí, la {other} quedaría muy fuera de la tira: revisa que la "
+                   "línea marcada sea la de la {line}.")
 
 
 class _Cancelled(Exception):
@@ -444,10 +448,11 @@ def _face(blade: str, face: str, shots: list[Shot], exif: dict[Path, dict | None
     if axes is not None:
         oblique = sum(1 for a in axes if not _near_perpendicular(a))
         if oblique:
-            warn(OBLIQUE.format(n=oblique), 0.95)
+            warn(OBLIQUE.format(n=oblique, noun=_photos_noun(oblique), them="ella" if oblique == 1 else "ellas"),
+                 0.95)
     coarse = sum(1 for p in photos if p.gsd_mm_px is not None and p.gsd_mm_px > LOW_RESOLUTION_MM_PX)
     if coarse:
-        warn(LOW_RESOLUTION.format(n=coarse), 0.95)
+        warn(LOW_RESOLUTION.format(n=coarse, noun=_photos_noun(coarse)), 0.95)
     anchors = {"root_row_px": float(root_px), "tip_row_px": float(tip_px),
                "root_confirmed": False, "tip_confirmed": False}
     progress(f"  {face}: tira de {width}x{height} px", 1.0)
@@ -455,6 +460,10 @@ def _face(blade: str, face: str, shots: list[Shot], exif: dict[Path, dict | None
                          calibration=calibration, photos=photos,
                          direction="root_to_tip" if root_to_tip else "tip_to_root",
                          chord=chord, warnings=warnings, radius_confidence="low", anchors=anchors)
+
+
+def _photos_noun(n: int) -> str:
+    return "foto" if n == 1 else "fotos"
 
 
 def _near_perpendicular(axis: PhotoAxis) -> bool:
@@ -479,8 +488,9 @@ def _photo_results(shots: list[Shot], roots: list[float | None], exif: dict[Path
     GSD: el del EXIF (`compute_gsd`, p. ej. láser) si da valor; si no, el de la distancia del
     vuelo (estimado, confianza baja); sin distancia, sin GSD. Siempre con el ancho de la foto
     original, igual que la focal en píxeles. Con `axes` (uno por foto) cada foto lleva α, φ, F,
-    `s_m` y su confianza; una foto sin dirección de la pala (la cámara mira a lo largo de ella) se
-    queda sin α, φ ni F, con confianza «low». `center_rows`: fila del centro en la tira guardada.
+    `s_m` y su confianza. α, φ y F van los tres o ninguno: una foto sin dirección de la pala (la
+    cámara mira a lo largo de ella) o sin ancho conocido (sin F) se queda sin los tres, con
+    confianza «low». `center_rows`: fila del centro en la tira guardada.
     """
     fallback_width = next(iter(widths.values()), 0)
     center_rows = center_rows or {}
@@ -505,10 +515,12 @@ def _photo_results(shots: list[Shot], roots: list[float | None], exif: dict[Path
         if axes is not None:
             axis = axes[k]
             photo.s_m = axis.s_m
-            photo.axis_confidence = _axis_confidence(axis)
-            if axis.axis_image_deg is not None and axis.axis_view_deg is not None:
+            if axis.axis_image_deg is not None and axis.axis_view_deg is not None and width > 0:
                 photo.axis_image_deg, photo.axis_view_deg = axis.axis_image_deg, axis.axis_view_deg
-                photo.focal_px = focal_px(width, focal_mm, sensor_mm) if width > 0 else None
+                photo.focal_px = focal_px(width, focal_mm, sensor_mm)
+                photo.axis_confidence = _axis_confidence(axis)
+            else:
+                photo.axis_confidence = "low"
         photos.append(photo)
     return photos
 
@@ -524,12 +536,17 @@ def reanchor(section: SectionResult, blade_length_m: float, root_row_px: float |
     Las filas se pasan a la coordenada `s` del eje de la pala con las fotos que están en la tira
     (`row_to_s`) y el radio de cada foto con `s_m` sale de `anchored_radii` (las demás conservan el
     suyo). La calibración pasa a las filas confirmadas: con las dos, mm/px = longitud / distancia
-    entre ellas; con una, la otra fila y la escala salen de la relación fila ↔ s de las fotos. Sin
-    ninguna, el radio que traen las fotos (confianza «low») y la calibración no cambian. Avisa si la
-    distancia raíz-punta medida con el vuelo se aparta más de LENGTH_WARN_PCT de la longitud.
+    entre ellas; con una, la otra fila y la escala salen de la relación fila ↔ s de las fotos. La
+    fila deducida no se recorta a la tira (puede ser negativa o pasar de su alto): así siempre
+    |punta − raíz| · mm/px = longitud (salvo el redondeo de las filas), y `anchors` lleva el mismo
+    valor. Sin ninguna, el radio que traen las fotos (confianza «low») y la calibración no cambian.
+    Avisa si la distancia raíz-punta medida con el vuelo se aparta más de LENGTH_WARN_PCT de la
+    longitud.
 
-    No modifica `section`. Lanza AnchorError (sección sin cambios) si una fila cae fuera de la tira,
-    no hay fotos suficientes para ubicarla o las anclas no son coherentes (p. ej. invertidas).
+    No modifica `section`. Lanza AnchorError (sección sin cambios) si una fila confirmada cae fuera
+    de la tira, la fila deducida se sale de ella más de DERIVED_OUTSIDE_FRACTION de la longitud (p.
+    ej. la raíz confirmada en el extremo de la punta), no hay fotos suficientes para ubicarla o las
+    anclas no son coherentes (p. ej. invertidas).
     """
     last = max(0, section.height_px - 1)
     for line, row in (("raíz", root_row_px), ("punta", tip_row_px)):
@@ -539,6 +556,21 @@ def reanchor(section: SectionResult, blade_length_m: float, root_row_px: float |
     rows, positions = [p.center_row_px for p in placed], [p.s_m for p in placed]
     s_root = None if root_row_px is None else row_to_s(rows, positions, root_row_px)
     s_tip = None if tip_row_px is None else row_to_s(rows, positions, tip_row_px)
+    root = tip = None
+    if (root_row_px is None) != (tip_row_px is None):   # una sola ancla: se deduce el otro extremo
+        lo, hi = min(rows), max(rows)                    # filas por metro de s, como `row_to_s`
+        rows_per_m = (hi - lo) / (row_to_s(rows, positions, hi) - row_to_s(rows, positions, lo))
+        if root_row_px is not None:
+            root, tip = float(root_row_px), float(root_row_px) + rows_per_m * blade_length_m
+            derived, line, other = tip, "raíz", "punta"
+        else:
+            root, tip = float(tip_row_px) - rows_per_m * blade_length_m, float(tip_row_px)
+            derived, line, other = root, "punta", "raíz"
+        outside = max(0.0, -derived, derived - last)
+        if outside > DERIVED_OUTSIDE_FRACTION * blade_length_m * abs(rows_per_m):
+            raise AnchorError(DERIVED_OUTSIDE.format(line=line, other=other))
+        derived_row = float(int(round(derived)))
+        root, tip = (root, derived_row) if root_row_px is not None else (derived_row, tip)
     indices = [k for k, p in enumerate(section.photos) if p.s_m is not None]
     radii, level = anchored_radii([section.photos[k].s_m for k in indices], blade_length_m,
                                   [section.photos[k].radius_m for k in indices], s_root, s_tip)
@@ -552,15 +584,8 @@ def reanchor(section: SectionResult, blade_length_m: float, root_row_px: float |
     else:
         if root_row_px is not None and tip_row_px is not None:
             root, tip = float(root_row_px), float(tip_row_px)
-        else:   # filas por metro de s, con la misma relación fila ↔ s que `row_to_s`
-            lo, hi = min(rows), max(rows)
-            rows_per_m = (hi - lo) / (row_to_s(rows, positions, hi) - row_to_s(rows, positions, lo))
-            if root_row_px is not None:
-                root, tip = float(root_row_px), float(root_row_px) + rows_per_m * blade_length_m
-            else:
-                root, tip = float(tip_row_px) - rows_per_m * blade_length_m, float(tip_row_px)
-        calibration.update(root_row_px=min(max(int(round(root)), 0), last),
-                           tip_row_px=min(max(int(round(tip)), 0), last),
+        # sin recortar a la tira: la fila deducida puede caer fuera (ver el docstring)
+        calibration.update(root_row_px=int(round(root)), tip_row_px=int(round(tip)),
                            blade_length_m=blade_length_m,
                            mm_per_px=blade_length_m * 1000.0 / abs(tip - root), root_at_top=root < tip)
     anchors = {"root_row_px": None if root is None else float(root),
