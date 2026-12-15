@@ -36,6 +36,14 @@ export type ViewerCapture = {
     t_max_c: number | null;
   } | null;
   sequence_index: number | null;
+  /** Eje raíz → punta en la foto (°, 0 = arriba, horario); de `blade_captures`. */
+  axis_image_deg: number | null;
+  /** Ángulo entre el eje óptico y el eje de la pala (°). */
+  axis_view_deg: number | null;
+  /** Focal en px de la foto original. */
+  focal_px: number | null;
+  radius_confidence: Enums["confidence_level"] | null;
+  axis_confidence: Enums["confidence_level"] | null;
 };
 
 const FACE_ORDER: Record<string, number> = { TE: 0, PS: 1, LE: 2, SS: 3 };
@@ -78,7 +86,10 @@ export type SavedMeasurements = FindingMeasurements & { gsd_mm_px_used: number |
  */
 export function measurementsForSave(
   region: Region,
-  capture: Pick<ViewerCapture, "width_px" | "height_px" | "gsd_mm_px" | "radius_center_m">,
+  capture: Pick<
+    ViewerCapture,
+    "width_px" | "height_px" | "gsd_mm_px" | "radius_center_m" | "axis_image_deg" | "axis_view_deg" | "focal_px"
+  >,
   _clientSent?: unknown,
 ): SavedMeasurements {
   const m = findingMeasurements(region, {
@@ -87,6 +98,9 @@ export function measurementsForSave(
     gsd_mm_px: capture.gsd_mm_px,
     rc_m: capture.radius_center_m,
     tipAtTop: TIP_AT_TOP,
+    axisImageDeg: capture.axis_image_deg,
+    axisViewDeg: capture.axis_view_deg,
+    focalPx: capture.focal_px,
   });
   const used = capture.gsd_mm_px != null && capture.gsd_mm_px > 0 ? capture.gsd_mm_px : null;
   return { ...m, gsd_mm_px_used: used };
@@ -182,6 +196,11 @@ export async function loadInspectionViewer(
             }
           : null,
         sequence_index: c.sequence_index,
+        axis_image_deg: b?.axis_image_deg ?? null,
+        axis_view_deg: b?.axis_view_deg ?? null,
+        focal_px: b?.focal_px ?? null,
+        radius_confidence: b?.radius_confidence ?? null,
+        axis_confidence: b?.axis_confidence ?? null,
       };
     }),
   );

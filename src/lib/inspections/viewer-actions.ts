@@ -92,6 +92,23 @@ async function typeIsValid(sb: Sb, typeId: string, inspectionId: string): Promis
   return findingTypeMatches(t, insp.kind);
 }
 
+type BladeAxisRow = {
+  radius_center_m: number | null;
+  axis_image_deg: number | null;
+  axis_view_deg: number | null;
+  focal_px: number | null;
+};
+
+/** Radio central y datos del eje de `blade_captures` (todo null si la foto no es de pala). */
+function bladeAxis(blade: BladeAxisRow | null): BladeAxisRow {
+  return {
+    radius_center_m: blade?.radius_center_m ?? null,
+    axis_image_deg: blade?.axis_image_deg ?? null,
+    axis_view_deg: blade?.axis_view_deg ?? null,
+    focal_px: blade?.focal_px ?? null,
+  };
+}
+
 export async function createFinding(fd: FormData): Promise<ActionResult> {
   const g = await gate(staffOnly);
   if ("error" in g) return g.error;
@@ -115,12 +132,12 @@ export async function createFinding(fd: FormData): Promise<ActionResult> {
   if (!(await typeIsValid(g.sb, d.type_id, d.inspection_id))) return fail(BAD_TYPE);
   const { data: blade } = await g.sb
     .from("blade_captures")
-    .select("radius_center_m")
+    .select("radius_center_m, axis_image_deg, axis_view_deg, focal_px")
     .eq("capture_id", cap.id)
     .maybeSingle();
 
   // Las medidas se recalculan aquí; cualquier valor enviado en el formulario se ignora.
-  const m = measurementsForSave(d.region as RegionIn, { ...cap, radius_center_m: blade?.radius_center_m ?? null });
+  const m = measurementsForSave(d.region as RegionIn, { ...cap, ...bladeAxis(blade) });
   const { error } = await g.sb.from("findings").insert({
     project_id: cap.project_id,
     inspection_id: d.inspection_id,
@@ -176,13 +193,10 @@ export async function updateFinding(fd: FormData): Promise<ActionResult> {
     if (!cap) return fail("No se encontró la foto.");
     const { data: blade } = await g.sb
       .from("blade_captures")
-      .select("radius_center_m")
+      .select("radius_center_m, axis_image_deg, axis_view_deg, focal_px")
       .eq("capture_id", current.capture_id)
       .maybeSingle();
-    Object.assign(
-      patch,
-      measurementsForSave(regionSrc as RegionIn, { ...cap, radius_center_m: blade?.radius_center_m ?? null }),
-    );
+    Object.assign(patch, measurementsForSave(regionSrc as RegionIn, { ...cap, ...bladeAxis(blade) }));
   }
   if (d.region !== undefined) patch.region = d.region as unknown as NonNullable<Json>;
 

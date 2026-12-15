@@ -20,6 +20,11 @@ const cap = (o: Partial<ViewerCapture>): ViewerCapture => ({
   paired_capture_id: null,
   thermal: null,
   sequence_index: null,
+  axis_image_deg: null,
+  axis_view_deg: null,
+  focal_px: null,
+  radius_confidence: null,
+  axis_confidence: null,
   ...o,
 });
 
@@ -68,7 +73,32 @@ describe("measurementsForSave", () => {
   });
   test("sin GSD todo es null", () => {
     const r = measurementsForSave(box, cap({ gsd_mm_px: null }), { width_mm: 5 });
-    expect(r).toEqual({ width_mm: null, length_mm: null, area_mm2: null, radius_m: null, gsd_mm_px_used: null });
+    expect(r).toEqual({
+      width_mm: null,
+      length_mm: null,
+      area_mm2: null,
+      radius_m: null,
+      radius_start_m: null,
+      radius_end_m: null,
+      gsd_mm_px_used: null,
+    });
+  });
+  test("captura con eje: medidas sobre la pala y radios de inicio y fin", () => {
+    const N = 4000;
+    const region: Region = { type: "box", points: [[1900 / N, 1990 / N], [2100 / N, 2010 / N]] };
+    const r = measurementsForSave(
+      region,
+      cap({ width_px: N, height_px: N, gsd_mm_px: 1, radius_center_m: 40, axis_image_deg: 90, axis_view_deg: 90, focal_px: 1000 }),
+    );
+    expect(r).toEqual({
+      length_mm: 200,
+      width_mm: 20,
+      area_mm2: 4000,
+      radius_m: 40,
+      radius_start_m: 39.9,
+      radius_end_m: 40.1,
+      gsd_mm_px_used: 1,
+    });
   });
 });
 

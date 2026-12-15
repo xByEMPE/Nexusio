@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { distanceToLine, findingMeasurements, polygonAreaPx, rectangleFrom3Points, rectangleMeasurements, segmentMeasurement } from "./measure";
 import { radiusAtRow } from "./radius";
+import type { Region } from "./measure";
+import type { Pt } from "./transform";
 import { rulerTicks } from "./ruler";
 
-const cap = { width_px: 1000, height_px: 1000, gsd_mm_px: 2, rc_m: 5, tipAtTop: true };
+const cap = { width_px: 1000, height_px: 1000, gsd_mm_px: 2, rc_m: 5, tipAtTop: true, axisImageDeg: null, axisViewDeg: null, focalPx: null };
 
 describe("polygonAreaPx", () => {
   it("cordón de zapatos", () => {
@@ -25,6 +27,8 @@ describe("findingMeasurements", () => {
       length_mm: 200,
       area_mm2: 80000,
       radius_m: 5.7,
+      radius_start_m: 5.6,
+      radius_end_m: 5.8,
     });
   });
   it("recuadro con esquinas en cualquier orden", () => {
@@ -51,6 +55,8 @@ describe("findingMeasurements", () => {
       length_mm: null,
       area_mm2: null,
       radius_m: null,
+      radius_start_m: null,
+      radius_end_m: null,
     });
   });
   it("sin radio central, solo radius_m es null", () => {
@@ -189,5 +195,98 @@ describe("segmentMeasurement", () => {
 
   it("entrada degenerada: dos puntos iguales dan 0 mm y longitudinal", () => {
     expect(segmentMeasurement(o, o, 3)).toEqual({ distance_mm: 0, kind: "longitudinal" });
+  });
+});
+
+// --- Medidas sobre el plano de la pala (Single Stop) ---------------------------------------------
+
+describe("findingMeasurements sobre la pala", () => {
+  const N = 4000;
+  const geo = { width_px: N, height_px: N, gsd_mm_px: 1, rc_m: 40, tipAtTop: true, axisImageDeg: 90, axisViewDeg: 90, focalPx: 1000 };
+  const box: Region = { type: "box", points: [[1900 / N, 1990 / N], [2100 / N, 2010 / N]] };
+
+  it("con eje (α = 90, φ = 90): largo a lo largo del eje, ancho de borde a borde, radios de inicio y fin", () => {
+    const r = findingMeasurements(box, geo);
+    expect(r).toEqual({
+      length_mm: 200,
+      width_mm: 20,
+      area_mm2: 4000,
+      radius_m: 40,
+      radius_start_m: 39.9,
+      radius_end_m: 40.1,
+    });
+  });
+
+  it("misma región sin eje: resultado actual más inicio y fin por las filas extremas", () => {
+    const r = findingMeasurements(box, { ...geo, axisImageDeg: null, axisViewDeg: null, focalPx: null });
+    expect(r.length_mm).toBe(20);
+    expect(r.width_mm).toBe(200);
+    expect(r.radius_m).toBe(40);
+    expect(r.radius_start_m).toBe(39.99);
+    expect(r.radius_end_m).toBe(40.01);
+  });
+
+  it("solo algunos datos del eje (α sin F): como sin eje", () => {
+    const r = findingMeasurements(box, { ...geo, focalPx: null });
+    expect(r.length_mm).toBe(20);
+    expect(r.width_mm).toBe(200);
+  });
+
+  it("polígono alineado girado 30° con α = 30: lados reales", () => {
+    const c = { x: 2000, y: 2000 };
+    const a = { x: Math.sin(Math.PI / 6), y: -Math.cos(Math.PI / 6) }; // raíz → punta en la foto
+    const b = { x: -a.y, y: a.x }; // de borde a borde
+    const at = (l: number, t: number): [number, number] => [(c.x + l * a.x + t * b.x) / N, (c.y + l * a.y + t * b.y) / N];
+    const poly: Region = { type: "polygon", aligned: true, points: [at(-150, -20), at(150, -20), at(150, 20), at(-150, 20)] };
+    const r = findingMeasurements(poly, { ...geo, axisImageDeg: 30 });
+    expect(r.length_mm).toBeCloseTo(300, 2);
+    expect(r.width_mm).toBeCloseTo(40, 2);
+    expect(r.area_mm2).toBeCloseTo(12000, 2);
+    expect(r.radius_start_m).toBeCloseTo(39.85, 2);
+    expect(r.radius_end_m).toBeCloseTo(40.15, 2);
+  });
+
+  it("un vértice que no proyecta: todo null", () => {
+    // α = 0, φ = 10: las filas de arriba de la foto no cortan el plano (o lo cortan casi en paralelo).
+    const r = findingMeasurements(
+      { type: "box", points: [[1900 / N, 0], [2100 / N, 100 / N]] },
+      { ...geo, axisImageDeg: 0, axisViewDeg: 10 },
+    );
+    expect(Object.values(r).every((x) => x === null)).toBe(true);
+  });
+
+  it("sin radio central: inicio y fin null, medidas sí", () => {
+    const r = findingMeasurements(box, { ...geo, rc_m: null });
+    expect(r.length_mm).toBe(200);
+    expect(r.radius_m).toBeNull();
+    expect(r.radius_start_m).toBeNull();
+    expect(r.radius_end_m).toBeNull();
+  });
+});
+
+describe("segmentMeasurement y rectangleMeasurements con eje", () => {
+  const geom = { width_px: 4000, height_px: 4000, gsd_mm_px: 1, rc_m: 40, tipAtTop: true, axisImageDeg: 90, axisViewDeg: 90, focalPx: 1000 };
+
+  it("segmento horizontal con α = 90 es longitudinal; sin geometría, transversal", () => {
+    expect(segmentMeasurement({ x: 0, y: 0 }, { x: 100, y: 0 }, 1, geom)).toEqual({ distance_mm: 100, kind: "longitudinal" });
+    expect(segmentMeasurement({ x: 0, y: 0 }, { x: 100, y: 0 }, 1).kind).toBe("transversal");
+  });
+
+  it("geometría sin eje: igual que sin geometría", () => {
+    const noAxis = { ...geom, axisImageDeg: null };
+    expect(segmentMeasurement({ x: 0, y: 0 }, { x: 100, y: 0 }, 1, noAxis)).toEqual({ distance_mm: 100, kind: "transversal" });
+  });
+
+  it("rectángulo: longitudinal es el lado a lo largo del eje de la pala", () => {
+    const corners = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 10 }, { x: 0, y: 10 }] as [Pt, Pt, Pt, Pt];
+    expect(rectangleMeasurements(corners, 1, geom)).toEqual({ longitudinal_mm: 100, transversal_mm: 10, area_mm2: 1000 });
+    expect(rectangleMeasurements(corners, 1)).toEqual({ longitudinal_mm: 10, transversal_mm: 100, area_mm2: 1000 });
+  });
+
+  it("punto que no proyecta: sin medida (null)", () => {
+    const oblique = { ...geom, axisImageDeg: 0, axisViewDeg: 10 };
+    expect(segmentMeasurement({ x: 2000, y: 0 }, { x: 2000, y: 2000 }, 1, oblique)).toBeNull();
+    const corners = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 10 }, { x: 0, y: 10 }] as [Pt, Pt, Pt, Pt];
+    expect(rectangleMeasurements(corners, 1, oblique)).toBeNull();
   });
 });

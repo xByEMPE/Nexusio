@@ -19,6 +19,11 @@ const cap = (id: string, preview: string | null): ViewerCapture => ({
   paired_capture_id: null,
   thermal: null,
   sequence_index: 1,
+  axis_image_deg: null,
+  axis_view_deg: null,
+  focal_px: null,
+  radius_confidence: null,
+  axis_confidence: null,
 });
 
 describe("toViewerPhotos", () => {

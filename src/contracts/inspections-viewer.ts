@@ -3,10 +3,18 @@ import { z } from "zod";
 const unit = z.number().min(0).max(1);
 const point = z.tuple([unit, unit]);
 
-/** Región normalizada (0–1), igual a `Region` de `@/lib/blade`. */
+/**
+ * Región normalizada (0–1), igual a `Region` de `@/lib/blade`. `aligned` (recuadro alineado con la
+ * pala) solo con exactamente 4 puntos.
+ */
 export const RegionInputSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("box"), points: z.tuple([point, point]) }),
-  z.object({ type: z.literal("polygon"), points: z.array(point).min(3) }),
+  z
+    .object({ type: z.literal("polygon"), points: z.array(point).min(3), aligned: z.literal(true).optional() })
+    .refine((r) => r.aligned !== true || r.points.length === 4, {
+      message: "Un recuadro alineado tiene exactamente 4 puntos.",
+      path: ["points"],
+    }),
 ]);
 
 const severity = z.number().int().min(1).max(5);

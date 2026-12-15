@@ -11,6 +11,8 @@ export const HISTORY_FIELD_LABEL: Record<string, string> = {
   length_mm: "Longitudinal",
   area_mm2: "Área",
   radius_m: "Radio",
+  radius_start_m: "Radio inicio",
+  radius_end_m: "Radio fin",
   gsd_mm_px_used: "GSD usado",
   client_reviewed_at: "Revisión del cliente",
 };

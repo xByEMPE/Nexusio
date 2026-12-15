@@ -24,6 +24,15 @@ describe("RegionInputSchema", () => {
   test("rechaza polygon con 2 puntos", () => {
     expect(RegionInputSchema.safeParse({ type: "polygon", points: box.points }).success).toBe(false);
   });
+  test("polygon alineado: solo con exactamente 4 puntos", () => {
+    const four = [[0, 0], [1, 0], [1, 1], [0, 1]];
+    const r = RegionInputSchema.safeParse({ type: "polygon", aligned: true, points: four });
+    expect(r.success).toBe(true);
+    expect(r.data).toEqual({ type: "polygon", aligned: true, points: four });
+    expect(RegionInputSchema.safeParse({ type: "polygon", aligned: true, points: poly.points }).success).toBe(false);
+    expect(RegionInputSchema.safeParse({ type: "polygon", aligned: true, points: [...four, [0.5, 0.5]] }).success).toBe(false);
+    expect(RegionInputSchema.safeParse({ type: "polygon", aligned: false, points: four }).success).toBe(false);
+  });
   test("rechaza punto fuera de [0,1]", () => {
     expect(RegionInputSchema.safeParse({ type: "box", points: [[0, 0], [1.2, 0.5]] }).success).toBe(false);
     expect(RegionInputSchema.safeParse({ type: "box", points: [[0, -0.1], [1, 0.5]] }).success).toBe(false);
