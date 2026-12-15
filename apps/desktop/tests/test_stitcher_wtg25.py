@@ -4,7 +4,8 @@ Los valores se obtuvieron ejecutando el código ORIGINAL (`BladeImporterApp._adv
 y `BladeStitcher.calculate_longitudinal_chord`, sin modificar) sobre las mismas fotos,
 con el mismo redimensionado (800x600, INTER_AREA), las mismas máscaras del modelo U-Net y
 el orden invertido de LE/TE (ver el reporte de la Task 5). La forma coincide además con las
-tiras que el monolito dejó en `WTG 25/25_img_stitched/`.
+tiras que el monolito dejó en `WTG 25/25_img_stitched/`. El EXIF exportado de cada foto se lee
+de `exif_data\\` o, si esa carpeta no está, del `<foto>_exif.json` junto a la foto.
 
 Requiere la carpeta de ejemplo (NEXUS_SAMPLE_WTG) y el modelo (NEXUS_MODEL_PATH); si faltan, se omite.
 """
@@ -57,6 +58,12 @@ def segmenter():
     return BladeSegmenter(MODEL)
 
 
+def _exif_json(photo: Path) -> Path:
+    """EXIF exportado de la foto: en `exif_data\\` (formato antiguo) o junto a la foto."""
+    legacy = WTG / "exif_data" / f"{photo.stem}_exif.json"
+    return legacy if legacy.is_file() else photo.with_name(f"{photo.stem}_exif.json")
+
+
 def _load_section(blade, face, segmenter):
     folder = WTG / f"Blade {blade}" / face
     paths = sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in (".jpg", ".jpeg"))
@@ -65,7 +72,7 @@ def _load_section(blade, face, segmenter):
         img = cv2.imread(str(p))
         if img is None:
             continue
-        exif = json.loads((WTG / "exif_data" / f"{p.stem}_exif.json").read_text(encoding="utf-8"))
+        exif = json.loads(_exif_json(p).read_text(encoding="utf-8"))
         img = resize_for_processing(img)
         images.append(img)
         masks.append(segmenter.predict(img))
