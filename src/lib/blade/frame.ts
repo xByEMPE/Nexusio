@@ -1,3 +1,4 @@
+import { radiusAtRow } from "./radius";
 import type { Pt } from "./transform";
 
 /** Geometría de una foto para proyectar píxeles al plano de la pala. */
@@ -47,15 +48,14 @@ export function bladePlane(p: Pt, g: BladeGeometry): { long_mm: number; trans_si
   const ph = g.axisViewDeg! * RAD;
   const F = g.focalPx!;
   const a: V3 = [Math.sin(ph) * Math.sin(al), -Math.sin(ph) * Math.cos(al), Math.cos(ph)];
-  const nRaw: V3 = [-Math.cos(ph) * a[0], -Math.cos(ph) * a[1], 1 - Math.cos(ph) * a[2]];
-  const nLen = Math.hypot(nRaw[0], nRaw[1], nRaw[2]);
-  if (!(nLen > 0)) return null;
-  const n: V3 = [nRaw[0] / nLen, nRaw[1] / nLen, nRaw[2] / nLen];
+  // n = normalizar((0,0,1) − cos φ·a), en forma cerrada (ya es unitario).
+  const n: V3 = [-Math.cos(ph) * Math.sin(al), Math.cos(ph) * Math.cos(al), Math.sin(ph)];
   const b = cross(n, a);
   const d = F * gsd;
   const rho: V3 = [x, y, F];
   const rn = dot(rho, n);
-  if (!(rn > 1e-6 * Math.hypot(x, y, F))) return null;
+  // Rayo a menos de ~5,7° del plano de la pala: la proyección se dispara, sin medida.
+  if (!(rn >= 0.1 * Math.hypot(x, y, F))) return null;
   const t = (d * n[2]) / rn;
   const X: V3 = [t * x, t * y, t * F];
   const D: V3 = [X[0], X[1], X[2] - d];
@@ -74,6 +74,10 @@ export function bladePoint(p: Pt, g: BladeGeometry): { long_mm: number; trans_mm
 /** Radio (m) del píxel, sin redondear ni recortar. null si falta rc_m o bladePoint. */
 export function radiusAtPoint(p: Pt, g: BladeGeometry): number | null {
   if (g.rc_m == null || !Number.isFinite(g.rc_m)) return null;
+  const gsd = g.gsd_mm_px;
+  if (gsd == null || !Number.isFinite(gsd) || gsd <= 0) return null;
+  // Sin eje: la fórmula exacta de siempre, bit a bit.
+  if (!hasAxis(g)) return radiusAtRow(p.y, { rc_m: g.rc_m, gsd_mm_px: gsd, height_px: g.height_px, tipAtTop: g.tipAtTop });
   const r = bladePoint(p, g);
   if (r === null) return null;
   // long_mm va raíz → punta (con o sin eje), y el radio crece hacia la punta.

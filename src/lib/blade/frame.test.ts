@@ -58,19 +58,23 @@ describe("compatibilidad con radiusAtRow", () => {
   for (const tipAtTop of [true, false]) {
     test(`sin eje, tipAtTop=${tipAtTop}`, () => {
       const g = { ...base, tipAtTop };
+      if (!tipAtTop) {
+        const c = { rc_m: 10, gsd_mm_px: 1, width_px: 100, height_px: 3956, axisImageDeg: null, axisViewDeg: null, focalPx: null, tipAtTop: false };
+        expect(radiusAtPoint({ x: 0, y: 223 }, c)).toBe(radiusAtRow(223, { rc_m: 10, gsd_mm_px: 1, height_px: 3956, tipAtTop: false }));
+      }
       for (const y of rows) {
         const exp = radiusAtRow(y, { rc_m: 30, gsd_mm_px: 1.1, height_px: H, tipAtTop });
-        expect(radiusAtPoint({ x: 1234, y }, g)!).toBeCloseTo(exp, 9);
-      }
-    });
-    test(`α=0, φ=90, tipAtTop=${tipAtTop}`, () => {
-      const g = { ...withAxis(0, 90, 7777, 1.1), tipAtTop: true };
-      for (const y of rows) {
-        const exp = radiusAtRow(y, { rc_m: 30, gsd_mm_px: 1.1, height_px: H, tipAtTop: true });
-        expect(radiusAtPoint({ x: 10, y }, g)!).toBeCloseTo(exp, 9);
+        expect(radiusAtPoint({ x: 1234, y }, g)!).toBe(exp);
       }
     });
   }
+  test("α=0, φ=90: coincide con la fórmula de punta arriba", () => {
+    const g = withAxis(0, 90, 7777, 1.1);
+    for (const y of rows) {
+      const exp = radiusAtRow(y, { rc_m: 30, gsd_mm_px: 1.1, height_px: H, tipAtTop: true });
+      expect(radiusAtPoint({ x: 10, y }, g)!).toBeCloseTo(exp, 9);
+    }
+  });
 });
 
 describe("casos sin medida", () => {
@@ -82,11 +86,14 @@ describe("casos sin medida", () => {
   test("rc_m nulo", () => {
     expect(radiusAtPoint({ x: 1, y: 1 }, { ...base, rc_m: null })).toBeNull();
   });
-  test("rayo paralelo al plano", () => {
-    const g = withAxis(0, 10, 1000);
-    const y = -1000 * Math.tan((80 * Math.PI) / 180);
-    expect(bladePoint({ x: W / 2, y: H / 2 + y }, g)).toBeNull();
-    expect(bladePoint({ x: W / 2, y: H / 2 + y * 2 }, g)).toBeNull();
+  test("rayo casi paralelo al plano (φ=10)", () => {
+    const g = { ...withAxis(0, 10, 1000), gsd_mm_px: 1 };
+    const at = (y: number) => bladePoint({ x: W / 2, y: H / 2 + y }, g);
+    expect(at(-1000 * Math.tan((10 * Math.PI) / 180))).toBeNull();
+    expect(at(-170)).toBeNull();
+    const c = at(0);
+    expect(c).not.toBeNull();
+    expect(Number.isFinite(c!.long_mm)).toBe(true);
   });
 });
 
