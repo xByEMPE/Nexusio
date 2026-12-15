@@ -1,4 +1,5 @@
 """Pruebas de la unión de una cara Single Stop (escena sintética)."""
+import cv2
 import numpy as np
 import pytest
 
@@ -83,19 +84,52 @@ def test_fine_adjustment_gives_up_beyond_the_cap():
     assert s.centers[3][1] - s.centers[2][1] == pytest.approx(-120.0)
 
 
+FAR_ERRORS = [(0, 70), (0, -70), (0, 90), (0, 120), (0, -120), (0, 150), (0, -150), (0, 200), (0, -200),
+              (60, 0), (150, 0)]   # más allá del tope (40) y del radio de búsqueda (120)
+
+
 @pytest.mark.parametrize("angle", [0, 30, 110])
 def test_errors_beyond_the_cap_never_move_a_photo_to_a_wrong_place(angle):
-    # marcas cada 50 px: un error de 70 a 100 px deja un falso encaje dentro del tope
-    imgs, off = views(SCENE, angle=angle, step=200, n=4)
+    # marcas cada 50 px: un error grande deja falsos encajes dentro del tope
+    imgs, off = views(SCENE, angle=angle, step=200, n=8)
+    rot = [rotate_image(i, angle)[0] for i in imgs]
+    ro = rotate_offsets(off, angle)
+    for k in range(0, 7, 2):
+        truth = ro[k + 1] - ro[k]
+        for err in FAR_ERRORS:
+            expected = truth + err
+            got = refine_shift(rot[k], rot[k + 1], tuple(expected))
+            assert got is None or np.allclose(got, truth, atol=1.01) \
+                or np.allclose(got, np.round(expected), atol=1.01), (k, err, got)
+
+
+@pytest.mark.parametrize("angle", [0, 30, 110])
+def test_far_errors_in_a_face_end_at_the_true_or_the_geometric_place(angle):
+    imgs, off = views(SCENE, angle=angle, step=200, n=8)
     truth = np.diff(rotate_offsets(off, angle), axis=0)
-    for err in [(0, 70), (0, -70), (0, 90), (0, 100), (60, 0)]:
+    for err in [(0, 120), (0, -150), (0, 200)]:
         bad = off.copy()
-        bad[2] += rotate_offsets(np.array([err], dtype=float), -angle)[0]
+        bad[1::2] += rotate_offsets(np.array([err], dtype=float), -angle)[0]   # fotos 2, 4, 6 y 8
         geom = np.diff(rotate_offsets(bad, angle), axis=0)
         got = np.diff(np.array(stitch_face(imgs, bad, float(angle)).centers), axis=0)
-        for k in (1, 2):                       # las dos uniones de la foto movida
+        for k in range(7):                     # cada unión toca una foto movida
             assert np.allclose(got[k], truth[k], atol=1.01) or np.allclose(got[k], geom[k], atol=1.01), \
                 (err, k, got[k])
+
+
+def test_out_of_range_scores_are_ignored(monkeypatch):
+    # la correlación con máscara puede dar valores enormes donde la ventana es casi lisa
+    imgs, _ = views(SCENE, angle=0, step=200, n=3)
+    real = cv2.matchTemplate
+
+    def with_spike(*args, **kwargs):
+        res = real(*args, **kwargs)
+        r = (res.shape[0] - 1) // 2
+        res[r + 10, r] = 5.0                   # corrección falsa de 10 px dentro del tope
+        return res
+
+    monkeypatch.setattr(cv2, "matchTemplate", with_spike)
+    assert refine_shift(imgs[0], imgs[1], (0.0, -200.0)) == pytest.approx((0.0, -200.0))
 
 
 def test_featureless_overlap_keeps_geometry():

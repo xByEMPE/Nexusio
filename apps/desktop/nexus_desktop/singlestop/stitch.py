@@ -14,7 +14,10 @@ BAND_MARGIN = 0.15              # margen a cada lado de la pala al recortar, com
 
 FINE_SEARCH_PX = 3 * FINE_MAX_SHIFT_PX   # se busca más allá del tope para saber si el mejor encaje está fuera
 FINE_MIN_MARGIN = 0.05          # ventaja mínima del mejor encaje sobre el siguiente (si no, ambiguo)
+FINE_SMALL_PX = 3               # correcciones hasta aquí no se verifican más (inofensivas aunque fallen)
+FINE_AGREEMENT_RATIO = 0.5      # tras corregir, la diferencia de píxeles debe bajar al menos a la mitad
 PEAK_RADIUS_PX = 12             # entorno del mejor encaje que no cuenta como «siguiente»
+MIN_COMMON_FRACTION = 0.1       # zona común válida mínima, como fracción de la foto: si no, no hay qué comparar
 MIN_OVERLAP_PX = 16             # zona común mínima (alto y ancho) para intentar el ajuste fino
 VALID_LEVEL = 250               # nivel de la máscara girada a partir del cual el píxel no se mezcla con el borde
 BAND_MIN_FRACTION = 0.05        # columnas con menos pala que esta fracción del máximo no cuentan como banda
@@ -62,19 +65,20 @@ def _rotate_mask(mask: np.ndarray, angle_deg: float) -> np.ndarray:
     return out > 127
 
 
-def _gradient(img: np.ndarray, valid: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+def _gray(img: np.ndarray) -> np.ndarray:
+    return (img if img.ndim == 2 else cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)).astype(np.float32)
+
+
+def _gradient(img: np.ndarray, valid: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Magnitud del gradiente (Sobel) en gris y máscara (0/1) de los píxeles que cuentan.
 
-    `valid` es la máscara de `rotate_image` (None: toda la foto vale). Junto al vacío del giro
-    el gradiente es el borde de la foto, no la pala: se descarta con un margen.
+    `valid` marca la parte de la foto que existe (máscara de `rotate_image`). Junto al vacío
+    del giro el gradiente es el borde de la foto, no la pala: se descarta con un margen.
     """
-    gray = img if img.ndim == 2 else cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    gray = cv2.GaussianBlur(gray.astype(np.float32), (5, 5), 1.0)
+    gray = cv2.GaussianBlur(_gray(img), (5, 5), 1.0)
     gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
     gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
     mag = cv2.magnitude(gx, gy)
-    if valid is None:
-        return mag, np.ones(mag.shape, np.float32)
     keep = (valid > 0).astype(np.uint8)
     if not keep.all():
         keep = cv2.erode(keep, np.ones((9, 9), np.uint8), borderType=cv2.BORDER_CONSTANT, borderValue=1)
@@ -86,14 +90,19 @@ def refine_shift(prev: np.ndarray, cur: np.ndarray,
                  expected: tuple[float, float]) -> tuple[float, float] | None:
     """Corrige la posición (dx, dy) de `cur` respecto a `prev` comparando el gradiente de la zona común.
 
-    Toda la superficie de las dos fotos cuenta; `stitch_face` usa además las máscaras válidas
-    del giro (ver `_refine_shift`).
+    Sin máscaras, el vacío de una foto girada se reconoce como negro puro (una sombra negra
+    también se descarta: se pierde detalle, nunca se inventa un encaje). `stitch_face` usa en
+    su lugar las máscaras válidas de `rotate_image` (ver `_refine_shift`).
     """
-    return _refine_shift(prev, cur, expected, None, None)
+    return _refine_shift(prev, cur, expected, _non_black(prev), _non_black(cur))
+
+
+def _non_black(img: np.ndarray) -> np.ndarray:
+    return (img.max(axis=2) if img.ndim == 3 else img) > 0
 
 
 def _refine_shift(prev: np.ndarray, cur: np.ndarray, expected: tuple[float, float],
-                  prev_valid: np.ndarray | None, cur_valid: np.ndarray | None) -> tuple[float, float] | None:
+                  prev_valid: np.ndarray, cur_valid: np.ndarray) -> tuple[float, float] | None:
     """`refine_shift` contando solo los píxeles válidos de las dos fotos.
 
     La plantilla es la zona común en la posición esperada, limitada a los píxeles válidos en
@@ -102,7 +111,9 @@ def _refine_shift(prev: np.ndarray, cur: np.ndarray, expected: tuple[float, floa
     en el tope o más allá, la posición verdadera puede estar fuera y se devuelve None. También
     None si la zona común es demasiado pequeña o lisa, si la mejor puntuación no llega a
     `FINE_MIN_SCORE` o si otro encaje lejano queda a menos de `FINE_MIN_MARGIN` (marcas
-    repetidas, bordes de la pala que encajan a cualquier altura).
+    repetidas, bordes de la pala que encajan a cualquier altura). Una corrección de más de
+    `FINE_SMALL_PX` además debe superar en ese margen a la puntuación sin corregir y reducir la
+    diferencia de gris a `FINE_AGREEMENT_RATIO` de la que había.
     """
     ex, ey = int(round(expected[0])), int(round(expected[1]))
     gp, vp = _gradient(prev, prev_valid)
@@ -116,7 +127,8 @@ def _refine_shift(prev: np.ndarray, cur: np.ndarray, expected: tuple[float, floa
         return None
     tpl = np.ascontiguousarray(gc[y0 - ey:y1 - ey, x0 - ex:x1 - ex])
     common = np.ascontiguousarray(vc[y0 - ey:y1 - ey, x0 - ex:x1 - ex] * vp[y0:y1, x0:x1])
-    if common.sum() < MIN_OVERLAP_PX ** 2 or float(tpl[common > 0].std()) < _FLAT_STD:
+    if common.sum() < max(MIN_OVERLAP_PX ** 2, MIN_COMMON_FRACTION * vc.sum()) \
+            or float(tpl[common > 0].std()) < _FLAT_STD:
         return None
     r = FINE_SEARCH_PX
     # fuera de `prev` no hay gradiente: relleno a cero para poder buscar ±r
@@ -124,6 +136,8 @@ def _refine_shift(prev: np.ndarray, cur: np.ndarray, expected: tuple[float, floa
     search = np.ascontiguousarray(padded[y0:y1 + 2 * r, x0:x1 + 2 * r])
     score = np.nan_to_num(cv2.matchTemplate(search, tpl, cv2.TM_CCOEFF_NORMED, mask=common),
                           nan=-1.0, posinf=-1.0, neginf=-1.0)
+    # con varianza casi nula (relleno, zonas lisas) la máscara da valores fuera de [-1, 1]
+    score[np.abs(score) > 1.0 + 1e-3] = -1.0
     best = int(np.argmax(score))
     by, bx = divmod(best, score.shape[1])
     top = float(score.flat[best])
@@ -136,7 +150,47 @@ def _refine_shift(prev: np.ndarray, cur: np.ndarray, expected: tuple[float, floa
     if top < FINE_MIN_SCORE or abs(cx) >= cap or abs(cy) >= cap \
             or top - float(others.max()) < FINE_MIN_MARGIN:
         return None
+    if max(abs(cx), abs(cy)) > FINE_SMALL_PX:
+        # una corrección de verdad encaja claramente mejor que la geometría y hace coincidir los
+        # píxeles; un falso encaje en marcas repetidas coincide en las marcas, no en el resto
+        if top - float(score[r, r]) < FINE_MIN_MARGIN:
+            return None
+        if not _pixels_agree_better(prev, cur, vp, vc, (ex, ey), (ex + cx, ey + cy)):
+            return None
     return float(ex + cx), float(ey + cy)
+
+
+def _prev_under_cur(prev_gray: np.ndarray, prev_valid: np.ndarray, shape: tuple[int, int],
+                    dx: int, dy: int) -> tuple[np.ndarray, np.ndarray]:
+    """Gris de `prev` bajo cada píxel de `cur` colocada en (dx, dy), y dónde existe."""
+    hp, wp = prev_gray.shape
+    hc, wc = shape
+    out = np.zeros(shape, np.float32)
+    ok = np.zeros(shape, bool)
+    x0, x1 = max(0, dx), min(wp, dx + wc)
+    y0, y1 = max(0, dy), min(hp, dy + hc)
+    if x1 > x0 and y1 > y0:
+        out[y0 - dy:y1 - dy, x0 - dx:x1 - dx] = prev_gray[y0:y1, x0:x1]
+        ok[y0 - dy:y1 - dy, x0 - dx:x1 - dx] = prev_valid[y0:y1, x0:x1] > 0
+    return out, ok
+
+
+def _pixels_agree_better(prev: np.ndarray, cur: np.ndarray, prev_valid: np.ndarray, cur_valid: np.ndarray,
+                         before: tuple[int, int], after: tuple[int, int]) -> bool:
+    """¿La corrección reduce claramente la diferencia de gris?
+
+    Se compara sobre los mismos píxeles de `cur`: los que tienen `prev` debajo en las dos
+    posiciones. Así una zona común distinta (p. ej. solo pala lisa) no finge un buen encaje.
+    """
+    pg, cg = _gray(prev), _gray(cur)
+    a, a_ok = _prev_under_cur(pg, prev_valid, cg.shape, *before)
+    b, b_ok = _prev_under_cur(pg, prev_valid, cg.shape, *after)
+    both = (cur_valid > 0) & a_ok & b_ok
+    if both.sum() < MIN_OVERLAP_PX ** 2:
+        return False
+    diff_before = float(np.abs(a - cg)[both].mean())
+    diff_after = float(np.abs(b - cg)[both].mean())
+    return diff_after <= FINE_AGREEMENT_RATIO * diff_before
 
 
 def _band_columns(blade: np.ndarray) -> tuple[int, int] | None:
