@@ -15,7 +15,7 @@ import { dbErrorMessage, fail, type ActionResult } from "@/lib/inspections/admin
 import { assertInspectionsEnabled } from "@/lib/inspections/flag";
 import { pickHistoryFields } from "@/lib/inspections/history";
 import { revalidateProjectPaths } from "@/lib/inspections/revalidate";
-import { findingTypeMatches, measurementsForSave, signOne } from "@/services/inspections/viewer-data";
+import { findingTypeMatches, measurementsForSave, patchMeasurements, signOne } from "@/services/inspections/viewer-data";
 import { createSessionClient } from "@/services/supabase/server";
 import type { Database, Json } from "@/services/supabase/database.types";
 
@@ -171,7 +171,7 @@ export async function updateFinding(fd: FormData): Promise<ActionResult> {
 
   const { data: current } = await g.sb
     .from("findings")
-    .select("id, project_id, inspection_id, capture_id, region")
+    .select("id, project_id, inspection_id, capture_id, region, radius_start_m, radius_end_m")
     .eq("id", d.id)
     .maybeSingle();
   if (!current) return fail("No se encontró el daño.");
@@ -196,7 +196,8 @@ export async function updateFinding(fd: FormData): Promise<ActionResult> {
       .select("radius_center_m, axis_image_deg, axis_view_deg, focal_px")
       .eq("capture_id", current.capture_id)
       .maybeSingle();
-    Object.assign(patch, measurementsForSave(regionSrc as RegionIn, { ...cap, ...bladeAxis(blade) }));
+    const m = measurementsForSave(regionSrc as RegionIn, { ...cap, ...bladeAxis(blade) });
+    Object.assign(patch, patchMeasurements(current, d.region !== undefined, m));
   }
   if (d.region !== undefined) patch.region = d.region as unknown as NonNullable<Json>;
 

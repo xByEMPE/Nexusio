@@ -106,6 +106,21 @@ export function measurementsForSave(
   return { ...m, gsd_mm_px_used: used };
 }
 
+/**
+ * Medidas que entran en el parche al editar un daño. Si la región no cambia en esta edición y el daño
+ * no tiene guardados ni radio de inicio ni de fin (daños anteriores a esas columnas), esos dos se
+ * dejan fuera: rellenarlos contaría como corrección del daño. Se rellenan al editar su región.
+ */
+export function patchMeasurements(
+  stored: { radius_start_m: number | null; radius_end_m: number | null },
+  regionChanged: boolean,
+  m: SavedMeasurements,
+): Partial<SavedMeasurements> {
+  if (regionChanged || stored.radius_start_m !== null || stored.radius_end_m !== null) return { ...m };
+  const { radius_start_m: _start, radius_end_m: _end, ...rest } = m;
+  return rest;
+}
+
 export type InspectionViewerData = {
   inspection: Tables["inspections"]["Row"];
   captures: ViewerCapture[];

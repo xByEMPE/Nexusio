@@ -1,7 +1,16 @@
 import { describe, expect, test } from "vitest";
 import type { Region } from "@/lib/blade";
 import { captureVersion, mosaicVersion } from "@/lib/inspections/media-url";
-import { findingTypeMatches, mediaUrlMaps, measurementsForSave, oneOrNull, orderCaptures, type ViewerCapture } from "./viewer-data";
+import {
+  findingTypeMatches,
+  mediaUrlMaps,
+  measurementsForSave,
+  oneOrNull,
+  orderCaptures,
+  patchMeasurements,
+  type SavedMeasurements,
+  type ViewerCapture,
+} from "./viewer-data";
 
 const cap = (o: Partial<ViewerCapture>): ViewerCapture => ({
   id: "x",
@@ -99,6 +108,39 @@ describe("measurementsForSave", () => {
       radius_end_m: 40.1,
       gsd_mm_px_used: 1,
     });
+  });
+});
+
+describe("patchMeasurements", () => {
+  const m: SavedMeasurements = {
+    width_mm: 200,
+    length_mm: 20,
+    area_mm2: 4000,
+    radius_m: 40,
+    radius_start_m: 39.99,
+    radius_end_m: 40.01,
+    gsd_mm_px_used: 1,
+  };
+  const old = { radius_start_m: null, radius_end_m: null };
+
+  test("editar solo notas de un daño sin inicio ni fin: no se rellenan (no se marca como corregido)", () => {
+    const r = patchMeasurements(old, false, m);
+    expect("radius_start_m" in r).toBe(false);
+    expect("radius_end_m" in r).toBe(false);
+    expect(r).toEqual({ width_mm: 200, length_mm: 20, area_mm2: 4000, radius_m: 40, gsd_mm_px_used: 1 });
+  });
+  test("editar la región: todas las medidas, inicio y fin incluidos", () => {
+    expect(patchMeasurements(old, true, m)).toEqual(m);
+  });
+  test("daño que ya tiene inicio y fin: se recalculan aunque la región no cambie", () => {
+    expect(patchMeasurements({ radius_start_m: 39.5, radius_end_m: 40.5 }, false, m)).toEqual(m);
+  });
+  test("solo uno de los dos guardado: se recalculan", () => {
+    expect(patchMeasurements({ radius_start_m: 39.5, radius_end_m: null }, false, m)).toEqual(m);
+  });
+  test("no muta las medidas recibidas", () => {
+    patchMeasurements(old, false, m);
+    expect(m.radius_start_m).toBe(39.99);
   });
 });
 
