@@ -232,7 +232,7 @@ def test_turbine_name_is_sanitized(tmp_path):
     j = write(tmp_path, "1.json", flight_json(1, "F1", [("A", "LE", 3)], 1, turbine='T:01/x. '))
     flights = read_flights([j])
     insp = _run(tmp_path, flights, [_card(tmp_path, numbers=(1, 2, 3))], [j])
-    assert insp.folder.name == "T_01_x" and insp.turbine == "T:01/x. "
+    assert insp.folder.name == "T_01_x" and insp.turbine == "T:01/x."
 
 
 def test_organize_writes_the_sidecar_so_the_folder_can_be_reopened(tmp_path):

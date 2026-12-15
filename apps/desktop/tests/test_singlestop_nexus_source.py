@@ -200,3 +200,69 @@ def test_check_assignment_skips_missing_data():
     s = _shot(50.0)
     s2 = PlannedShot(**{**s.__dict__, "lat": None, "lon": None, "time_utc": None})
     assert check_assignment(s2, T0 + timedelta(hours=3), 0) is None
+
+
+def test_card_folder_prefers_exact_then_suffix_then_substring(tmp_path):
+    ja = write(tmp_path, "1.json", flight_json(1, "T01-1", [("A", "LE", 1)], 1))
+    f = read_flights([ja])
+    c10 = _card(tmp_path, "DJI_T01-10", ["DJI_20261215101500_0001_V.JPG"])
+    c1 = _card(tmp_path, "DJI_T01-1", [])
+    kept, _, _, warns = match_files(f, [c10, c1])
+    assert kept == {} and any("1" in w for w in warns)  # la carpeta T01-1 está vacía: no se toma la T01-10
+    exact = _card(tmp_path, "T01-1", ["DJI_20261215101500_0001_V.JPG"])
+    kept, _, _, _ = match_files(f, [c10, exact])
+    assert kept[1].parent == exact
+
+
+def test_name_prefix_must_end_at_stem_end_or_underscore(tmp_path):
+    f = read_flights([write(tmp_path, "1.json", flight_json(1, "F1", [("A", "LE", 1)], 1))])
+    card = _card(tmp_path, "F1", ["DJI_20261215101500_00010_V.JPG"])
+    kept, _, unmentioned, warns = match_files(f, [card])
+    assert kept == {} and len(unmentioned) == 1 and warns
+
+
+def test_lens_variants_pick_first_and_warn(tmp_path):
+    f = read_flights([write(tmp_path, "1.json", flight_json(1, "F1", [("A", "LE", 1)], 1))])
+    card = _card(tmp_path, "F1", ["DJI_20261215101500_0001_W.JPG", "DJI_20261215101500_0001_V.JPG",
+                                  "DJI_20261215101500_0001_T.JPG"])
+    kept, _, unmentioned, warns = match_files(f, [card])
+    assert kept[1].name == "DJI_20261215101500_0001_T.JPG"
+    assert unmentioned == []
+    assert any("0001_T.JPG" in w and "2" in w for w in warns)
+
+
+@pytest.mark.parametrize("field", ["flight", "seq", "fileNo"])
+def test_non_numeric_values_raise_source_error_naming_file(tmp_path, field):
+    d = flight_json(1, "F", [("A", "LE", 1)], 1)
+    if field == "flight":
+        d["flight"] = "uno"
+    elif field == "seq":
+        d["images"][0]["seq"] = "x"
+    else:
+        d["images"][0]["capture"]["fileNo"] = "abc"
+    with pytest.raises(SourceError) as e:
+        read_flights([write(tmp_path, "malo.json", d)])
+    assert "malo.json" in str(e.value)
+
+
+def test_non_blade_entries_are_ignored_with_one_warning(tmp_path):
+    d = flight_json(1, "F", [("A", "LE", 2)], 1)
+    d["images"].append(_image(10, "LE", "X"))
+    d["images"].append(_image(11, "ZZ", "A"))
+    f = read_flights([write(tmp_path, "1.json", d)])
+    assert len(f.kept) == 2
+    assert [w for w in f.warnings if "2 entradas que no son de pala se ignoraron" in w]
+
+
+def test_missing_planned_block_leaves_planned_position_unknown(tmp_path):
+    d = flight_json(1, "F", [("A", "LE", 1)], 1)
+    del d["images"][0]["planned"]
+    s = read_flights([write(tmp_path, "1.json", d)]).kept[0]
+    assert (s.planned_lat, s.planned_lon, s.planned_alt_m) == (None, None, None)
+    assert check_assignment(s, T0 + timedelta(seconds=1), 0) is None
+
+
+def test_turbine_comparison_ignores_case_and_spaces(tmp_path):
+    j1 = write(tmp_path, "1.json", flight_json(1, "F1", [("A", "LE", 1)], 1, turbine=" T01 "))
+    j2 = write(tmp_path, "2.json", flight_json(2, "F2", [("A", "TE", 1)], 2, turbine="t01"))
+    assert read_flights([j1, j2]).turbine == "T01"

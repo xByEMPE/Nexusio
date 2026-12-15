@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from nexus_desktop.domain.files import list_jpegs
+from nexus_desktop.domain.wtg_folder import BLADES, FACES
 from nexus_desktop.singlestop.excel_source import SourceError
 from nexus_desktop.singlestop.model import DIST_MEASURED, DIST_PLANNED
 
@@ -38,9 +39,9 @@ class PlannedShot:
     pitch_deg: float | None
     distance_m: float | None
     distance_kind: str | None
-    planned_lat: float
-    planned_lon: float
-    planned_alt_m: float
+    planned_lat: float | None         # None si el JSON no trae posición planificada
+    planned_lon: float | None
+    planned_alt_m: float | None
 
 
 @dataclass
@@ -91,9 +92,18 @@ def _naive_utc(t: datetime) -> datetime:
     return t.astimezone(timezone.utc).replace(tzinfo=None) if t.tzinfo else t
 
 
-def _shot(img: dict, flight: int, folder: str) -> PlannedShot:
-    pl = img.get("planned") or {}
-    cap = img.get("capture") or {}
+def _int(v, what: str, path: Path) -> int:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != int(v):
+        raise SourceError(f"«{Path(path).name}» tiene un valor no numérico en «{what}»: {v!r}.")
+    return int(v)
+
+
+def _shot(img: dict, flight: int, folder: str, path: Path) -> PlannedShot:
+    pl = img.get("planned") if isinstance(img.get("planned"), dict) else {}
+    cap_raw = img.get("capture")
+    if cap_raw is not None and not isinstance(cap_raw, dict):
+        cap_raw = {}
+    cap = cap_raw or {}
     sensor, clearance = _num(cap.get("sensorDistance")), _num(cap.get("modelClearance"))
     if sensor is not None and sensor > 0:
         dist, kind = sensor, DIST_MEASURED
@@ -101,13 +111,14 @@ def _shot(img: dict, flight: int, folder: str) -> PlannedShot:
         dist = _first(clearance if clearance and clearance > 0 else None, _num(img.get("distanceToComponent")))
         kind = DIST_PLANNED if dist is not None else None
     file_no = cap.get("fileNo")
+    file_no = None if file_no is None else _int(file_no, "fileNo", path)
     name = cap.get("expectedFileName")
     return PlannedShot(
-        seq=int(img["seq"]), flight=flight, card_folder=folder,
+        seq=_int(img["seq"], "seq", path), flight=flight, card_folder=folder,
         blade=str(img.get("componentIndex")), face=str(img.get("componentView")),
         root_m=_num(img.get("distanceToRoot")) or 0.0, status=str(img.get("status")),
         expected_name=name if isinstance(name, str) and name else None,
-        file_no=int(file_no) if isinstance(file_no, (int, float)) and not isinstance(file_no, bool) else None,
+        file_no=file_no,
         time_utc=_parse_time(cap.get("time")),
         lat=_first(_num(cap.get("lat")), _num(pl.get("lat"))),
         lon=_first(_num(cap.get("lon")), _num(pl.get("lon"))),
@@ -115,8 +126,8 @@ def _shot(img: dict, flight: int, folder: str) -> PlannedShot:
         yaw_deg=_first(_num(cap.get("yaw")), _num(pl.get("yaw"))),
         pitch_deg=_first(_num(cap.get("gimbalPitch")), _num(pl.get("gimbalPitch"))),
         distance_m=dist, distance_kind=kind,
-        planned_lat=_num(pl.get("lat")) or 0.0, planned_lon=_num(pl.get("lon")) or 0.0,
-        planned_alt_m=_num(pl.get("alt")) or 0.0)
+        planned_lat=_num(pl.get("lat")), planned_lon=_num(pl.get("lon")),
+        planned_alt_m=_num(pl.get("alt")))
 
 
 def read_flights(json_paths: list[Path]) -> NexusFlights:
@@ -130,33 +141,41 @@ def read_flights(json_paths: list[Path]) -> NexusFlights:
             raise SourceError(f"«{Path(p).name}» no es un archivo de resultado de Nexus App.")
         loaded.append((Path(p), d))
 
-    turbines = {str(d.get("turbine")) for _, d in loaded}
+    turbines = {str(d.get("turbine")).strip().casefold() for _, d in loaded}
     if len(turbines) > 1:
         detail = ", ".join(f"«{p.name}» ({d.get('turbine')})" for p, d in loaded)
         raise SourceError(f"Los archivos son de turbinas distintas: {detail}. Elige los de una sola turbina.")
+    for p, d in loaded:
+        d["flight"] = 1 if d.get("flight") is None else _int(d.get("flight"), "flight", p)
     by_flight: dict[int, list[Path]] = {}
     for p, d in loaded:
-        by_flight.setdefault(int(d.get("flight") or 1), []).append(p)
+        by_flight.setdefault(d["flight"], []).append(p)
     for n, paths in by_flight.items():
         if len(paths) > 1:
             names = ", ".join(f"«{p.name}»" for p in paths)
             raise SourceError(f"Los archivos {names} son del mismo vuelo ({n}). Elige un archivo por vuelo.")
 
-    loaded.sort(key=lambda pd: int(pd[1].get("flight") or 1))
+    loaded.sort(key=lambda pd: pd[1]["flight"])
     warnings: list[str] = []
     shots: list[PlannedShot] = []
-    extras = 0
-    for _, d in loaded:
-        flight, folder = int(d.get("flight") or 1), str(d.get("folder") or "")
+    extras = non_blade = 0
+    for path, d in loaded:
+        flight, folder = d["flight"], str(d.get("folder") or "")
         for img in d.get("images") or []:
             if not isinstance(img, dict):
                 continue
             if img.get("status") == "extra" or "seq" not in img:
                 extras += 1
                 continue
-            shots.append(_shot(img, flight, folder))
+            if img.get("componentIndex") not in BLADES or img.get("componentView") not in FACES:
+                non_blade += 1
+                continue
+            shots.append(_shot(img, flight, folder, path))
     if extras:
         warnings.append(f"Se ignoran {extras} foto(s) extra (hechas fuera de lo planificado).")
+
+    if non_blade:
+        warnings.append(f"{non_blade} entradas que no son de pala se ignoraron.")
 
     latest: dict[tuple[str, str], int] = {}
     for s in shots:
@@ -169,29 +188,34 @@ def read_flights(json_paths: list[Path]) -> NexusFlights:
     for _, d in loaded:
         blade_len = _first(_num(d.get("bladeLength")), blade_len)
     id_photo = first.get("idPhoto")
-    return NexusFlights(turbine=str(first.get("turbine")), blade_length_m=blade_len, kept=kept,
+    return NexusFlights(turbine=str(first.get("turbine")).strip(), blade_length_m=blade_len, kept=kept,
                         superseded=superseded, id_photo=id_photo if isinstance(id_photo, dict) else None,
                         warnings=warnings)
 
 
 def _card_for(folder: str, card_folders: list[Path]) -> Path | None:
-    for c in card_folders:
-        if folder and folder in Path(c).name:
-            return Path(c)
+    if folder:
+        for test in (lambda n: n == folder, lambda n: n.endswith(folder), lambda n: folder in n):
+            for c in card_folders:
+                if test(Path(c).name):
+                    return Path(c)
     return Path(card_folders[0]) if len(card_folders) == 1 else None
 
 
-def _find_file(shot: PlannedShot, files: list[Path], taken: set[Path]) -> Path | None:
+def _find_file(shot: PlannedShot, files: list[Path], taken: set[Path]) -> tuple[Path | None, list[Path]]:
+    """(archivo elegido, variantes de lente descartadas)."""
+    free = [f for f in files if f not in taken]
+    found: list[Path] = []
     if shot.expected_name:
-        for f in files:
-            if f not in taken and f.stem.startswith(shot.expected_name):
-                return f
-    if shot.file_no is not None:
+        rx = re.compile(re.escape(shot.expected_name) + r"(?:_.*)?$")
+        found = [f for f in free if rx.match(f.stem)]
+    if not found and shot.file_no is not None:
         rx = re.compile(rf"_{shot.file_no:04d}(?:_[A-Za-z0-9]+)?$")
-        for f in files:
-            if f not in taken and rx.search(f.stem):
-                return f
-    return None
+        found = [f for f in free if rx.search(f.stem)]
+    if not found:
+        return None, []
+    found.sort(key=lambda f: f.name)
+    return found[0], found[1:]
 
 
 def match_files(flights: NexusFlights, card_folders: list[Path]):
@@ -210,12 +234,16 @@ def match_files(flights: NexusFlights, card_folders: list[Path]):
             if s.status != "captured":
                 continue
             card = _card_for(s.card_folder, [Path(c) for c in card_folders])
-            found = _find_file(s, listing.get(card, []), taken) if card else None
+            found, extra = _find_file(s, listing.get(card, []), taken) if card else (None, [])
             if found is None:
                 warnings.append(f"Falta la foto de la posición {s.seq} (pala {s.blade}, cara {s.face}, "
                                 f"vuelo {s.flight}): no está en la tarjeta.")
                 continue
             taken.add(found)
+            taken.update(extra)
+            if extra:
+                warnings.append(f"Para la posición {s.seq} (pala {s.blade}, cara {s.face}) se usa «{found.name}»; "
+                                f"se dejaron {len(extra)} variante(s) de lente.")
             out[keyf(s)] = found
     unmentioned = [f for files in listing.values() for f in files if f not in taken]
     for f in unmentioned:
@@ -235,7 +263,7 @@ def _distance_3d_m(shot: PlannedShot) -> float:
     mean_lat = math.radians((shot.lat + shot.planned_lat) / 2)
     dy = math.radians(shot.lat - shot.planned_lat) * EARTH_RADIUS_M
     dx = math.radians(shot.lon - shot.planned_lon) * math.cos(mean_lat) * EARTH_RADIUS_M
-    dz = (shot.alt_m - shot.planned_alt_m) if shot.alt_m is not None else 0.0
+    dz = (shot.alt_m - shot.planned_alt_m) if shot.alt_m is not None and shot.planned_alt_m is not None else 0.0
     return math.sqrt(dx * dx + dy * dy + dz * dz)
 
 
@@ -245,7 +273,8 @@ def check_assignment(shot: PlannedShot, exif_time: datetime | None, offset_s: fl
         diff = (_naive_utc(exif_time) - _naive_utc(shot.time_utc)).total_seconds() - offset_s
         if abs(diff) > TIME_TOLERANCE_S:
             return f"la hora no coincide ({diff:+.0f} s)"
-    if shot.lat is not None and shot.lon is not None:
+    if (shot.lat is not None and shot.lon is not None
+            and shot.planned_lat is not None and shot.planned_lon is not None):
         d = _distance_3d_m(shot)
         if d > POSITION_TOLERANCE_M:
             return f"a {d:.1f} m de su posición planificada"
