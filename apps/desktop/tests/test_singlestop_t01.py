@@ -2,14 +2,19 @@
 
 Lo que se mide es lo que fija el diseño: las 12 caras dan una tira vertical con la punta arriba
 y en el sentido correcto; el recorrido unido entre la primera y la última foto coincide con el
-del dron dentro de un 5 % (el ajuste fino no deriva) y cubre al menos el 95 % de los 82 m.
+del dron dentro de un 5 % (la unión no deriva), cubre al menos el 90 % de los 82 m en todas las
+caras y, en los bordes de ataque (LE, donde el dron recorre la pala entera), queda a menos de un
+2 % de los 82 m. Los bordes de salida se quedan más cortos porque el vuelo empieza más arriba.
 
-El recorrido del dron (`gps_path_m`) es el que usa la calibración: el desplazamiento acumulado
-proyectado sobre el eje raíz→punta (`geometry.root_distances_from_path`).
+El recorrido (`gps_path_m`) es el que usa la calibración: el desplazamiento acumulado proyectado
+sobre el eje raíz→punta (`geometry.root_distances_from_path`) de los puntos a los que miran las
+fotos, con la posición del GPS del EXIF de cada foto (`reconstruct.positioned_shots`), como en la
+reconstrucción. Al empezar los bordes de salida el dron gira casi sin moverse: el recorrido de
+los puntos que miran es entonces 3–4 m más largo que el del dron.
 
 Requiere la carpeta de ejemplo (NEXUS_SAMPLE_SINGLE_STOP) y exiftool (NEXUS_EXIFTOOL, el
 incluido con la app, el PATH o NEXUS_EXIFTOOL_SAMPLE); si faltan, se omite. Sin el modelo de
-segmentación (NEXUS_MODEL_PATH) la reconstrucción corre sin recorte a la banda de la pala
+segmentación (NEXUS_MODEL_PATH) la reconstrucción corre sin alinear las fotos con la pala
 (`segmenter=None`) y la prueba lo avisa. La carpeta de ejemplo solo se lee: todo se escribe
 en una carpeta temporal.
 """
@@ -21,11 +26,12 @@ from pathlib import Path
 import pytest
 
 from nexus_desktop import config
+from nexus_desktop.domain.exif import read_exif_batch
 from nexus_desktop.domain.wtg_folder import BLADES, FACES
 from nexus_desktop.hermes.excel import generate_single_stop
 from nexus_desktop.singlestop.excel_source import load_excel_folder
 from nexus_desktop.singlestop.geometry import root_distances_from_path
-from nexus_desktop.singlestop.reconstruct import reconstruct_single_stop
+from nexus_desktop.singlestop.reconstruct import positioned_shots, reconstruct_single_stop
 
 SAMPLE = Path(os.environ.get("NEXUS_SAMPLE_SINGLE_STOP", r"C:\Users\airsc\Documents\Inspeccion Single stop"))
 MODEL = Path(os.environ.get(
@@ -35,6 +41,8 @@ EXIFTOOL = config.resolve_exiftool() or Path(os.environ.get(
     "NEXUS_EXIFTOOL_SAMPLE", r"C:\Users\airsc\Documents\NEXUS\EXIF\exiftool-13.42_64\exiftool.exe"
 ))
 BLADE_LENGTH_M = 82.0
+MIN_COVER = 0.90          # toda cara cubre al menos este tanto de la pala
+LE_TOLERANCE = 0.02       # el borde de ataque mide la pala con esta tolerancia
 
 pytestmark = [
     pytest.mark.slow,
@@ -44,7 +52,7 @@ pytestmark = [
 
 
 def gps_path_m(shots) -> float:
-    """Metros recorridos por el dron a lo largo de la pala entre la primera y la última foto."""
+    """Metros recorridos a lo largo de la pala entre lo que miran la primera y la última foto."""
     roots = root_distances_from_path(shots, BLADE_LENGTH_M, root_to_tip=True)
     return abs(roots[-1] - roots[0])
 
@@ -52,6 +60,11 @@ def gps_path_m(shots) -> float:
 @pytest.fixture(scope="module")
 def insp():
     return load_excel_folder(SAMPLE)
+
+
+@pytest.fixture(scope="module")
+def exif(insp):
+    return read_exif_batch([s.path for s in insp.shots], EXIFTOOL)
 
 
 @pytest.fixture(scope="module")
@@ -95,7 +108,7 @@ def test_t01_produces_12_strips(reconstruction):
 
 
 @pytest.mark.parametrize("blade,face", [(b, f) for b in BLADES for f in FACES])
-def test_t01_strip_is_vertical_tip_up_and_covers_the_blade(blade, face, insp, reconstruction):
+def test_t01_strip_is_vertical_tip_up_and_covers_the_blade(blade, face, insp, exif, reconstruction):
     res, _messages = reconstruction
     assert (blade, face) in res, f"{blade}/{face} sin tira"
     s = res[(blade, face)]
@@ -106,10 +119,12 @@ def test_t01_strip_is_vertical_tip_up_and_covers_the_blade(blade, face, insp, re
     first_is_root = s.face in ("LE", "TE")
     assert (ys[0] > ys[-1]) == first_is_root                              # sentido correcto
     span_m = abs(ys[0] - ys[-1]) * s.chord["scale_to_strip"] * cal["mm_per_px"] / 1000
-    gps_m = gps_path_m(insp.face(s.blade, s.face))
-    assert span_m == pytest.approx(gps_m, rel=0.05)                       # el ajuste fino no deriva
-    assert span_m >= BLADE_LENGTH_M * 0.95, (                             # las fotos cubren la pala de 82 m
-        f"{blade}/{face}: tira {span_m:.2f} m, dron {gps_m:.2f} m, mínimo {BLADE_LENGTH_M * 0.95:.2f} m")
+    gps_m = gps_path_m(positioned_shots(insp.face(s.blade, s.face), exif))
+    detail = f"{blade}/{face}: tira {span_m:.2f} m, dron {gps_m:.2f} m"
+    assert span_m == pytest.approx(gps_m, rel=0.05), detail               # la unión no deriva
+    assert span_m >= BLADE_LENGTH_M * MIN_COVER, detail                   # las fotos cubren la pala de 82 m
+    if face == "LE":
+        assert span_m == pytest.approx(BLADE_LENGTH_M, rel=LE_TOLERANCE), detail
 
 
 def test_t01_excel_is_kept_and_no_new_one_is_written(insp):

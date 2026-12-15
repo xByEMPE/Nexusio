@@ -234,17 +234,26 @@ lista para subir. Se toma la de la subcarpeta `*_ID` (o el JPG suelto de la raí
 la que anota el JSON; si no aparece, «Elegir foto de identificación…» la copia a `<turbina>_ID\`.
 Nunca se usa una foto de pala como foto de identificación.
 
-**Sin marcado.** De importar se pasa directo a procesar. Cada foto se coloca en la tira con los
-datos del vuelo (posición del dron, rumbo e inclinación de la cámara, distancia a la pala); la cara
-entera se gira un solo ángulo para dejar la punta arriba (LE/TE se vuelan de raíz a punta, PS/SS
-de punta a raíz). Entre fotos vecinas un ajuste fino corrige unos pocos píxeles comparando la zona
-común; si no encuentra un encaje claro se queda la posición geométrica y la cara lo avisa
-(«ajuste fino no aplicado en N de M uniones»). La escala (mm/px) sale de los metros a la raíz de
-las fotos, no de dividir la longitud de pala entre las filas; si las fotos no llegan a la raíz o a
-la punta se añaden filas negras hasta incluirlas. Las fotos originales no se giran ni se
-reescriben: solo se endereza la tira. Una cara sin datos suficientes (fotos sin posición, escala
-incoherente con la geometría, posiciones imposibles) se omite con un mensaje «No se pudo unir
-A/LE: …» y el resto sigue.
+**Sin marcado.** De importar se pasa directo a procesar. La tira se une como en Standard: con
+la foto entera (no se recorta a la pala; solo se quita el borde vacío del lienzo), fusionando las
+zonas comunes con rampas e igualando la luminosidad de fotos vecinas (la cámara expone cada foto
+por su cuenta). Cada foto se gira lo que pide el eje de la pala visto con su propio rumbo e
+inclinación, así la pala queda vertical con la punta arriba también en las fotos tomadas mientras
+el dron giraba (LE/TE se vuelan de raíz a punta, PS/SS de punta a raíz). La posición del dron es la
+del GPS del EXIF de cada foto (la del Excel o del JSON solo si las fotos no lo traen; si difieren
+más de 20 m se avisa). A lo largo de la pala cada foto va donde miraba (posición del dron, rumbo,
+inclinación y distancia a la pala), con los límites de paso de Standard. De lado, con el modelo de
+segmentación, cada foto se alinea con los bordes de la pala de la anterior (el «ajuste fino»):
+el modelo reconoce la pala vertical, así que se aplica a la foto ya girada. La unión que no tiene
+bordes claros (máscara vacía o con cielo pegado, pala que llena la foto por los dos lados) se
+queda con la posición del vuelo y la cara lo avisa si son la mayoría («ajuste fino no aplicado en
+N de M uniones»); sin modelo, o con «Unir sin ajuste fino», todas. Las fotos tomadas con el rumbo
+a más de 25° del de la cara se avisan por nombre para que puedan excluirse. La escala (mm/px) sale
+de los metros a la raíz de las fotos, no de dividir la longitud de pala entre las filas; si las
+fotos no llegan a la raíz o a la punta se añaden filas negras hasta incluirlas. Las fotos
+originales no se giran ni se reescriben: solo se endereza la tira. Una cara sin datos suficientes
+(fotos sin posición, escala incoherente con la geometría, posiciones imposibles) se omite con un
+mensaje «No se pudo unir A/LE: …» y el resto sigue.
 
 En Resultados, cada cara Single Stop tiene «Unir sin ajuste fino» / «Unir con ajuste fino» y
 «Excluir fotos…» para volver a unir sin las fotos elegidas (las fotos excluidas de la tira se suben
@@ -258,21 +267,26 @@ así que **no** se sustituyen las distancias mayores a 7 m) y, si falta la medid
 de vuelo con aviso. En la carpeta con Excel se conserva el Excel original y no se escribe otro.
 
 **Lo que se vio con el ejemplo real** (T01: 288 fotos de 45 MP, 12 caras, pala de 82 m; prueba
-lenta `tests/test_singlestop_t01.py`):
-- Las 12 caras dan tira, vertical, con la punta arriba y en el sentido correcto, en unos 2 minutos
-  en total (unos 10 s por cara).
-- El ajuste fino casi nunca encuentra un encaje fiable en fotos reales (1 de 276 uniones): la pala
-  es blanca y lisa y el fondo lejano se mueve distinto que la pala. Las tiras quedan con la
-  posición geométrica y se ven escalones laterales de algunos píxeles a unas decenas entre fotos en
-  varias caras; revisa la tira antes de medir sobre ella.
-- Las fotos de transición al empezar o acabar una cara (el dron todavía girando hacia la pala)
-  quedan giradas o desplazadas en el extremo de la tira; si estorban, exclúyelas con «Excluir
-  fotos…».
-- En B/TE el recorrido entre la primera y la última foto es de 76,8 m (menos del 95 % de 82 m): la
-  pala se ve entera en la tira, pero los centros de las fotos no llegan a cubrirla; la prueba lenta
-  lo marca como fallo.
-- Las coordenadas del Excel de ejemplo están desplazadas respecto al EXIF (anonimizadas), así que
-  en las palas A y C las distancias salen hasta un 11 % más largas que con el GPS de las fotos.
+lenta `tests/test_singlestop_t01.py`, que exige a cada cara al menos el 90 % de la pala y a los
+bordes de ataque los 82 m con un 2 % de tolerancia):
+- Las 12 caras dan tira, vertical, con la punta arriba y en el sentido correcto, con la foto
+  entera alrededor de la pala, en unos 4 minutos en total con el modelo (unos 20 s por cara).
+- La pala sigue sin escalones de lado en casi todas las uniones (mediana de 1 px entre fotos
+  vecinas, antes 17 px). Quedan escalones de unos 10 px en algunas uniones cerca de la raíz, donde
+  la pala llena la foto y el modelo no da sus bordes (C/SS, C/PS), y la cara sigue la posición del
+  vuelo. En A/TE el modelo pega el cielo a la pala y ninguna unión se alinea: la tira es la del
+  vuelo, y se ve bien.
+- Al empezar los bordes de salida el dron gira casi sin moverse y la cámara barre la pala: esas
+  fotos se colocan donde miraban y se giran con su propio rumbo, y la cara avisa de las que se
+  tomaron con el rumbo a más de 25° del de la cara. En B/TE la foto de transición deja una imagen
+  doble de la raíz; puede excluirse.
+- En los bordes de ataque y salida la pala se ve de canto y se curva un poco hacia la punta;
+  parece el pre-curvado de la pala (la unión sigue sus bordes), no un giro mal calculado.
+- Todas las caras cubren más del 97 % de los 82 m (las LE, 81,4–81,9 m). La cámara ajusta la
+  exposición en cada foto (en B/TE el ISO va de 140 a 400; en A/SS, de 800 a 1600); se iguala con la
+  zona común de cada par de fotos y no se ven bandas.
+- Las coordenadas del Excel de ejemplo están desplazadas respecto al EXIF (anonimizadas, hasta
+  unos 730 km): se usan las del GPS de las fotos y se avisa una vez.
 
 ## Ajustes avanzados: Hermes
 
