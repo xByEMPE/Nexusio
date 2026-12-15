@@ -207,3 +207,16 @@ def test_root_distances_follow_where_the_photos_look_when_the_drone_turns_in_pla
     assert np.diff(roots)[:2] == pytest.approx([2.5, 2.6], abs=0.05)       # el dron no se movió
     still = [shot(i, 20.0, -100.0 + e / 104_605.0, 50.0, 0, 0) for i, e in enumerate(east)]
     assert look_points(still) == pytest.approx(enu(still), abs=1e-9)        # mirando igual: el recorrido del dron
+
+
+@pytest.mark.parametrize("bad", [0.0, -1.0, float("nan"), float("inf")])
+def test_a_photo_with_an_invalid_distance_is_interpolated_not_the_whole_face_lost(bad):
+    # un fallo del láser en una foto (distancia 0) no debe dejar la cara sin geometría
+    yaws = [-30, -15, 0, 0, 0, 0]
+    east = [0, 0, 0, 3, 6, 9]
+    good = [shot(i, 20.0, -100.0 + e / 104_605.0, 50.0, y, 0) for i, (y, e) in enumerate(zip(yaws, east))]
+    broken = [shot(i, 20.0, -100.0 + e / 104_605.0, 50.0, y, 0) for i, (y, e) in enumerate(zip(yaws, east))]
+    broken[3].distance_m = bad                 # entre dos fotos a 10 m: se interpola a 10 m
+    assert photo_layout(broken, 1000.0, True).offsets == pytest.approx(photo_layout(good, 1000.0, True).offsets)
+    assert look_points(broken) == pytest.approx(look_points(good))          # no cae al recorrido del dron
+    assert root_distances_from_path(broken, 82.0, True) == pytest.approx(root_distances_from_path(good, 82.0, True))

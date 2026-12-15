@@ -50,6 +50,15 @@ def _filled(shots: list[Shot], getter, circular: bool = False) -> np.ndarray:
     return np.interp(np.array([s.order for s in shots], dtype=float), xs[idx], ys[idx])
 
 
+def _distance(shot: Shot) -> float | None:
+    """Distancia a la pala de una foto, o None si no vale (falta, ≤ 0 o no finita: fallo del láser).
+
+    Una distancia que no vale se interpola entre las vecinas como un dato que falta.
+    """
+    d = shot.distance_m
+    return d if d is not None and math.isfinite(d) and d > 0 else None
+
+
 def _located(shot: Shot) -> bool:
     """False si la foto trae el GPS a cero (latitud y longitud 0): su posición no vale."""
     return not (shot.lat is not None and shot.lon is not None
@@ -83,7 +92,7 @@ def image_offsets(shots: list[Shot], f_px: float) -> np.ndarray:
     c = enu(shots)
     psi = float(np.median(_filled(shots, lambda s: s.yaw_deg, circular=True)))
     theta = float(np.median(_filled(shots, lambda s: s.pitch_deg)))
-    d = float(np.median(_filled(shots, lambda s: s.distance_m)))
+    d = float(np.median(_filled(shots, _distance)))
     if d <= 0:
         raise NoGeometry("distancia a la pala no válida")
     right, up = camera_axes(psi, theta)
@@ -108,10 +117,8 @@ def look_points(shots: list[Shot]) -> np.ndarray:
     try:
         yaws = _filled(shots, lambda s: s.yaw_deg, circular=True)
         pitches = _filled(shots, lambda s: s.pitch_deg)
-        dists = _filled(shots, lambda s: s.distance_m)
+        dists = _filled(shots, _distance)
     except NoGeometry:
-        return c
-    if (dists <= 0).any():
         return c
     looks = c + dists[:, None] * np.array([view_direction(y, p) for y, p in zip(yaws, pitches)])
     return looks - looks[0]
@@ -166,9 +173,9 @@ def photo_layout(shots: list[Shot], f_px: float, root_to_tip: bool) -> Layout:
     c = enu(shots)
     yaws = _filled(shots, lambda s: s.yaw_deg, circular=True)
     pitches = _filled(shots, lambda s: s.pitch_deg)
-    dists = _filled(shots, lambda s: s.distance_m)
+    dists = _filled(shots, _distance)
     psi, theta, d = float(np.median(yaws)), float(np.median(pitches)), float(np.median(dists))
-    if d <= 0 or (dists <= 0).any():
+    if d <= 0:
         raise NoGeometry("distancia a la pala no válida")
     right, up = camera_axes(psi, theta)
     axis = blade_axis(c, root_to_tip)
