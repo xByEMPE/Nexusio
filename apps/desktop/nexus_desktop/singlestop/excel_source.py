@@ -1,4 +1,4 @@
-"""Origen «carpeta con Excel» de Single Stop: fotos de la carpeta + filas del Excel de Hermes -> Shot."""
+"""Origen «carpeta con Excel» de Single Stop: fotos de la carpeta + filas del Excel de datos de inspección -> Shot."""
 from __future__ import annotations
 
 import re
@@ -6,11 +6,17 @@ from pathlib import Path
 
 import numpy as np
 
+from openpyxl import load_workbook
+
+from nexus_desktop.domain.reconstruction import FACE_FILE_NAMES
 from nexus_desktop.domain.wtg_folder import BLADES, scan_wtg
-from nexus_desktop.hermes.excel import HEADERS, SHEET, SIDE_CODES, SUFFIX, read_rows
 from nexus_desktop.singlestop.geometry import NoGeometry, enu
 from nexus_desktop.singlestop.model import DIST_MEASURED, SOURCE_EXCEL, Shot, SingleStopInspection
 
+SHEET = "Drone Inspection Data - GPS"
+HEADERS = ("InspectionId", "TurbineName", "BladePosition", "BladeSide", "ImageFilePath", "GpsLatitude",
+           "GpsLongitude", "GpsAltitude", "Pitch", "Roll", "Yaw", "SequenceDirection", "MeasuredDistanceToBlade")
+SIDE_CODES = {v: k for k, v in FACE_FILE_NAMES.items()}  # LeadingEdge -> LE…
 _IMAGE_NUM = re.compile(r"image(\d+)")
 VERTICAL_RATIO = 0.9     # cambio de altitud / recorrido 3D a partir del cual una cara es vertical
 MIN_FACE_PHOTOS = 3
@@ -22,9 +28,8 @@ class SourceError(Exception):
     """Mensaje en español para la interfaz."""
 
 
-def _is_hermes_excel(path: Path) -> bool:
-    """¿Tiene la hoja de Hermes y las 13 columnas?"""
-    from openpyxl import load_workbook
+def _is_inspection_excel(path: Path) -> bool:
+    """¿Tiene la hoja de datos de inspección y las 13 columnas?"""
     try:
         wb = load_workbook(path, read_only=True, data_only=True)
     except Exception:
@@ -42,13 +47,27 @@ def _is_hermes_excel(path: Path) -> bool:
 
 def _candidates(folder: Path) -> list[Path]:
     return sorted(p for p in Path(folder).glob("*.xlsx")
-                  if p.is_file() and not p.name.startswith("~$") and _is_hermes_excel(p))
+                  if p.is_file() and not p.name.startswith("~$") and _is_inspection_excel(p))
 
 
 def find_excel(folder: Path) -> Path | None:
-    """Único .xlsx de la raíz con la hoja y las 13 columnas de Hermes (None si no hay o hay varios)."""
+    """Único .xlsx de la raíz con la hoja y las 13 columnas (None si no hay o hay varios)."""
     found = _candidates(folder)
     return found[0] if len(found) == 1 else None
+
+
+def read_rows(path: Path) -> list[tuple]:
+    """Filas de datos del libro (valida hoja y cabeceras); siempre cierra el libro."""
+    wb = load_workbook(path, read_only=True, data_only=True)
+    try:
+        ws = wb[SHEET] if SHEET in wb.sheetnames else wb.active
+        it = ws.iter_rows(values_only=True)
+        header = next(it, None)
+        if header is None or tuple(header[:len(HEADERS)]) != HEADERS:
+            raise SourceError(f"El Excel {Path(path).name} no tiene las cabeceras esperadas.")
+        return [tuple(r[:len(HEADERS)]) for r in it if r and any(c is not None for c in r)]
+    finally:
+        wb.close()
 
 
 def _sort_key(path: Path):
@@ -91,7 +110,7 @@ def load_excel_folder(folder: Path) -> SingleStopInspection:
     excels = _candidates(folder)
     if not excels:
         raise SourceError("No se encontró el Excel de datos de inspección en la carpeta "
-                          "(un único .xlsx con la hoja y las columnas de Hermes).")
+                          "(un único .xlsx con la hoja y las columnas esperadas).")
     if len(excels) > 1:
         raise SourceError("Hay más de un Excel de inspección en la carpeta: "
                           + ", ".join(p.name for p in excels) + ". Deja solo uno.")
