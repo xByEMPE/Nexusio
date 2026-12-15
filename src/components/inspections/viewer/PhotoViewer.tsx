@@ -6,7 +6,7 @@ import type { ViewerCapabilities } from "@/lib/inspections/capabilities";
 import { updateFinding } from "@/lib/inspections/viewer-actions";
 import { BladeModel2D } from "./BladeModel2D";
 import type { ViewerComment, ViewerFinding, ViewerFindingType } from "./finding-data";
-import { hitFinding, type Me } from "./finding-logic";
+import { boxAxisFor, hitFinding, type Me } from "./finding-logic";
 import { NewFindingTools } from "./FindingEditor";
 import { FindingShapes } from "./FindingShapes";
 import { ImageStage, DEFAULT_FILTERS, type ImageFilters } from "./ImageStage";
@@ -84,6 +84,9 @@ export function PhotoViewer({ data, mode, capabilities }: { data: PhotoViewerDat
   const status = { ...scaleStatus(photo, view.rotationDeg), frame: frameFor(photo, tipAtTop) };
   // Geometría de la foto (cursor, medición y regla del eje); en Standard da los mismos valores que `frame`.
   const geom = useMemo(() => geometryFor(photo, tipAtTop), [photo, tipAtTop]);
+  // Pala inclinada (Single Stop): los recuadros nuevos siguen su eje salvo con «Recuadro recto».
+  const alignedAxis = useMemo(() => boxAxisFor(geom), [geom]);
+  const [straightBox, setStraightBox] = useState(false);
   const { insets, left: rulerShown, bottom: bottomRulerShown } = rulers.layout(view.rotationDeg);
   const axisRulerShown = rulers.on && status.axisRuler;
   // Se recalcula en cada render (la vista cambia con cada gesto); cuesta ~0,1 ms.
@@ -110,6 +113,7 @@ export function PhotoViewer({ data, mode, capabilities }: { data: PhotoViewerDat
     selected: selected?.capture_id === photo.id ? selected : null,
     canEdit: canEditHere,
     thermalToolActive: thermal.active && thermal.tool !== "off",
+    boxAxis: straightBox ? null : alignedAxis,
     onSaveRegion: (id: string, region: Region) => regionMut.run(updateFinding, { id, region: JSON.stringify(region) }),
   });
   const pair = thermalPair(photos, photo);
@@ -191,7 +195,15 @@ export function PhotoViewer({ data, mode, capabilities }: { data: PhotoViewerDat
         onToggleRuler={rulers.toggle}
         onDownload={() => void original.download(photo.file_name)}
         spectrumSwitch={pair ? <SpectrumSwitch thermalActive={photo.spectrum === "thermal"} rgbId={pair.rgbId} thermalId={pair.thermalId} onGo={sel.goTo} /> : undefined}
-        editTools={canEditHere ? <NewFindingTools tool={tool} onTool={chooseTool} /> : undefined}
+        editTools={
+          canEditHere ? (
+            <NewFindingTools
+              tool={tool}
+              onTool={chooseTool}
+              straight={alignedAxis ? { on: straightBox, onChange: (on) => { setStraightBox(on); editing.clearDraft(); } } : undefined}
+            />
+          ) : undefined
+        }
         panelToggle={
           <button type="button" className="inline-flex h-8 items-center rounded-[2px] border border-border-subtle px-2.5 text-xs" onClick={() => sel.setPanelOpen(true)} data-testid="panel-open">
             Daños ({bladeFindings.length})
@@ -247,7 +259,7 @@ export function PhotoViewer({ data, mode, capabilities }: { data: PhotoViewerDat
               reliability={reliabilityNotices(photo, status.hasRadius)}
               rulerShown={rulerShown || bottomRulerShown}
               insets={insets}
-              notice={message ?? regionMut.error}
+              notice={message ?? editing.notice ?? regionMut.error}
               tool={tool}
               drawing={drawing}
               points={editing.draft?.points.length ?? 0}

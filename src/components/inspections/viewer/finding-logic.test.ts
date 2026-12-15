@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { Region } from "@/lib/blade";
+import type { BladeGeometry, Pt, Region } from "@/lib/blade";
 import {
+  alignedBox,
   bladeY,
+  boxAxisFor,
   canDeleteComment,
   canEditComment,
   closestByFace,
@@ -70,6 +72,155 @@ describe("regiones", () => {
     const moved = moveVertex(poly, 2, { x: 250, y: 400 }, size);
     expect(moved.points).toEqual([[0, 0], [0.5, 0], [0.25, 0.8]]);
     expect(moveVertex(poly, 7, { x: 1, y: 1 }, size)).toBe(poly);
+  });
+});
+
+describe("recuadro alineado con la pala", () => {
+  const S = Math.SQRT1_2;
+  const sub = (a: Pt, b: Pt) => ({ x: a.x - b.x, y: a.y - b.y });
+  const dot = (a: Pt, b: Pt) => a.x * b.x + a.y * b.y;
+  /** Producto escalar de cada par de lados contiguos (px), en valor absoluto. */
+  const cornerDots = (q: Pt[]) => q.map((p, i) => Math.abs(dot(sub(q[(i + 1) % 4]!, p), sub(q[(i + 3) % 4]!, p))));
+  const axis30 = { x: Math.sin(Math.PI / 6), y: -Math.cos(Math.PI / 6) };
+
+  it("con el eje horizontal es el recuadro de siempre, empezando por p1", () => {
+    expect(alignedBox({ x: 0, y: 0 }, { x: 10, y: 10 }, { x: 1, y: 0 })).toEqual([
+      { x: 0, y: 0 },
+      { x: 10, y: 0 },
+      { x: 10, y: 10 },
+      { x: 0, y: 10 },
+    ]);
+  });
+
+  it("con el eje a 45°: lados a 45° y diagonal de p1 a p2", () => {
+    const q = alignedBox({ x: 0, y: 0 }, { x: 10, y: 0 }, { x: S, y: S });
+    expect(q[0]).toEqual({ x: 0, y: 0 });
+    expect(q[2]).toEqual({ x: 10, y: 0 });
+    expect(q[1].x).toBeCloseTo(5, 12);
+    expect(q[1].y).toBeCloseTo(5, 12);
+    expect(q[3].x).toBeCloseTo(5, 12);
+    expect(q[3].y).toBeCloseTo(-5, 12);
+    for (let i = 0; i < 4; i++) {
+      const side = sub(q[(i + 1) % 4]!, q[i]!);
+      expect(Math.abs(side.x)).toBeCloseTo(Math.abs(side.y), 12); // 45° con los ejes de la foto
+    }
+    expect(Math.max(...cornerDots(q))).toBeLessThan(1e-6);
+  });
+
+  it("el eje no necesita ser unitario", () => {
+    expect(alignedBox({ x: 0, y: 0 }, { x: 10, y: 10 }, { x: 3, y: 0 })).toEqual(alignedBox({ x: 0, y: 0 }, { x: 10, y: 10 }, { x: 1, y: 0 }));
+  });
+
+  it("toRegion con eje: polígono alineado de 4 puntos normalizados; rectángulo en px aunque la foto no sea cuadrada", () => {
+    const r = toRegion("box", [{ x: 400, y: 200 }, { x: 600, y: 300 }], size, { axis: axis30 });
+    expect(r).not.toBeNull();
+    if (!r || r.type !== "polygon") throw new Error("se esperaba un polígono");
+    expect(r.aligned).toBe(true);
+    expect(r.points).toHaveLength(4);
+    for (const [x, y] of r.points) {
+      expect(x).toBeGreaterThanOrEqual(0);
+      expect(x).toBeLessThanOrEqual(1);
+      expect(y).toBeGreaterThanOrEqual(0);
+      expect(y).toBeLessThanOrEqual(1);
+    }
+    expect(r.points[0]).toEqual([0.4, 0.4]);
+    expect(r.points[2]).toEqual([0.6, 0.6]);
+    const q = regionPoints(r, size);
+    expect(Math.max(...cornerDots(q))).toBeLessThan(1e-6);
+    // Un lado sigue el eje de la pala.
+    const side = sub(q[1]!, q[0]!);
+    expect(Math.abs(side.x * axis30.y - side.y * axis30.x)).toBeLessThan(1e-6);
+    // El contorno es el polígono mismo.
+    expect(regionOutline(r, size)).toEqual(q);
+  });
+
+  it("toRegion sin eje: el recuadro de siempre", () => {
+    const pts = [{ x: 800, y: 400 }, { x: 200, y: 100 }];
+    expect(toRegion("box", pts, size, {})).toEqual({ type: "box", points: [[0.2, 0.2], [0.8, 0.8]] });
+    expect(toRegion("box", pts, size, { axis: undefined })).toEqual(toRegion("box", pts, size));
+  });
+
+  it("toRegion con eje: si una esquina sale de la foto no hay región", () => {
+    // Esquinas casi en los bordes: girado 30°, el rectángulo no cabe.
+    expect(toRegion("box", [{ x: 5, y: 5 }, { x: 995, y: 495 }], size, { axis: axis30 })).toBeNull();
+  });
+
+  const aligned = toRegion("box", [{ x: 400, y: 200 }, { x: 600, y: 300 }], size, { axis: axis30 })!;
+
+  it("arrastrar un vértice conserva los 4 ángulos rectos, la orientación y la esquina opuesta", () => {
+    const before = regionPoints(aligned, size);
+    for (let i = 0; i < 4; i++) {
+      const v = before[i]!;
+      const r = dragVertex(aligned, i, { x: v.x + 3, y: v.y + 2 }, { x: v.x + 18, y: v.y - 5 }, size);
+      if (r.type !== "polygon") throw new Error("se esperaba un polígono");
+      expect(r.aligned).toBe(true);
+      expect(r.points).toHaveLength(4);
+      // La esquina opuesta no se mueve (idéntica).
+      expect(r.points[(i + 2) % 4]).toEqual(aligned.points[(i + 2) % 4]);
+      const q = regionPoints(r, size);
+      // El vértice tomado sigue al puntero (+15, −7) y conserva su índice.
+      expect(q[i]!.x).toBeCloseTo(v.x + 15, 9);
+      expect(q[i]!.y).toBeCloseTo(v.y - 7, 9);
+      expect(Math.max(...cornerDots(q))).toBeLessThan(1e-6);
+      const side = sub(q[1]!, q[0]!);
+      const c = Math.abs(side.x * axis30.y - side.y * axis30.x);
+      const d = Math.abs(dot(side, axis30));
+      expect(Math.min(c, d)).toBeLessThan(1e-6); // sigue paralelo o perpendicular al eje
+    }
+  });
+
+  it("moveVertex en un recuadro alineado: sigue alineado sin pedir el eje (lo toma de la región)", () => {
+    const r = moveVertex(aligned, 2, { x: 650, y: 330 }, size);
+    if (r.type !== "polygon") throw new Error("se esperaba un polígono");
+    expect(r.aligned).toBe(true);
+    expect(Math.max(...cornerDots(regionPoints(r, size)))).toBeLessThan(1e-6);
+    expect(moveVertex(aligned, 4, { x: 1, y: 1 }, size)).toBe(aligned);
+  });
+
+  it("arrastre que saca una esquina de la foto: se rechaza y la región queda igual", () => {
+    const v = regionPoints(aligned, size)[2]!;
+    expect(dragVertex(aligned, 2, v, { x: 990, y: 495 }, size)).toBe(aligned);
+    expect(dragVertex(aligned, 0, regionPoints(aligned, size)[0]!, { x: -20, y: 200 }, size)).toBe(aligned);
+  });
+
+  it("arrastre sin desplazamiento: la misma región", () => {
+    const v = regionPoints(aligned, size)[1]!;
+    expect(dragVertex(aligned, 1, v, v, size)).toBe(aligned);
+  });
+
+  it("un polígono de 4 puntos sin `aligned` se edita como polígono libre", () => {
+    const poly: Region = { type: "polygon", points: [[0.4, 0.4], [0.6, 0.4], [0.6, 0.6], [0.4, 0.6]] };
+    const r = moveVertex(poly, 0, { x: 300, y: 150 }, size);
+    expect(r).toEqual({ type: "polygon", points: [[0.3, 0.3], [0.6, 0.4], [0.6, 0.6], [0.4, 0.6]] });
+  });
+
+  describe("eje para recuadros nuevos", () => {
+    const g = (axisImageDeg: number | null, extra: Partial<BladeGeometry> = {}): BladeGeometry => ({
+      rc_m: 30,
+      gsd_mm_px: 1,
+      width_px: 1000,
+      height_px: 500,
+      axisImageDeg,
+      axisViewDeg: axisImageDeg == null ? null : 80,
+      focalPx: axisImageDeg == null ? null : 3000,
+      tipAtTop: true,
+      ...extra,
+    });
+
+    it("Standard (sin eje) o |α| ≤ 1°: sin eje, recuadro recto", () => {
+      expect(boxAxisFor(g(null))).toBeNull();
+      expect(boxAxisFor(g(0))).toBeNull();
+      expect(boxAxisFor(g(1))).toBeNull();
+      expect(boxAxisFor(g(-0.5))).toBeNull();
+      expect(boxAxisFor(g(30, { focalPx: null }))).toBeNull(); // datos incompletos = sin eje
+    });
+
+    it("|α| > 1°: la dirección raíz → punta en la foto", () => {
+      const a = boxAxisFor(g(30))!;
+      expect(a.x).toBeCloseTo(0.5, 12);
+      expect(a.y).toBeCloseTo(-Math.sqrt(3) / 2, 12);
+      expect(boxAxisFor(g(-1.5))).not.toBeNull();
+    });
   });
 });
 

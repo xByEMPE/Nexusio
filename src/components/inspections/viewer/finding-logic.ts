@@ -1,4 +1,4 @@
-import type { Pt, Region } from "@/lib/blade";
+import { axisDirection, hasAxis, type BladeGeometry, type Pt, type Region } from "@/lib/blade";
 import { HISTORY_FIELD_LABEL as FIELD_LABEL } from "@/lib/inspections/history";
 import { groupInt, type Size } from "./viewer-logic";
 
@@ -23,7 +23,7 @@ export function regionPoints(region: Region, size: Size): Pt[] {
   return region.points.map(([x, y]) => ({ x: x * size.w, y: y * size.h }));
 }
 
-/** Contorno cerrado en px del original (el recuadro da sus 4 esquinas). */
+/** Contorno cerrado en px del original (el recuadro da sus 4 esquinas; el alineado ya guarda las suyas). */
 export function regionOutline(region: Region, size: Size): Pt[] {
   const pts = regionPoints(region, size);
   if (region.type !== "box") return pts;
@@ -36,8 +36,79 @@ export function regionOutline(region: Region, size: Size): Pt[] {
   ];
 }
 
+// --- Recuadro alineado con la pala --------------------------------------------------------------
+
+/** Ángulo mínimo |α| del eje en la foto para que el recuadro nuevo se alinee con la pala. */
+export const ALIGNED_MIN_DEG = 1;
+/** Holgura (px del original) al comprobar que un recuadro alineado cabe en la foto. */
+const FIT_EPS_PX = 1e-6;
+
+/**
+ * Rectángulo con `p1` y `p2` como esquinas opuestas y lados paralelo y perpendicular a `axis`
+ * (no hace falta que sea unitario). Orden: `p1`, sobre el eje desde `p1`, `p2`, sobre la perpendicular.
+ * Todo en px: en coordenadas normalizadas de una foto no cuadrada no sería un rectángulo.
+ */
+export function alignedBox(p1: Pt, p2: Pt, axis: Pt): [Pt, Pt, Pt, Pt] {
+  const n = Math.hypot(axis.x, axis.y);
+  const u = n > 0 ? { x: axis.x / n, y: axis.y / n } : { x: 1, y: 0 };
+  const dx = p2.x - p1.x;
+  const dy = p2.y - p1.y;
+  const a = dx * u.x + dy * u.y; // a lo largo del eje
+  const b = -dx * u.y + dy * u.x; // a lo largo de la perpendicular v = (−u.y, u.x)
+  return [
+    { x: p1.x, y: p1.y },
+    { x: p1.x + a * u.x, y: p1.y + a * u.y },
+    { x: p2.x, y: p2.y },
+    { x: p1.x - b * u.y, y: p1.y + b * u.x },
+  ];
+}
+
+/**
+ * Eje (dirección raíz → punta en la foto) con el que alinear los recuadros nuevos: solo si la captura
+ * trae el eje y la pala sale inclinada más de `ALIGNED_MIN_DEG`. null (recuadro recto) en Standard.
+ */
+export function boxAxisFor(g: BladeGeometry): Pt | null {
+  if (!hasAxis(g) || !(Math.abs(g.axisImageDeg!) > ALIGNED_MIN_DEG)) return null;
+  return axisDirection(g);
+}
+
+/** true si los 4 vértices (px del original) caen dentro de la foto. */
+function fitsPhoto(q: Pt[], size: Size): boolean {
+  return q.every((p) => p.x >= -FIT_EPS_PX && p.y >= -FIT_EPS_PX && p.x <= size.w + FIT_EPS_PX && p.y <= size.h + FIT_EPS_PX);
+}
+
+/**
+ * Normaliza un rectángulo en px sin redondear: redondear a 6 decimales por separado en x e y
+ * torcería los ángulos rectos. null si no cabe en la foto (no se recorta: dejaría de ser rectángulo).
+ */
+function alignedRegion(q: Pt[], size: Size): Region | null {
+  if (!fitsPhoto(q, size)) return null;
+  return { type: "polygon", aligned: true, points: q.map((p) => [clamp01(p.x / size.w), clamp01(p.y / size.h)] as [number, number]) };
+}
+
+/** Dirección de un lado del recuadro alineado (px): el más largo de dos contiguos, girado si hace falta. */
+function regionAxis(q: Pt[]): Pt | null {
+  const s1 = { x: q[1]!.x - q[0]!.x, y: q[1]!.y - q[0]!.y };
+  const s2 = { x: q[2]!.x - q[1]!.x, y: q[2]!.y - q[1]!.y };
+  const l1 = Math.hypot(s1.x, s1.y);
+  const l2 = Math.hypot(s2.x, s2.y);
+  if (!(Math.max(l1, l2) > 0)) return null;
+  // s2 es perpendicular a s1: girado 90° da la misma familia de lados.
+  return l1 >= l2 ? s1 : { x: -s2.y, y: s2.x };
+}
+
 /** Región normalizada (0–1) desde puntos en px del original; el recuadro queda como [mín, máx]. */
-export function toRegion(type: Region["type"], pts: Pt[], size: Size): Region {
+export function toRegion(type: Region["type"], pts: Pt[], size: Size): Region;
+/**
+ * Con `axis`, el recuadro (2 esquinas opuestas) se guarda como polígono `aligned` de 4 vértices
+ * alineado con la pala; null si no cabe en la foto. Sin `axis`, como la forma de 3 argumentos.
+ */
+export function toRegion(type: Region["type"], pts: Pt[], size: Size, opts: { axis?: Pt }): Region | null;
+export function toRegion(type: Region["type"], pts: Pt[], size: Size, opts?: { axis?: Pt }): Region | null {
+  if (type === "box" && opts?.axis) {
+    const [a, b] = pts as [Pt, Pt];
+    return alignedRegion(alignedBox(a, b, opts.axis), size);
+  }
   if (type === "box") {
     const [a, b] = pts as [Pt, Pt];
     const lo = norm({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y) }, size);
@@ -47,10 +118,32 @@ export function toRegion(type: Region["type"], pts: Pt[], size: Size): Region {
   return { type: "polygon", points: pts.map((p) => norm(p, size)) };
 }
 
-/** Mueve el vértice `i` (en un recuadro, una de sus 2 esquinas) a `p` (px del original). */
+/**
+ * Mueve el vértice `i` (en un recuadro, una de sus 2 esquinas) a `p` (px del original).
+ * En un recuadro alineado rehace el rectángulo entre la esquina opuesta (que no se mueve) y `p`, con
+ * la orientación de sus propios lados; el vértice conserva su índice. Si no cabe en la foto, se
+ * rechaza y devuelve `region` tal cual.
+ */
 export function moveVertex(region: Region, i: number, p: Pt, size: Size): Region {
   const pts = regionPoints(region, size);
   if (i < 0 || i >= pts.length) return region;
+  if (region.type === "polygon" && region.aligned && pts.length === 4) {
+    const axis = regionAxis(pts);
+    if (!axis) return region;
+    const opp = (i + 2) % 4;
+    const [, r1, r2, r3] = alignedBox(pts[opp]!, p, axis);
+    // Orden cíclico opp → r1 → p → r3, colocado de modo que `p` quede en el índice `i`.
+    const q = [...pts];
+    q[(i + 3) % 4] = r1;
+    q[i] = r2;
+    q[(i + 1) % 4] = r3;
+    const next = alignedRegion(q, size);
+    if (!next) return region;
+    // La esquina opuesta se copia tal cual (sin el ida y vuelta a px).
+    const [ox, oy] = region.points[opp]!;
+    next.points[opp] = [ox, oy];
+    return next;
+  }
   pts[i] = p;
   return toRegion(region.type, pts, size);
 }
@@ -72,6 +165,7 @@ export function handleDragMoved(start: Pt, p: Pt, threshold = HANDLE_DRAG_PX): b
 export function dragVertex(region: Region, i: number, start: Pt, p: Pt, size: Size): Region {
   const v = regionPoints(region, size)[i];
   if (!v) return region;
+  if (region.type === "polygon" && region.aligned && p.x === start.x && p.y === start.y) return region;
   return moveVertex(region, i, { x: v.x + (p.x - start.x), y: v.y + (p.y - start.y) }, size);
 }
 

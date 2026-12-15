@@ -3,10 +3,11 @@
 import type { Pt, Region } from "@/lib/blade";
 import { SEVERITY_COLOR } from "@/lib/inspections/severity";
 import type { ViewerFinding } from "./finding-data";
-import { regionOutline } from "./finding-logic";
+import { alignedBox, regionOutline } from "./finding-logic";
 import type { Size } from "./viewer-logic";
 
-export type ShapeDraft = { type: Region["type"]; points: Pt[]; cursor: Pt | null };
+/** Borrador de un daño nuevo; `axis` (recuadro): eje de la pala con el que se dibuja alineado. */
+export type ShapeDraft = { type: Region["type"]; points: Pt[]; cursor: Pt | null; axis?: Pt | null };
 
 const DRAFT = "#38BDF8";
 const pts = (list: Pt[]) => list.map((p) => `${p.x},${p.y}`).join(" ");
@@ -70,7 +71,7 @@ function DraftShape({ draft, r }: { draft: ShapeDraft; r: number }) {
   let outline: Pt[] = all;
   if (draft.type === "box" && all.length >= 2) {
     const [a, b] = all as [Pt, Pt];
-    outline = [a, { x: b.x, y: a.y }, b, { x: a.x, y: b.y }];
+    outline = draft.axis ? alignedBox(a, b, draft.axis) : [a, { x: b.x, y: a.y }, b, { x: a.x, y: b.y }];
   }
   return (
     <g data-testid="finding-draft">
