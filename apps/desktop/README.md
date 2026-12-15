@@ -55,6 +55,7 @@ Otras variables (opcionales, sobre todo para desarrollo):
 | `NEXUS_EXIFTOOL` | Ruta a `exiftool.exe`. Orden de búsqueda: esta variable → el exiftool incluido con la app (`exiftool\exiftool.exe` en `_internal` o junto al `.exe`) → `exiftool` en el PATH. |
 | `NEXUS_MODEL_PATH` | Ruta al modelo `blade_unet_512.onnx`. Si no, se busca en `apps/desktop/models/` y en la carpeta de la app (`models\`). Sin modelo la app avisa y cose sin segmentar. |
 | `NEXUS_SAMPLE_WTG` | Carpeta WTG de ejemplo para las pruebas lentas (por defecto la carpeta `WTG 25` junto al repositorio principal; ver `tests/`). |
+| `NEXUS_SAMPLE_SINGLE_STOP` | Carpeta Single Stop de ejemplo (con Excel) para la prueba lenta `tests/test_singlestop_t01.py` (por defecto `Documents\Inspeccion Single stop`). Solo se lee. |
 
 Datos locales del usuario en `%APPDATA%\NEXUS`: `config.json`, `pending.json` (inspecciones
 «Listas para subir» y subidas sin terminar; solo rutas, nombres y estado), `thumbs\` (caché de miniaturas; se recorta sola a 500 MB) y `logs\nexus-desktop.log` (registro rotativo,
@@ -193,6 +194,85 @@ apps/desktop/
   packaging/           nexus_desktop.spec, build.ps1, launcher.py, installer.iss
   models/              blade_unet_512.onnx (no versionado)
 ```
+
+## Single Stop
+
+En Single Stop el rotor se detiene una sola vez, en «Y»: una pala apunta hacia arriba y las otras
+dos hacia abajo, inclinadas. El método de siempre (pala vertical, una parada por pala) se llama
+ahora **Standard**. La app deja una inspección Single Stop en el mismo estado que una Standard:
+12 tiras verticales con la punta arriba, calibración, fotos con radio y GSD y el archivo «lista
+para subir». La subida, la jornada del piloto y el cierre de máquina no cambian.
+
+**Método.** En la pantalla de importar hay un selector «Método: Standard / Single Stop» (por
+defecto Standard). Lo elige el técnico: el Excel no sirve para reconocerlo, porque la app escribe
+uno con las mismas columnas en las carpetas Standard. Si se abre en Single Stop una carpeta que
+parece Standard (las tres palas fotografiadas en vertical), la app la rechaza y pide cambiar el
+método.
+
+**Dos orígenes.**
+- *Carpeta con Excel*: carpetas `A|B|C\LeadingEdge|TrailingEdge|PressureSide|SuctionSide` y un
+  único `.xlsx` en la raíz con la hoja «Drone Inspection Data - GPS» y sus 13 columnas. Las fotos
+  se emparejan con las filas por nombre de archivo y se ordenan dentro de la cara por el número
+  `image<N>` del nombre. Se avisa de las filas sin foto y de las fotos sin fila. El Excel no trae
+  los metros a la raíz: se calculan con el recorrido del dron, anclado a la longitud de pala que
+  escribe el técnico (la primera y la última foto de la cara marcan raíz y punta), y cada cara lo
+  avisa («Posición en la pala estimada con el recorrido del dron»).
+- *Nexus App*: botón «Importar de Nexus App…». Se eligen las carpetas de fotos de la tarjeta (una
+  por vuelo), los archivos de resultado de la app (JSON; los que están junto a las fotos se añaden
+  solos) y la «Carpeta de destino en la PC». La app **copia** las fotos, sin tocarlas, a
+  `<destino>\<turbina>\A|B|C\LE|TE|PS|SS\` con su nombre original, y los JSON a la raíz de esa
+  carpeta; desde ahí todo es igual que una carpeta Standard. Una segunda importación de la misma
+  turbina reutiliza lo ya copiado y copia solo lo que falta. Si una cara se voló dos veces (vuelo
+  reanudado) vale el vuelo más reciente; las fotos de la pasada anterior van a `_descartadas\` y
+  no se unen ni se suben. Se rechazan JSON de dos turbinas o dos inspecciones distintas, y se avisa
+  con el nombre de cada foto que el JSON menciona y no está en la tarjeta, de cada foto de la
+  tarjeta que ningún JSON menciona y de cada foto dudosa (a más de 3 m de su posición planificada
+  o con la hora a más de 5 s de la anotada).
+
+**Foto de identificación: obligatoria.** Sin ella no se procesa ni se guarda la inspección como
+lista para subir. Se toma la de la subcarpeta `*_ID` (o el JPG suelto de la raíz) o, en Nexus App,
+la que anota el JSON; si no aparece, «Elegir foto de identificación…» la copia a `<turbina>_ID\`.
+Nunca se usa una foto de pala como foto de identificación.
+
+**Sin marcado.** De importar se pasa directo a procesar. Cada foto se coloca en la tira con los
+datos del vuelo (posición del dron, rumbo e inclinación de la cámara, distancia a la pala); la cara
+entera se gira un solo ángulo para dejar la punta arriba (LE/TE se vuelan de raíz a punta, PS/SS
+de punta a raíz). Entre fotos vecinas un ajuste fino corrige unos pocos píxeles comparando la zona
+común; si no encuentra un encaje claro se queda la posición geométrica y la cara lo avisa
+(«ajuste fino no aplicado en N de M uniones»). La escala (mm/px) sale de los metros a la raíz de
+las fotos, no de dividir la longitud de pala entre las filas; si las fotos no llegan a la raíz o a
+la punta se añaden filas negras hasta incluirlas. Las fotos originales no se giran ni se
+reescriben: solo se endereza la tira. Una cara sin datos suficientes (fotos sin posición, escala
+incoherente con la geometría, posiciones imposibles) se omite con un mensaje «No se pudo unir
+A/LE: …» y el resto sigue.
+
+En Resultados, cada cara Single Stop tiene «Unir sin ajuste fino» / «Unir con ajuste fino» y
+«Excluir fotos…» para volver a unir sin las fotos elegidas (las fotos excluidas de la tira se suben
+igual). El GSD de cada foto es el del láser del EXIF si lo trae; si no, el de la distancia del vuelo,
+que se sube como estimado (confianza baja, «≈» en la verificación).
+
+**Excel de la inspección para Hermes.** También se genera en Single Stop al terminar el
+procesamiento (`<WTG>_inspection_data.xlsx`, misma hoja y mismas columnas que en Standard), con dos
+diferencias: `MeasuredDistanceToBlade` lleva la distancia real (en Single Stop se vuela a 9–12 m,
+así que **no** se sustituyen las distancias mayores a 7 m) y, si falta la medida, se usa la del plan
+de vuelo con aviso. En la carpeta con Excel se conserva el Excel original y no se escribe otro.
+
+**Lo que se vio con el ejemplo real** (T01: 288 fotos de 45 MP, 12 caras, pala de 82 m; prueba
+lenta `tests/test_singlestop_t01.py`):
+- Las 12 caras dan tira, vertical, con la punta arriba y en el sentido correcto, en unos 2 minutos
+  en total (unos 10 s por cara).
+- El ajuste fino casi nunca encuentra un encaje fiable en fotos reales (1 de 276 uniones): la pala
+  es blanca y lisa y el fondo lejano se mueve distinto que la pala. Las tiras quedan con la
+  posición geométrica y se ven escalones laterales de algunos píxeles a unas decenas entre fotos en
+  varias caras; revisa la tira antes de medir sobre ella.
+- Las fotos de transición al empezar o acabar una cara (el dron todavía girando hacia la pala)
+  quedan giradas o desplazadas en el extremo de la tira; si estorban, exclúyelas con «Excluir
+  fotos…».
+- En B/TE el recorrido entre la primera y la última foto es de 76,8 m (menos del 95 % de 82 m): la
+  pala se ve entera en la tira, pero los centros de las fotos no llegan a cubrirla; la prueba lenta
+  lo marca como fallo.
+- Las coordenadas del Excel de ejemplo están desplazadas respecto al EXIF (anonimizadas), así que
+  en las palas A y C las distancias salen hasta un 11 % más largas que con el GPS de las fotos.
 
 ## Ajustes avanzados: Hermes
 
