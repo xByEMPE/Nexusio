@@ -1,11 +1,14 @@
 """Pruebas de la geometría Single Stop."""
+import math
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from nexus_desktop.singlestop.geometry import (
-    NoGeometry, blade_angle_deg, camera_axes, fit_calibration, image_offsets,
-    root_distances_from_path, rotate_offsets, shot_gsd_mm_px,
+    NoGeometry, axis_angle_deg, blade_angle_deg, blade_axis, camera_axes, enu, fit_calibration, image_offsets,
+    look_points,
+    photo_layout, root_distances_from_path, rotate_offsets, shot_gsd_mm_px, turning_photos,
 )
 from nexus_desktop.singlestop.model import Shot
 
@@ -138,3 +141,69 @@ def test_root_distances_ignore_a_photo_with_gps_at_zero():
 def test_equator_or_meridian_alone_is_a_valid_position():
     shots = [shot(i, 0.0, -100.0, 50 + 3 * i, 0, 0) for i in range(4)]
     assert image_offsets(shots, 1000.0)[:, 1] == pytest.approx([0, -300, -600, -900])
+
+
+def _diagonal(yaws, east_m=2.0, up_m=2.0):
+    """Fotos a lo largo de una pala inclinada (sube hacia el este) con el rumbo de cada una."""
+    return [shot(i, 20.0, -100.0 + i * east_m / 104_605.0, 50.0 + up_m * i, y, 0) for i, y in enumerate(yaws)]
+
+
+def test_blade_axis_follows_the_photos_and_the_face_direction():
+    shots = _diagonal([0] * 5)
+    c = enu(shots)
+    assert blade_axis(c, root_to_tip=True) == pytest.approx([0.7071, 0, 0.7071], abs=1e-3)
+    assert blade_axis(c, root_to_tip=False) == pytest.approx([-0.7071, 0, -0.7071], abs=1e-3)
+    with pytest.raises(NoGeometry):
+        blade_axis(c[:1].repeat(3, axis=0), True)
+
+
+def test_axis_angle_matches_the_face_angle_and_depends_on_the_heading():
+    axis = np.array([math.sqrt(0.5), 0.0, math.sqrt(0.5)])
+    assert axis_angle_deg(axis, 0.0, 0.0) == pytest.approx(45.0)
+    assert axis_angle_deg(axis, 30.0, 0.0) == pytest.approx(math.degrees(math.atan(math.cos(math.radians(30)))))
+    assert axis_angle_deg(np.array([0.0, 0.0, 1.0]), 70.0, 0.0) == pytest.approx(0.0)   # vertical: igual con todo rumbo
+    with pytest.raises(NoGeometry):
+        axis_angle_deg(np.array([0.0, 1.0, 0.0]), 0.0, 0.0)       # la pala va hacia la cámara
+
+
+def test_photo_layout_is_image_offsets_when_all_photos_look_the_same_way():
+    shots = _diagonal([10] * 5)
+    layout = photo_layout(shots, 1000.0, root_to_tip=True)
+    assert layout.offsets == pytest.approx(image_offsets(shots, 1000.0), abs=1e-6)
+    assert layout.angle_deg == pytest.approx(blade_angle_deg(layout.offsets, True), abs=0.01)
+    assert layout.photo_angles == pytest.approx([layout.angle_deg] * 5)
+    assert turning_photos(layout, 25.0) == []
+
+
+def test_a_photo_taken_while_turning_gets_its_own_angle_and_place():
+    shots = _diagonal([60, 30, 0, 0, 0, 0])
+    layout = photo_layout(shots, 1000.0, root_to_tip=True)
+    axis = blade_axis(enu(shots), True)
+    assert layout.photo_angles == pytest.approx([axis_angle_deg(axis, y, 0.0) for y in (60, 30, 0, 0, 0, 0)])
+    assert layout.photo_angles[0] != pytest.approx(layout.angle_deg, abs=5)
+    assert turning_photos(layout, 25.0) == [0, 1]
+    # se coloca donde miraba (10 m por delante en su dirección), no donde estaba el dron
+    straight = photo_layout(_diagonal([0] * 6), 1000.0, root_to_tip=True)
+    looked = 1000.0 * (math.sin(math.radians(30)))                 # px hacia la derecha a 10 m
+    assert layout.offsets[1][0] - layout.offsets[0][0] == pytest.approx(
+        straight.offsets[1][0] - straight.offsets[0][0] - 1000.0 * math.sin(math.radians(60)) + looked, abs=1e-6)
+
+
+def test_turning_photos_wrap_around_north():
+    layout = photo_layout(_diagonal([350, 355, 5, 0, 2]), 1000.0, root_to_tip=True)
+    assert turning_photos(layout, 25.0) == []
+
+
+def test_root_distances_follow_where_the_photos_look_when_the_drone_turns_in_place():
+    # las tres primeras fotos: el dron gira sin moverse y la cámara barre la pala (horizontal, hacia el este)
+    yaws = [-30, -15, 0, 0, 0, 0]
+    east = [0, 0, 0, 3, 6, 9]
+    shots = [shot(i, 20.0, -100.0 + e / 104_605.0, 50.0, y, 0) for i, (y, e) in enumerate(zip(yaws, east))]
+    looks = look_points(shots)
+    assert looks[:3, 0] == pytest.approx([0, 10 * (math.sin(math.radians(-15)) + 0.5), 5.0], abs=1e-3)
+    roots = root_distances_from_path(shots, 82.0, root_to_tip=True)
+    axis = (looks[-1] - looks[0]) / np.linalg.norm(looks[-1] - looks[0])
+    assert np.diff(roots) == pytest.approx(np.diff(looks @ axis), abs=1e-6)
+    assert np.diff(roots)[:2] == pytest.approx([2.5, 2.6], abs=0.05)       # el dron no se movió
+    still = [shot(i, 20.0, -100.0 + e / 104_605.0, 50.0, 0, 0) for i, e in enumerate(east)]
+    assert look_points(still) == pytest.approx(enu(still), abs=1e-9)        # mirando igual: el recorrido del dron

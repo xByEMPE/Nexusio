@@ -44,16 +44,19 @@ def _view_matrix(angle, cx, cy):
                      [-s, c, cy + s * pcx - c * pcy]], np.float64)
 
 
-def views(scene_img, angle, step, n, scene_mask=None):
+def views(scene_img, angle, step, n, scene_mask=None, angles=None):
     """n fotos 400×300 a lo largo de la pala, de la raíz a la punta.
 
     Los desplazamientos son los teóricos, en coordenadas de la foto sin girar (x derecha,
     y abajo), como `geometry.image_offsets`. Con `scene_mask` devuelve también las máscaras.
+    `angles` (uno por foto) gira cada foto por separado (el dron giraba al tomarla); los
+    desplazamientos siguen en la cámara de la cara (`angle`).
     """
     a = math.radians(angle)
+    angles = [angle] * n if angles is None else angles
     imgs, masks, off = [], [], []
     for i in range(n):
-        m = _view_matrix(angle, CX, CY0 - step * i)
+        m = _view_matrix(angles[i], CX, CY0 - step * i)
         flags = cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP
         imgs.append(cv2.warpAffine(scene_img, m, (VIEW_W, VIEW_H), flags=flags))
         if scene_mask is not None:
@@ -63,6 +66,25 @@ def views(scene_img, angle, step, n, scene_mask=None):
     if scene_mask is not None:
         return imgs, off, masks
     return imgs, off
+
+
+def across(offsets, angle, shifts):
+    """Desplaza cada foto `shifts[i]` px de lado (perpendicular a la pala), en la cámara de la cara."""
+    a = math.radians(angle)
+    side = np.array([math.cos(a), math.sin(a)])      # derecha de la tira girada, vista en la foto
+    return offsets + np.outer(np.asarray(shifts, dtype=float), side)
+
+
+def blade_centres(strip: FaceStrip, rows=None):
+    """Centro de la pala clara (columna) en cada fila de la tira; NaN donde no hay pala."""
+    img = strip.image
+    light = (img.min(axis=2) >= 200)
+    out = np.full(img.shape[0], np.nan)
+    for r in (range(img.shape[0]) if rows is None else rows):
+        xs = np.flatnonzero(light[r])
+        if xs.size >= 100:                     # la pala mide 200 px: menos es una marca o nada
+            out[r] = (xs[0] + xs[-1]) / 2.0    # entre sus bordes (las marcas nunca tocan el borde)
+    return out
 
 
 def expected_crop(step, n):

@@ -4,9 +4,11 @@ Por cara (fotos en `order`, sin las excluidas):
 1. Se cargan sin girar y se reducen como en Standard (`resize_for_processing`).
    La posición del dron es la del GPS del EXIF de cada foto (`positioned_shots`); la del Excel o
    del JSON de la app solo se usa si las fotos no la traen.
-2. La posición de cada foto en la tira sale de la geometría del vuelo (`geometry.image_offsets`,
-   con la focal en píxeles de la foto REDUCIDA); la cara se gira un solo ángulo para dejar la
-   punta arriba y se une con `stitch.stitch_face`.
+2. La posición de cada foto en la tira sale de la geometría del vuelo (`geometry.photo_layout`,
+   con la focal en píxeles de la foto REDUCIDA); cada foto se gira lo que pide el eje de la pala
+   visto con su propia cámara (punta arriba). La máscara del modelo se calcula sobre la foto ya
+   girada (reconoce la pala vertical) y `stitch.stitch_face` une como Standard: foto entera,
+   alineación lateral con la pala, fusión con rampas.
 3. La calibración sale de los metros a la raíz de cada foto (`geometry.fit_calibration`); si la
    raíz o la punta caen fuera de la tira se añaden filas negras hasta incluirlas.
 4. La tira se guarda como en Standard (`strip_path`, `clamp_strip`, `write_jpeg`).
@@ -48,17 +50,17 @@ from nexus_desktop.singlestop.geometry import (
     EARTH_RADIUS_M,
     ZERO_GPS_DEG,
     NoGeometry,
-    blade_angle_deg,
     fit_calibration,
     focal_px,
-    image_offsets,
+    photo_layout,
     root_distances_from_path,
     shot_gsd_mm_px,
+    turning_photos,
 )
 from nexus_desktop.singlestop.model import (
     DIST_PLANNED, METHOD_SINGLE_STOP, SOURCE_EXCEL, Shot, SingleStopInspection,
 )
-from nexus_desktop.singlestop.stitch import pad_rows, stitch_face
+from nexus_desktop.singlestop.stitch import mask_in_photo, pad_rows, rotate_image, stitch_face
 from nexus_desktop.vision.stitcher import resize_for_processing
 
 log = logging.getLogger(__name__)
@@ -66,10 +68,11 @@ log = logging.getLogger(__name__)
 FULL_FRAME_DIAGONAL_MM = 43.2666      # FocalLengthIn35mmFormat se define por la diagonal del formato 35 mm
 P1_SENSOR_WIDTH_MM = 35.9             # cámara P1 sin FocalLengthIn35mmFormat en el EXIF
 SCALE_TOLERANCE = 2.0                 # escala de la calibración frente a la de la geometría: más, no fiable
+TURNING_DEG = 25.0                    # rumbo de una foto frente al de la cara: más, el dron giraba
 GPS_MISMATCH_M = 20.0                 # posición del Excel/app frente a la del EXIF: más, se avisa
 
 NO_MODEL_WARNING = ("Aviso: no se encontró el modelo de segmentación (blade_unet_512.onnx); "
-                    "las tiras no se recortan a la banda de la pala.")
+                    "las fotos se colocan solo con los datos del vuelo, sin alinearlas con la pala.")
 NO_POSITION = "No se pudo unir {code}: las fotos no traen posición suficiente."
 EXCEL_ROOT_WARNING = "Posición en la pala estimada con el recorrido del dron (sin dato de la app)."
 TOO_FEW = "No se pudo unir {code}: hacen falta al menos 2 fotos legibles en la tira y hay {n}."
@@ -90,6 +93,7 @@ DOUBTFUL = "Foto dudosa en {code}: {name} ({reason})."
 PLANNED = "{n} {noun} de {code} sin distancia medida: se usa la del plan de vuelo."
 GPS_MISMATCH = ("Atención: las coordenadas {origin} no coinciden con las del GPS de las fotos ({n} de {total} "
                 "fotos a más de {limit} m, hasta {worst}); se usan las de las fotos.")
+TURNING = ("Fotos de {code} tomadas mientras el dron giraba: {names}; puede excluirlas en resultados.")
 ROOT_ABOVE = ("Atención: en {code} la raíz queda por encima de la punta en la tira; revisa los metros "
               "a la raíz de las fotos.")
 
@@ -193,7 +197,9 @@ def reconstruct_single_stop(inspection: SingleStopInspection, blade_length_m: fl
     """Une las tiras de todas las caras (o solo `only`) y devuelve sus resultados.
 
     Con `cancel` activado devuelve lo terminado hasta ese momento. `excluded`: fotos que no
-    entran en la tira (siguen en `SectionResult.photos`). Las caras sin geometría o con menos de
+    entran en la tira (siguen en `SectionResult.photos`). `fine` («ajuste fino» en Resultados):
+    alinear cada foto de lado con los bordes de la pala que da el modelo; sin él, o sin modelo,
+    las fotos quedan donde las ponen los datos del vuelo. Las caras sin geometría o con menos de
     2 fotos legibles se omiten con aviso por `progress`. El resumen JSON se escribe solo cuando
     se procesan todas las caras (`only is None`).
     """
@@ -304,7 +310,6 @@ def _face(blade: str, face: str, shots: list[Shot], exif: dict[Path, dict | None
     # fotos de la tira, reducidas
     in_strip = [i for i, s in enumerate(shots) if s.path not in excluded]
     images: list[np.ndarray] = []
-    masks: list[np.ndarray | None] = []
     used: list[int] = []                     # índice en `shots` de cada foto cargada
     widths: dict[Path, int] = {}             # ancho de la foto original
     first_size: tuple[int, int] | None = None   # (ancho, alto) de la primera foto original cargada
@@ -322,7 +327,6 @@ def _face(blade: str, face: str, shots: list[Shot], exif: dict[Path, dict | None
         small = resize_for_processing(img)
         del img                              # la foto completa no sigue en memoria durante la unión
         images.append(small)
-        masks.append(segmenter.predict(small) if segmenter is not None else None)
         used.append(idx)
     if len(images) < 2:
         return skip(TOO_FEW.format(code=code, n=len(images)))
@@ -333,18 +337,32 @@ def _face(blade: str, face: str, shots: list[Shot], exif: dict[Path, dict | None
         return skip(NO_SENSOR.format(code=code))
     focal_mm, sensor_mm = camera
 
-    # posición de cada foto, giro y unión
+    # posición y giro de cada foto
     f_px = focal_px(images[0].shape[1], focal_mm, sensor_mm)
     try:
-        offsets = image_offsets([located[i] for i in used], f_px)
-        angle = blade_angle_deg(offsets, root_to_tip)
+        layout = photo_layout([located[i] for i in used], f_px, root_to_tip)
     except NoGeometry:
         return skip(NO_POSITION.format(code=code))
+    offsets = layout.offsets
+    turning = turning_photos(layout, TURNING_DEG)
+    if turning:
+        warn(TURNING.format(code=code, names=", ".join(shots[used[i]].path.name for i in turning)), 0.8)
     extent = float(np.ptp(offsets, axis=0).max())
     if extent > MAX_STRIP_SIDE:   # una posición errónea no debe pedir un lienzo gigante
         return skip(INCONSISTENT.format(code=code, extent=int(extent), limit=MAX_STRIP_SIDE))
-    progress(f"  {face}: uniendo {len(images)} fotos…", 0.8)
-    strip = stitch_face(images, offsets, angle, masks if segmenter is not None else None, fine=fine)
+    # máscara de la pala: el modelo la reconoce vertical, así que se calcula sobre la foto ya girada
+    masks: list[np.ndarray | None] | None = None
+    if segmenter is not None and fine:
+        masks = []
+        for n, (small, angle) in enumerate(zip(images, layout.photo_angles)):
+            if cancel.is_set():
+                raise _Cancelled
+            progress(f"  {face}: pala en la foto {n + 1} de {len(images)}", 0.8 + 0.05 * n / len(images))
+            turned, valid = rotate_image(small, angle)
+            predicted = np.where(valid > 0, segmenter.predict(turned), 0).astype(np.uint8)
+            masks.append(mask_in_photo(predicted, angle, small.shape))
+    progress(f"  {face}: uniendo {len(images)} fotos…", 0.85)
+    strip = stitch_face(images, offsets, layout.angle_deg, masks, fine=fine, photo_angles=layout.photo_angles)
     for message in strip.warnings:
         warn(f"{code}: {message}.", 0.85)
 

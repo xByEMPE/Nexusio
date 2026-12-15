@@ -17,6 +17,7 @@ from nexus_desktop.singlestop.model import (
 )
 from nexus_desktop.singlestop import reconstruct as rc
 from nexus_desktop.singlestop.reconstruct import reconstruct_single_stop, sensor_width_mm
+from nexus_desktop.singlestop.stitch import rotate_image
 from tests.singlestop_helpers import SCENE, VIEW_H, VIEW_W, views
 
 EXIFTOOL = Path("exiftool.exe")       # el lector de EXIF es falso: nunca se ejecuta
@@ -253,10 +254,10 @@ def test_one_photo_with_gps_at_zero_is_interpolated(tmp_path, wtg):
 def test_memory_error_in_one_face_does_not_stop_the_run(tmp_path, wtg, monkeypatch):
     real = rc.stitch_face
 
-    def stitch(images, offsets, angle, masks=None, fine=True):
+    def stitch(images, offsets, angle, masks=None, fine=True, **kw):
         if abs(angle - 30.0) < 1.0:
             raise MemoryError
-        return real(images, offsets, angle, masks, fine=fine)
+        return real(images, offsets, angle, masks, fine=fine, **kw)
 
     monkeypatch.setattr(rc, "stitch_face", stitch)
     messages = []
@@ -360,17 +361,35 @@ def test_unknown_sensor_skips_the_face(tmp_path, wtg):
     assert any("A/LE" in m and "sensor" in m for m in messages)
 
 
-def test_segmenter_masks_crop_the_strip_to_the_blade(tmp_path, wtg):
-    class FakeSegmenter:
-        def predict(self, img):
-            mask = np.zeros(img.shape[:2], np.uint8)
-            mask[:, 100:300] = 255           # la pala de la escena en cada vista a 0°
-            return mask
+class BrightSegmenter:
+    """Segmentador falso: la pala sintética es lo claro (las marcas oscuras se rellenan)."""
 
-    insp = inspection(wtg, make_face(wtg, "A", "LE"))
-    s = reconstruct_single_stop(insp, L, FakeSegmenter(), EXIFTOOL, tmp_path / "out", lambda *_: None,
+    def __init__(self):
+        self.seen = []
+
+    def predict(self, img):
+        self.seen.append(img)
+        mask = np.where(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) > 200, 255, 0).astype(np.uint8)
+        return cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((15, 1), np.uint8))
+
+
+def test_segmenter_sees_the_blade_vertical_and_the_full_frame_is_kept(tmp_path, wtg):
+    seg = BrightSegmenter()
+    insp = inspection(wtg, make_face(wtg, "A", "LE", angle=30.0))
+    messages = []
+    s = reconstruct_single_stop(insp, L, seg, EXIFTOOL, tmp_path / "out", lambda m, f: messages.append(m),
                                 threading.Event(), exif_reader=fake_exif())[0]
-    assert abs(s.width_px - 260) <= 4
+    assert len(seg.seen) == 6
+    for img in list(seg.seen):                # el modelo recibe la foto girada: la pala vertical
+        rows = [np.flatnonzero(r) for r in seg.predict(img) > 0]
+        mid = len(rows) // 2                  # filas centrales: ahí la pala no toca el borde de la foto
+        centres = [r.mean() for r in rows[mid - 50:mid + 50] if r.size]
+        assert len(centres) == 100 and np.ptp(centres) <= 2
+    turned = rotate_image(np.zeros((VIEW_H, VIEW_W, 3), np.uint8), 30.0)[0]
+    assert s.width_px >= turned.shape[1] - 3   # sin recorte a la pala: la foto entera (girada)
+    assert not any("ajuste fino" in m for m in messages)
+    ys = [c["center_y_global"] for c in s.chord["image_centers"]]
+    assert np.diff(ys) == pytest.approx([-200.0] * 5, abs=2)
 
 
 def test_only_one_face_and_excluded_photos(tmp_path, wtg):

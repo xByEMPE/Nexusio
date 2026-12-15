@@ -1,16 +1,29 @@
-"""Unión de una cara Single Stop: giro, colocación, ajuste fino, recorte y relleno (puro, sin E/S)."""
+"""Unión de una cara Single Stop como en Standard: giro por foto, posición por el vuelo, alineación con
+la pala, fusión con rampas y relleno (puro, sin E/S)."""
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 import cv2
 import numpy as np
 
 from nexus_desktop.singlestop.geometry import rotate_offsets
 
+# alineación con la pala (máscara del modelo), en píxeles de la foto reducida
+MASK_MAX_DX_PX = 60             # desplazamiento lateral por unión respecto a la geometría, como mucho
+EDGE_AGREE_PX = 8               # los dos bordes de la pala deben pedir el mismo desplazamiento
+MIN_OVERLAP_ROWS = 10           # filas comunes mínimas para alinear (como Standard)
+MIN_RUN_PX = 8                  # tramo mínimo de pala en una fila
+TRACK_JUMP_PX = 20              # salto máximo del centro de la pala entre filas seguidas
+# paso entre fotos a lo largo de la pala, como fracción del largo de la foto (límites de Standard)
+STEP_MIN_RATIO, STEP_MAX_RATIO, STEP_FALLBACK_RATIO = 0.10, 0.95, 0.70
+EXPOSURE_MAX_L = 40.0           # corrección máxima de luminosidad de una foto (niveles de L, 0–255)
+EXPOSURE_MIN_PIXELS = 500       # píxeles comunes mínimos para comparar la luminosidad de dos fotos
+RAMP_FLOOR = 1e-3               # peso mínimo de una foto en su zona: donde está sola, cuenta entera
+
+# ajuste fino por gradiente (`refine_shift`): se conserva, pero `stitch_face` ya no lo usa
 FINE_MAX_SHIFT_PX = 40          # tope del ajuste fino, en píxeles de la foto reducida
 FINE_MIN_SCORE = 0.5
-BAND_MARGIN = 0.15              # margen a cada lado de la pala al recortar, como fracción del ancho de la banda
 
 FINE_SEARCH_PX = 3 * FINE_MAX_SHIFT_PX   # se busca más allá del tope para saber si el mejor encaje está fuera
 FINE_MIN_MARGIN = 0.05          # ventaja mínima del mejor encaje sobre el siguiente (si no, ambiguo)
@@ -20,7 +33,6 @@ PEAK_RADIUS_PX = 12             # entorno del mejor encaje que no cuenta como «
 MIN_COMMON_FRACTION = 0.1       # zona común válida mínima, como fracción de la foto: si no, no hay qué comparar
 MIN_OVERLAP_PX = 16             # zona común mínima (alto y ancho) para intentar el ajuste fino
 VALID_LEVEL = 250               # nivel de la máscara girada a partir del cual el píxel no se mezcla con el borde
-BAND_MIN_FRACTION = 0.05        # columnas con menos pala que esta fracción del máximo no cuentan como banda
 _FLAT_STD = 1e-3                # gradiente casi nulo: zona lisa, sin nada que comparar
 
 
@@ -28,9 +40,10 @@ _FLAT_STD = 1e-3                # gradiente casi nulo: zona lisa, sin nada que c
 class FaceStrip:
     image: np.ndarray                    # BGR, punta arriba
     centers: list[tuple[float, float]]   # (x, y) del centro de cada foto en `image`, en el orden de entrada
-    angle_deg: float
+    angle_deg: float                     # giro de la cara (el de los desplazamientos)
     fine_applied: list[bool]             # por unión entre fotos vecinas (n-1)
     warnings: list[str]
+    angles: list[float] = field(default_factory=list)   # giro aplicado a cada foto, en el orden de entrada
 
 
 def _rotation(shape: tuple[int, ...], angle_deg: float) -> tuple[np.ndarray, int, int]:
@@ -193,23 +206,173 @@ def _pixels_agree_better(prev: np.ndarray, cur: np.ndarray, prev_valid: np.ndarr
     return diff_after <= FINE_AGREEMENT_RATIO * diff_before
 
 
-def _band_columns(blade: np.ndarray) -> tuple[int, int] | None:
-    """Columnas [x0, x1) que contienen la pala más el margen, o None si no hay pala."""
-    counts = blade.sum(axis=0)
-    if counts.max() <= 0:
+def mask_in_photo(mask_rotated: np.ndarray, angle_deg: float, shape: tuple[int, ...]) -> np.ndarray:
+    """Máscara calculada sobre la foto girada `angle_deg` (`rotate_image`) llevada a la foto sin girar."""
+    m, _nw, _nh = _rotation(shape, angle_deg)
+    inv = cv2.invertAffineTransform(m)
+    src = np.where(mask_rotated > 0, 255, 0).astype(np.uint8)
+    return cv2.warpAffine(src, inv, (shape[1], shape[0]), flags=cv2.INTER_NEAREST,
+                          borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+
+
+@dataclass
+class _Edges:
+    """Bordes de la pala por fila en una foto girada (pala casi vertical), siguiendo un solo tramo."""
+    rows: np.ndarray       # filas con pala
+    left: np.ndarray       # primera columna de la pala en cada fila
+    right: np.ndarray      # última columna
+    left_ok: np.ndarray    # el borde es de la pala, no el límite de la foto
+    right_ok: np.ndarray
+
+    def at(self) -> dict[int, int]:
+        return {int(r): i for i, r in enumerate(self.rows)}
+
+
+def _runs(row: np.ndarray) -> list[tuple[int, int]]:
+    """Tramos [x0, x1] de píxeles de pala en una fila (al menos MIN_RUN_PX)."""
+    xs = np.flatnonzero(row)
+    if xs.size == 0:
+        return []
+    cuts = np.flatnonzero(np.diff(xs) > 1)
+    starts = np.concatenate([[0], cuts + 1])
+    ends = np.concatenate([cuts, [xs.size - 1]])
+    return [(int(xs[a]), int(xs[b])) for a, b in zip(starts, ends) if xs[b] - xs[a] + 1 >= MIN_RUN_PX]
+
+
+def _blade_edges(blade: np.ndarray, valid: np.ndarray) -> _Edges | None:
+    """Sigue la pala fila a fila en la foto girada.
+
+    Empieza en la fila central con el tramo más cercano al centro de la foto (el dron apunta a la
+    pala) y sube y baja eligiendo en cada fila el tramo más cercano al anterior; se detiene si el
+    tramo salta más de TRACK_JUMP_PX. Así una mancha suelta de la máscara (cielo, torre) no cuenta.
+    """
+    h, w = blade.shape
+    inside = valid > 0
+    m = blade & inside
+    found: dict[int, tuple[int, int]] = {}
+    start = next((r for d in range(h // 2 + 1) for r in (h // 2 - d, h // 2 + d)
+                  if 0 <= r < h and _runs(m[r])), None)
+    if start is None:
         return None
-    cols = np.flatnonzero(counts >= max(1.0, BAND_MIN_FRACTION * counts.max()))
-    lo, hi = int(cols[0]), int(cols[-1]) + 1
-    margin = int(round(BAND_MARGIN * (hi - lo)))
-    return max(0, lo - margin), min(blade.shape[1], hi + margin)
+    first = min(_runs(m[start]), key=lambda t: abs((t[0] + t[1]) / 2 - (w - 1) / 2))
+    found[start] = first
+    for step in (-1, 1):
+        prev = first
+        r = start + step
+        while 0 <= r < h:
+            runs = _runs(m[r])
+            if not runs:
+                break
+            c = (prev[0] + prev[1]) / 2
+            run = min(runs, key=lambda t: abs((t[0] + t[1]) / 2 - c))
+            if abs((run[0] + run[1]) / 2 - c) > TRACK_JUMP_PX:
+                break
+            found[r] = prev = run
+            r += step
+    rows = np.array(sorted(found))
+    left = np.array([found[r][0] for r in rows])
+    right = np.array([found[r][1] for r in rows])
+    left_ok = np.array([x > 0 and inside[r, x - 1] for r, x in zip(rows, left)], dtype=bool)
+    right_ok = np.array([x < w - 1 and inside[r, x + 1] for r, x in zip(rows, right)], dtype=bool)
+    return _Edges(rows, left, right, left_ok, right_ok)
+
+
+def _seam_dx(prev: _Edges, cur: _Edges, prev_tl: tuple[int, int], cur_tl: tuple[int, int]) -> float | None:
+    """Desplazamiento lateral de `cur` para que la pala siga sin escalón en la zona común.
+
+    Como en Standard (centro de la pala en las filas comunes), pero con los dos bordes por
+    separado: deben pedir lo mismo (EDGE_AGREE_PX), así una mancha pegada a un borde en una sola
+    de las fotos no mueve nada. Si un borde queda fuera de las fotos (la pala, ancha cerca de la
+    raíz, llena la foto) vale el otro. None si no hay bastantes filas comunes.
+    """
+    pa, ca = prev.at(), cur.at()
+    dl, dr = [], []
+    for r_canvas in range(max(prev_tl[1] + int(prev.rows[0]), cur_tl[1] + int(cur.rows[0])),
+                          min(prev_tl[1] + int(prev.rows[-1]), cur_tl[1] + int(cur.rows[-1])) + 1):
+        i, j = pa.get(r_canvas - prev_tl[1]), ca.get(r_canvas - cur_tl[1])
+        if i is None or j is None:
+            continue
+        if prev.left_ok[i] and cur.left_ok[j]:
+            dl.append((prev_tl[0] + prev.left[i]) - (cur_tl[0] + cur.left[j]))
+        if prev.right_ok[i] and cur.right_ok[j]:
+            dr.append((prev_tl[0] + prev.right[i]) - (cur_tl[0] + cur.right[j]))
+    if len(dl) < MIN_OVERLAP_ROWS and len(dr) < MIN_OVERLAP_ROWS:
+        return None
+    if len(dl) < MIN_OVERLAP_ROWS or len(dr) < MIN_OVERLAP_ROWS:   # un borde fuera de la foto: vale el otro
+        return float(np.median(dl if len(dl) >= MIN_OVERLAP_ROWS else dr))
+    ml, mr = float(np.median(dl)), float(np.median(dr))
+    if abs(ml - mr) > EDGE_AGREE_PX:
+        return None
+    return (ml + mr) / 2.0
+
+
+def _frame_length(valid: np.ndarray) -> int:
+    """Alto de la foto girada en su columna central (lo que mide la foto a lo largo de la pala)."""
+    return int((valid[:, valid.shape[1] // 2] > 0).sum())
+
+
+def _exposure_offsets(images: list[np.ndarray], valid: list[np.ndarray], blades: list[np.ndarray | None],
+                      tl: np.ndarray) -> np.ndarray:
+    """Corrección de luminosidad (canal L de LAB, en niveles) de cada foto, medida en lo que dos fotos
+    vecinas ven a la vez.
+
+    La cámara ajusta la exposición según lo que llena la foto (pala, cielo o bosque), así que la
+    misma zona de la pala sale más clara o más oscura en fotos vecinas. En cada unión se compara la
+    mediana de L de las dos fotos en su zona común (solo en la pala si hay máscaras de las dos); las
+    diferencias se acumulan y se centran, sin pasar de EXPOSURE_MAX_L. Es la idea de Standard
+    (igualar el canal L) medida donde las fotos coinciden, no en la foto entera.
+    """
+    n = len(images)
+    lum = [cv2.cvtColor(img, cv2.COLOR_BGR2LAB)[:, :, 0] for img in images]
+    steps = np.zeros(n)
+    for k in range(n - 1):
+        (x0, y0), (x1, y1) = tl[k], tl[k + 1]
+        h0, w0 = lum[k].shape
+        h1, w1 = lum[k + 1].shape
+        ax, ay = max(x0, x1), max(y0, y1)
+        bx, by = min(x0 + w0, x1 + w1), min(y0 + h0, y1 + h1)
+        if bx - ax < MIN_OVERLAP_ROWS or by - ay < MIN_OVERLAP_ROWS:
+            continue
+        sa = (slice(ay - y0, by - y0), slice(ax - x0, bx - x0))
+        sb = (slice(ay - y1, by - y1), slice(ax - x1, bx - x1))
+        common = (valid[k][sa] > 0) & (valid[k + 1][sb] > 0)
+        if blades[k] is not None and blades[k + 1] is not None:
+            common &= blades[k][sa] & blades[k + 1][sb]
+        if int(common.sum()) < EXPOSURE_MIN_PIXELS:
+            continue
+        steps[k + 1] = float(np.median(lum[k][sa][common])) - float(np.median(lum[k + 1][sb][common]))
+    offsets = np.cumsum(steps)
+    return np.clip(offsets - np.median(offsets), -EXPOSURE_MAX_L, EXPOSURE_MAX_L)
+
+
+def _shift_lightness(img: np.ndarray, offset: float) -> np.ndarray:
+    if abs(offset) < 0.5:
+        return img
+    l, a, b = cv2.split(cv2.cvtColor(img, cv2.COLOR_BGR2LAB))
+    l = np.clip(l.astype(np.float32) + offset, 0, 255).astype(np.uint8)
+    return cv2.cvtColor(cv2.merge((l, a, b)), cv2.COLOR_LAB2BGR)
 
 
 def stitch_face(images: list[np.ndarray], offsets: np.ndarray, angle_deg: float,
-                masks: list[np.ndarray | None] | None = None, fine: bool = True) -> FaceStrip:
-    """Une las fotos de una cara en una tira vertical con la punta arriba.
+                masks: list[np.ndarray | None] | None = None, fine: bool = True,
+                photo_angles: list[float] | None = None) -> FaceStrip:
+    """Une las fotos de una cara en una tira vertical con la punta arriba, como Standard.
 
-    `offsets` son las posiciones de `geometry.image_offsets` (foto sin girar); `masks`, si se
-    dan, la máscara de pala de cada foto (o None) para recortar a la banda de la pala.
+    - Cada foto se gira para dejar la pala vertical (`photo_angles`, por defecto `angle_deg` para
+      todas) y se conserva entera: el lienzo se amplía y las esquinas vacías quedan vacías.
+    - Posición a lo largo de la tira: la de los datos del vuelo (`offsets`, de
+      `geometry.photo_layout` o `image_offsets`, girados `angle_deg`). Un paso fuera del 10–95 %
+      del largo de la foto se cambia por el 70 %, como en Standard.
+    - Con `masks` (pala de cada foto sin girar, o None) y `fine`: cada foto se desplaza de lado para
+      que los bordes de la pala sigan sin escalón en la zona común con la anterior (hasta
+      MASK_MAX_DX_PX); la unión que no cumple se queda en la geometría y cuenta en `fine_applied`.
+      Sin máscaras o con `fine=False`, solo geometría. El giro no se corrige con la máscara: los
+      bordes de la pala no son paralelos (la cuerda crece y decrece), y su inclinación media mide
+      ese estrechamiento, no un error de giro.
+    - Luminosidad igualada con la zona común de cada par de fotos (en la pala si hay máscaras) y
+      fusión con rampas lineales en los solapes; solo se recorta el borde vacío del lienzo.
+    El ajuste por gradiente (`refine_shift`) ya no se usa aquí: con fotos reales casi nunca
+    encontraba un encaje fiable (1 de 276 uniones en el ejemplo T01).
     """
     n = len(images)
     offsets = np.asarray(offsets, dtype=float).reshape(-1, 2)
@@ -219,64 +382,103 @@ def stitch_face(images: list[np.ndarray], offsets: np.ndarray, angle_deg: float,
         raise ValueError(f"{n} fotos y {len(offsets)} desplazamientos")
     if masks is not None and len(masks) != n:
         raise ValueError(f"{n} fotos y {len(masks)} máscaras")
+    angles = [float(angle_deg)] * n if photo_angles is None else [float(a) for a in photo_angles]
+    if len(angles) != n:
+        raise ValueError(f"{n} fotos y {len(angles)} giros")
     for i, (img, m) in enumerate(zip(images, masks or [None] * n)):
         if m is not None and m.shape[:2] != img.shape[:2]:
             raise ValueError(f"la máscara de la foto {i + 1} mide {m.shape[1]}×{m.shape[0]} "
                              f"y la foto {img.shape[1]}×{img.shape[0]}")
+    align = fine and masks is not None
+    warnings: list[str] = []
 
-    # 1. giro de fotos y desplazamientos
-    rotated = [rotate_image(img, angle_deg) for img in images]
-    ro = rotate_offsets(offsets, angle_deg)
+    # 1. giro de cada foto (el de los datos del vuelo)
+    rotated = [rotate_image(img, a) for img, a in zip(images, angles)]
+    blades = [(_rotate_mask(m, a) if m is not None else None) for m, a in zip(masks or [None] * n, angles)]
+    edges = [(_blade_edges(b, v) if b is not None and align else None) for b, (_, v) in zip(blades, rotated)]
     half = np.array([((r.shape[1] - 1) / 2.0, (r.shape[0] - 1) / 2.0) for r, _ in rotated])
 
-    # 2. ajuste fino por pares vecinos; las correcciones se acumulan a lo largo de la cara
-    corner = ro - half                      # esquina superior izquierda de cada foto girada
+    # 2. posición: a lo largo, la geometría (con los límites de Standard); de lado, la pala
+    ro = rotate_offsets(offsets, angle_deg)
+    geo = ro - half                                   # esquina superior izquierda según la geometría
+    corner = geo.copy()
     fine_applied: list[bool] = []
-    warnings: list[str] = []
+    fallback = 0
     for k in range(n - 1):
-        expected = (ro[k + 1] - ro[k]) + half[k] - half[k + 1]   # esquina de k+1 respecto a la de k
-        shift = _refine_shift(rotated[k][0], rotated[k + 1][0], (float(expected[0]), float(expected[1])),
-                              rotated[k][1], rotated[k + 1][1]) if fine else None
-        fine_applied.append(shift is not None)
-        corner[k + 1] = corner[k] + (np.array(shift) if shift is not None else expected)
+        step = ro[k + 1, 1] - ro[k, 1]
+        length = _frame_length(rotated[k][1])
+        if not STEP_MIN_RATIO * length <= abs(step) <= STEP_MAX_RATIO * length:
+            step = (1.0 if step >= 0 else -1.0) * STEP_FALLBACK_RATIO * length
+            fallback += 1
+        corner[k + 1, 1] = corner[k, 1] + step + half[k, 1] - half[k + 1, 1]
+        corner[k + 1, 0] = corner[k, 0] + geo[k + 1, 0] - geo[k, 0]
+        dx = None
+        if align and edges[k] is not None and edges[k + 1] is not None:
+            tl_prev = (int(np.floor(corner[k, 0] + 0.5)), int(np.floor(corner[k, 1] + 0.5)))
+            tl_cur = (int(np.floor(corner[k + 1, 0] + 0.5)), int(np.floor(corner[k + 1, 1] + 0.5)))
+            dx = _seam_dx(edges[k], edges[k + 1], tl_prev, tl_cur)
+            if dx is not None and abs(dx) > MASK_MAX_DX_PX:
+                dx = None
+        if dx is not None:
+            corner[k + 1, 0] += dx
+        fine_applied.append(dx is not None)
     failed = fine_applied.count(False)
-    if fine and failed * 2 > n - 1:
+    if align and failed * 2 > n - 1:
         warnings.append(f"ajuste fino no aplicado en {failed} de {n - 1} uniones")
+    if fallback:
+        warnings.append(f"paso entre fotos fuera de rango en {fallback} de {n - 1} uniones: se usó el "
+                        f"{STEP_FALLBACK_RATIO:.0%} de la foto".replace("%", " %"))
 
-    # 3. lienzo: en cada píxel manda la foto con el centro más cerca en vertical
     tl = np.floor(corner + 0.5).astype(int)
     tl -= tl.min(axis=0)
+
+    # 3. luminosidad igualada en lo que ven a la vez dos fotos vecinas
+    runs = [(_run_pixels(e, b.shape) if e is not None else None) for e, b in zip(edges, blades)]
+    exposure = _exposure_offsets([r for r, _ in rotated], [v for _, v in rotated], runs, tl)
+    images_eq = [_shift_lightness(r, o) for (r, _), o in zip(rotated, exposure)]
+
+    # 4. fusión con rampas lineales en los solapes
     width = int(max(t[0] + r.shape[1] for t, (r, _) in zip(tl, rotated)))
     height = int(max(t[1] + r.shape[0] for t, (r, _) in zip(tl, rotated)))
-    canvas = np.zeros((height, width, 3), np.uint8)
-    best = np.full((height, width), np.inf, np.float32)
-    blade = np.zeros((height, width), bool) if masks is not None else None
-    centers: list[tuple[float, float]] = []
-    for i, ((imr, valid), (x0, y0)) in enumerate(zip(rotated, tl)):
-        nh, nw = imr.shape[:2]
-        cx, cy = x0 + half[i][0], y0 + half[i][1]
-        centers.append((float(cx), float(cy)))
-        dist = np.abs(np.arange(y0, y0 + nh, dtype=np.float32) - np.float32(cy))[:, None]
-        reg = best[y0:y0 + nh, x0:x0 + nw]
-        sel = (valid > 0) & (dist < reg)
-        canvas[y0:y0 + nh, x0:x0 + nw][sel] = imr[sel]
-        reg[sel] = np.broadcast_to(dist, reg.shape)[sel]
-        if blade is not None:
-            m = masks[i]
-            region = blade[y0:y0 + nh, x0:x0 + nw]
-            region[sel] = _rotate_mask(m, angle_deg)[sel] if m is not None else False
+    acc = np.zeros((height, width, 3), np.float32)
+    weight = np.zeros((height, width), np.float32)
+    spans = [(int(t[1]), int(t[1]) + r.shape[0]) for t, (r, _) in zip(tl, rotated)]
+    for i, (img, (_, valid)) in enumerate(zip(images_eq, rotated)):
+        h, w = img.shape[:2]
+        x0, y0 = int(tl[i][0]), int(tl[i][1])
+        ramp = np.ones(h, np.float32)
+        for j in (i - 1, i + 1):
+            if not 0 <= j < n:
+                continue
+            a, b = max(spans[i][0], spans[j][0]), min(spans[i][1], spans[j][1])
+            if b - a <= 1:
+                continue
+            t = np.linspace(0.0, 1.0, b - a, dtype=np.float32)
+            up = (tl[i][1] + half[i][1]) < (tl[j][1] + half[j][1])      # i está por encima de j
+            ramp[a - y0:b - y0] *= (1.0 - t) if up else t
+        wmap = np.maximum(ramp, RAMP_FLOOR)[:, None] * (valid > 0)
+        acc[y0:y0 + h, x0:x0 + w] += img.astype(np.float32) * wmap[:, :, None]
+        weight[y0:y0 + h, x0:x0 + w] += wmap
+    covered = weight > 0
+    np.divide(acc, weight[:, :, None], out=acc, where=covered[:, :, None])
+    canvas = np.clip(acc + 0.5, 0, 255).astype(np.uint8)
+    del acc
 
-    # 4. recorte a la banda de la pala
-    if blade is not None:
-        band = _band_columns(blade)
-        if band is None:
-            warnings.append("las máscaras no contienen pala: la cara no se recorta")
-        else:
-            canvas = np.ascontiguousarray(canvas[:, band[0]:band[1]])
-            centers = [(x - band[0], y) for x, y in centers]
-
+    # 5. solo se recorta el borde vacío
+    ys, xs = np.nonzero(covered)
+    top, left = int(ys.min()), int(xs.min())
+    canvas = np.ascontiguousarray(canvas[top:int(ys.max()) + 1, left:int(xs.max()) + 1])
+    centers = [(float(t[0] + hx - left), float(t[1] + hy - top)) for t, (hx, hy) in zip(tl, half)]
     return FaceStrip(image=canvas, centers=centers, angle_deg=float(angle_deg),
-                     fine_applied=fine_applied, warnings=warnings)
+                     fine_applied=fine_applied, warnings=warnings, angles=angles)
+
+
+def _run_pixels(edges: _Edges, shape: tuple[int, int]) -> np.ndarray:
+    """Píxeles de la pala seguida (entre sus bordes, fila a fila)."""
+    out = np.zeros(shape, bool)
+    for r, x0, x1 in zip(edges.rows, edges.left, edges.right):
+        out[r, x0:x1 + 1] = True
+    return out
 
 
 def pad_rows(strip: FaceStrip, top: int, bottom: int) -> FaceStrip:
@@ -284,4 +486,5 @@ def pad_rows(strip: FaceStrip, top: int, bottom: int) -> FaceStrip:
     image = cv2.copyMakeBorder(strip.image, int(top), int(bottom), 0, 0,
                                cv2.BORDER_CONSTANT, value=(0, 0, 0))
     return replace(strip, image=image, centers=[(x, y + top) for x, y in strip.centers],
-                   fine_applied=list(strip.fine_applied), warnings=list(strip.warnings))
+                   fine_applied=list(strip.fine_applied), warnings=list(strip.warnings),
+                   angles=list(strip.angles))

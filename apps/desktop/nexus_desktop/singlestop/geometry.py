@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -89,6 +90,101 @@ def image_offsets(shots: list[Shot], f_px: float) -> np.ndarray:
     return np.column_stack([f_px * (c @ right) / d, -f_px * (c @ up) / d])
 
 
+def view_direction(yaw_deg: float, pitch_deg: float) -> np.ndarray:
+    """Dirección (ENU, unitaria) hacia la que mira la cámara."""
+    psi, theta = math.radians(yaw_deg), math.radians(pitch_deg)
+    return np.array([math.sin(psi) * math.cos(theta), math.cos(psi) * math.cos(theta), math.sin(theta)])
+
+
+def look_points(shots: list[Shot]) -> np.ndarray:
+    """(n, 3) ENU del punto al que mira cada foto: posición del dron + distancia × dirección de su
+    cámara, respecto a la posición de la primera foto.
+
+    Al empezar una cara el dron suele girar casi sin moverse: la cámara barre la pala aunque el
+    GPS apenas cambie, y lo que sale en el centro de la foto es este punto, no la posición del
+    dron. Sin rumbo, inclinación o distancia en la mayoría de las fotos, la posición del dron.
+    """
+    c = enu(shots)
+    try:
+        yaws = _filled(shots, lambda s: s.yaw_deg, circular=True)
+        pitches = _filled(shots, lambda s: s.pitch_deg)
+        dists = _filled(shots, lambda s: s.distance_m)
+    except NoGeometry:
+        return c
+    if (dists <= 0).any():
+        return c
+    looks = c + dists[:, None] * np.array([view_direction(y, p) for y, p in zip(yaws, pitches)])
+    return looks - looks[0]
+
+
+def blade_axis(c: np.ndarray, root_to_tip: bool) -> np.ndarray:
+    """Eje 3D de la pala (unitario, de la raíz a la punta): la recta que mejor ajusta las posiciones.
+
+    `c` son las posiciones ENU de las fotos en orden de captura; el recorrido de la primera a la
+    última da el sentido. Una foto fuera de la línea (el dron todavía girando) apenas lo inclina,
+    a diferencia de la recta entre la primera y la última.
+    """
+    travel = c[-1] - c[0]
+    if float(np.linalg.norm(travel)) < 1e-6:
+        raise NoGeometry("las fotos están en la misma posición: no hay dirección de pala")
+    axis = np.linalg.svd(c - c.mean(axis=0), full_matrices=False)[2][0]
+    if float(axis @ travel) < 0:
+        axis = -axis
+    return axis if root_to_tip else -axis
+
+
+def axis_angle_deg(axis: np.ndarray, yaw_deg: float, pitch_deg: float) -> float:
+    """Ángulo (grados) que hay que girar una foto con ese rumbo e inclinación para dejar el eje
+    raíz→punta de la pala hacia arriba (mismo criterio que `blade_angle_deg`)."""
+    right, up = camera_axes(yaw_deg, pitch_deg)
+    tx, ty = float(axis @ right), -float(axis @ up)
+    if math.hypot(tx, ty) < 1e-6:
+        raise NoGeometry("la pala va en la dirección de la cámara: no hay dirección en la foto")
+    return math.degrees(math.atan2(tx, -ty))
+
+
+@dataclass
+class Layout:
+    offsets: np.ndarray          # (n, 2) px de la cámara de referencia, sin girar, respecto a la primera foto
+    angle_deg: float             # giro de la cara: deja la punta arriba en la cámara de referencia
+    photo_angles: list[float]    # giro de cada foto con su propio rumbo e inclinación
+    yaw_deg: list[float]         # rumbo de cada foto (rellenado) y el de referencia
+    reference_yaw_deg: float
+
+
+def photo_layout(shots: list[Shot], f_px: float, root_to_tip: bool) -> Layout:
+    """Posición y giro de cada foto en la tira, con la cámara de referencia de la cara.
+
+    La cámara de referencia tiene el rumbo, la inclinación y la distancia medianos de la cara. Cada
+    foto se coloca donde cae el punto al que mira (posición del dron + distancia × dirección de su
+    propia cámara), proyectado en esa cámara: para las fotos que miran como la referencia es lo
+    mismo que `image_offsets`; una foto tomada mientras el dron giraba se coloca donde miraba, no
+    donde estaba el dron. Cada foto se gira lo que pide el eje 3D de la pala visto con su propia
+    cámara, así la pala queda vertical en todas; la cara (los desplazamientos) se gira con el eje
+    visto desde la referencia.
+    """
+    c = enu(shots)
+    yaws = _filled(shots, lambda s: s.yaw_deg, circular=True)
+    pitches = _filled(shots, lambda s: s.pitch_deg)
+    dists = _filled(shots, lambda s: s.distance_m)
+    psi, theta, d = float(np.median(yaws)), float(np.median(pitches)), float(np.median(dists))
+    if d <= 0 or (dists <= 0).any():
+        raise NoGeometry("distancia a la pala no válida")
+    right, up = camera_axes(psi, theta)
+    axis = blade_axis(c, root_to_tip)
+    targets = look_points(shots)
+    offsets = np.column_stack([f_px * (targets @ right) / d, -f_px * (targets @ up) / d])
+    return Layout(offsets=offsets, angle_deg=axis_angle_deg(axis, psi, theta),
+                  photo_angles=[axis_angle_deg(axis, y, p) for y, p in zip(yaws, pitches)],
+                  yaw_deg=[float(y) for y in yaws], reference_yaw_deg=psi)
+
+
+def turning_photos(layout: Layout, limit_deg: float) -> list[int]:
+    """Fotos cuyo rumbo se aparta más de `limit_deg` del de referencia (el dron todavía giraba)."""
+    return [i for i, y in enumerate(layout.yaw_deg)
+            if abs((y - layout.reference_yaw_deg + 180.0) % 360.0 - 180.0) > limit_deg]
+
+
 def blade_angle_deg(offsets: np.ndarray, root_to_tip: bool) -> float:
     """Ángulo (grados) que hay que girar la cara para dejar la punta arriba."""
     t = offsets[-1] - offsets[0] if root_to_tip else offsets[0] - offsets[-1]
@@ -106,10 +202,12 @@ def rotate_offsets(offsets: np.ndarray, angle_deg: float) -> np.ndarray:
 def root_distances_from_path(shots: list[Shot], blade_length_m: float, root_to_tip: bool) -> list[float]:
     """Metros a la raíz por recorrido acumulado proyectado sobre el eje raíz→punta.
 
-    El exceso (recorrido − longitud) se reparte por igual en los dos extremos; los
-    valores pueden salirse de [0, longitud] y no se recortan.
+    El recorrido es el de los puntos a los que miran las fotos (`look_points`), lo que sale en el
+    centro de cada una; con todas las fotos mirando igual es el del dron. El exceso (recorrido −
+    longitud) se reparte por igual en los dos extremos; los valores pueden salirse de
+    [0, longitud] y no se recortan.
     """
-    c = enu(shots)
+    c = look_points(shots)
     axis = c[-1] - c[0]
     norm = float(np.linalg.norm(axis))
     if norm < 1e-6:
