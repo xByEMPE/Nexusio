@@ -315,8 +315,32 @@ def test_photo_axes_without_geometry():
         photo_axes([shot(i, 20.0, -100.0, 50.0, 0, 0) for i in range(3)], True)
     with pytest.raises(NoGeometry):
         photo_axes([shot(i, 20.0, -100.0, 50.0 + 3 * i, None, 0) for i in range(3)], True)
-    with pytest.raises(NoGeometry):                                          # la pala va hacia la cámara
+    with pytest.raises(NoGeometry):                     # la pala va hacia la cámara en todas las fotos
         photo_axes(_along(4, 3.0, north=1.0, up=0.0), True)
+
+
+def test_one_photo_looking_along_the_blade_does_not_lose_the_face():
+    shots = _along(6, 3.0)
+    # mira hacia arriba, a lo largo de la pala vertical, desde 10 m más abajo y junto a ella: su
+    # punto mirado cae en la recta
+    shots[2].pitch_deg = 90.0
+    shots[2].lat += 10.0 / M_PER_DEG_LAT
+    shots[2].alt_m -= 10.0
+    axes = photo_axes(shots, root_to_tip=True)
+    assert axes[2].axis_image_deg is None and axes[2].axis_view_deg is None
+    assert axes[2].s_m == pytest.approx(6.0, abs=1e-6)
+    assert axes[2].depth_residual_m == 0.0 and axes[2].side_residual_m == pytest.approx(0.0, abs=1e-6)
+    others = [a for i, a in enumerate(axes) if i != 2]
+    assert [a.axis_image_deg for a in others] == pytest.approx([0.0] * 5, abs=1e-6)
+    assert [a.axis_view_deg for a in others] == pytest.approx([90.0] * 5, abs=1e-6)
+
+
+def test_axis_direction_comes_from_the_kept_points_not_the_last_one():
+    line = np.array([[0.0, 0.0, z] for z in range(16)])          # 0 → 15 m hacia arriba
+    jumped = np.vstack([line, [[0.0, 0.0, -2.0]]])               # la última foto vuelve a −2 m
+    assert blade_axis(line, True) == pytest.approx([0.0, 0.0, 1.0], abs=1e-9)
+    assert blade_axis(jumped, True) == pytest.approx([0.0, 0.0, 1.0], abs=1e-9)
+    assert blade_axis(jumped, False) == pytest.approx([0.0, 0.0, -1.0], abs=1e-9)
 
 
 def _angle_deg(u, v):

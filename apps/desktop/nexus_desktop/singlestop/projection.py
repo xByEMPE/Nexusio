@@ -10,14 +10,16 @@ from __future__ import annotations
 
 import math
 
-PARALLEL_TOL = 1e-6   # rayo casi paralelo al plano de la pala (o que lo corta por detrás): sin medida
+PARALLEL_TOL = 0.1    # ρ·n < PARALLEL_TOL·|ρ|: rayo casi paralelo al plano de la pala (o que lo corta
+                      # por detrás): sin medida. Misma regla que el portal.
 
 
 def pixel_to_blade(x: float, y: float, axis_image_deg: float, axis_view_deg: float,
                    focal_px: float, gsd_mm_px: float) -> tuple[float, float] | None:
     """(longitudinal, transversal) en mm sobre el plano de la pala del píxel (x, y), relativo al
     centro de la foto (x derecha, y abajo), respecto al punto mirado. Longitudinal hacia la punta;
-    transversal ≥ 0. None si algún dato no es finito, g ≤ 0 o el rayo no corta el plano por delante.
+    transversal ≥ 0. None si algún dato no es finito, F ≤ 0, g ≤ 0 o el rayo es casi paralelo al
+    plano o no lo corta por delante (`PARALLEL_TOL`).
     """
     vals = (x, y, axis_image_deg, axis_view_deg, focal_px, gsd_mm_px)
     try:
@@ -25,7 +27,7 @@ def pixel_to_blade(x: float, y: float, axis_image_deg: float, axis_view_deg: flo
             return None
     except (TypeError, ValueError):
         return None
-    if gsd_mm_px <= 0:
+    if gsd_mm_px <= 0 or focal_px <= 0:
         return None
     al, ph = math.radians(axis_image_deg), math.radians(axis_view_deg)
     a = (math.sin(ph) * math.sin(al), -math.sin(ph) * math.cos(al), math.cos(ph))
@@ -39,7 +41,7 @@ def pixel_to_blade(x: float, y: float, axis_image_deg: float, axis_view_deg: flo
     d = focal_px * gsd_mm_px
     rho = (x, y, focal_px)
     rho_n = rho[0] * n[0] + rho[1] * n[1] + rho[2] * n[2]
-    if rho_n <= PARALLEL_TOL * math.sqrt(rho[0] ** 2 + rho[1] ** 2 + rho[2] ** 2):
+    if rho_n < PARALLEL_TOL * math.sqrt(rho[0] ** 2 + rho[1] ** 2 + rho[2] ** 2):
         return None
     t = d * n[2] / rho_n
     v = (t * rho[0], t * rho[1], t * rho[2] - d)       # X − P

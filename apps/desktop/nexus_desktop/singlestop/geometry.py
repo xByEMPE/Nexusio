@@ -143,8 +143,9 @@ def look_points(shots: list[Shot]) -> np.ndarray:
     return looks - looks[0]
 
 
-def _robust_line(c: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """(punto, dirección unitaria) de la recta que mejor ajusta `c`, descartando puntos alejados.
+def _robust_line(c: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(punto, dirección unitaria, puntos conservados) de la recta que mejor ajusta `c`, descartando
+    puntos alejados.
 
     Se ajusta con todos; luego, hasta ROBUST_PASSES veces, se reajusta solo con los puntos cuyo
     residuo (distancia a la recta) no supera ROBUST_K × la mediana de los residuos de todos. Nunca se
@@ -163,16 +164,24 @@ def _robust_line(c: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         if int(new_keep.sum()) < min_keep or np.array_equal(new_keep, keep):
             break
         keep = new_keep
-    return point, direction
+    return point, direction, keep
 
 
 def _oriented_line(c: np.ndarray, root_to_tip: bool) -> tuple[np.ndarray, np.ndarray]:
-    """(punto, eje raíz → punta) de la recta robusta de `c`; ver `blade_axis`."""
-    travel = c[-1] - c[0]
-    if float(np.linalg.norm(travel)) < 1e-6:
+    """(punto, eje raíz → punta) de la recta robusta de `c`; ver `blade_axis`.
+
+    El sentido sale de los puntos conservados: el signo de la covarianza entre el orden de captura y
+    la coordenada sobre la recta. Un punto descartado o que vuelve atrás al final no le da la vuelta.
+    """
+    if len(c) < 2 or float(np.ptp(c, axis=0).max()) < 1e-6:
         raise NoGeometry("las fotos están en la misma posición: no hay dirección de pala")
-    point, axis = _robust_line(c)
-    if float(axis @ travel) < 0:
+    point, axis, keep = _robust_line(c)
+    order = np.flatnonzero(keep).astype(float)
+    along = (c[keep] - point) @ axis
+    trend = float((order - order.mean()) @ (along - along.mean()))
+    if abs(trend) < 1e-9:
+        raise NoGeometry("las fotos no avanzan a lo largo de la pala: no hay dirección de pala")
+    if trend < 0:
         axis = -axis
     return point, (axis if root_to_tip else -axis)
 
@@ -180,9 +189,10 @@ def _oriented_line(c: np.ndarray, root_to_tip: bool) -> tuple[np.ndarray, np.nda
 def blade_axis(c: np.ndarray, root_to_tip: bool) -> np.ndarray:
     """Eje 3D de la pala (unitario, de la raíz a la punta): la recta que mejor ajusta las posiciones.
 
-    `c` son las posiciones ENU de las fotos en orden de captura; el recorrido de la primera a la
-    última da el sentido. El ajuste es robusto: una foto fuera de la línea (el dron todavía girando,
-    un fallo del láser) se descarta y no inclina el eje (ver `_robust_line`).
+    `c` son las posiciones ENU de las fotos en orden de captura; el avance a lo largo de la recta de
+    los puntos conservados, en ese orden, da el sentido. El ajuste es robusto: una foto fuera de la
+    línea (el dron todavía girando, un fallo del láser) se descarta y no inclina el eje (ver
+    `_robust_line`).
     """
     return _oriented_line(c, root_to_tip)[1]
 
@@ -240,11 +250,12 @@ def photo_layout(shots: list[Shot], f_px: float, root_to_tip: bool) -> Layout:
 
 @dataclass
 class PhotoAxis:
-    axis_image_deg: float   # α: dirección raíz → punta en la foto, 0° = arriba, horario, (−180, 180]
-    axis_view_deg: float    # φ: ángulo entre el eje óptico y el eje raíz → punta, (0, 180)
-    s_m: float              # coordenada del punto mirado sobre el eje (m), 0 en la primera foto
-    depth_residual_m: float # residuo sobre el eje óptico (positivo: el punto mirado, más allá del eje)
-    side_residual_m: float  # residuo lateral (positivo: a la derecha del eje en la foto con la punta arriba)
+    axis_image_deg: float | None  # α: dirección raíz → punta en la foto, 0° = arriba, horario, (−180, 180];
+                                  # None si la cámara mira a lo largo de la pala (sin dirección en la foto)
+    axis_view_deg: float | None   # φ: ángulo entre el eje óptico y el eje raíz → punta, (0, 180); None igual
+    s_m: float                    # coordenada del punto mirado sobre el eje (m), 0 en la primera foto
+    depth_residual_m: float       # residuo sobre el eje óptico (positivo: el punto mirado, más allá del eje)
+    side_residual_m: float        # residuo lateral (positivo: a la derecha del eje en la foto con la punta arriba)
 
 
 def photo_axes(shots: list[Shot], root_to_tip: bool) -> list[PhotoAxis]:
@@ -253,8 +264,11 @@ def photo_axes(shots: list[Shot], root_to_tip: bool) -> list[PhotoAxis]:
     El eje es la recta robusta de los puntos mirados (`blade_axis(look_points(shots), …)`), orientada
     de la raíz a la punta; cada foto lo ve con su rumbo, inclinación y alabeo útil. Los residuos son
     la separación del punto mirado respecto a la recta, descompuesta en el plano perpendicular al eje:
-    a lo largo del eje óptico (la parte de él perpendicular al eje de la pala) y de lado. Lanza
-    NoGeometry como `photo_layout`, o si la pala va en la dirección de la cámara en alguna foto.
+    a lo largo del eje óptico (la parte de él perpendicular al eje de la pala) y de lado.
+
+    Una foto cuya cámara mira a lo largo de la pala no tiene dirección en la foto: α y φ quedan en
+    None (conserva `s_m`); toda su separación es lateral (`side_residual_m` = distancia a la recta,
+    `depth_residual_m` = 0). Lanza NoGeometry como `photo_layout`, o si eso pasa en todas las fotos.
     """
     yaws = _filled(shots, lambda s: s.yaw_deg, circular=True)
     pitches = _filled(shots, lambda s: s.pitch_deg)
@@ -265,23 +279,29 @@ def photo_axes(shots: list[Shot], root_to_tip: bool) -> list[PhotoAxis]:
     point, axis = _oriented_line(looks, root_to_tip)
     out = []
     for look, yaw, pitch, shot in zip(looks, yaws, pitches, shots):
-        roll = usable_roll(shot.roll_deg)
-        alpha = axis_angle_deg(axis, yaw, pitch, roll)
-        if alpha <= -180.0:
-            alpha += 360.0
+        rel = look - point
+        residual = rel - float(rel @ axis) * axis
+        s_m = float((look - looks[0]) @ axis)
         f = view_direction(yaw, pitch)
         cos_phi = float(np.clip(f @ axis, -1.0, 1.0))
         f_perp = f - cos_phi * axis
         norm = float(np.linalg.norm(f_perp))
-        if norm < 1e-6:
-            raise NoGeometry("la pala va en la dirección de la cámara: no hay dirección en la foto")
+        try:
+            alpha = axis_angle_deg(axis, yaw, pitch, usable_roll(shot.roll_deg)) if norm >= 1e-6 else None
+        except NoGeometry:
+            alpha = None
+        if alpha is None:
+            out.append(PhotoAxis(axis_image_deg=None, axis_view_deg=None, s_m=s_m, depth_residual_m=0.0,
+                                 side_residual_m=float(np.linalg.norm(residual))))
+            continue
+        if alpha <= -180.0:
+            alpha += 360.0
         f_perp /= norm
-        rel = look - point
-        residual = rel - float(rel @ axis) * axis
-        out.append(PhotoAxis(axis_image_deg=alpha, axis_view_deg=math.degrees(math.acos(cos_phi)),
-                             s_m=float((look - looks[0]) @ axis),
+        out.append(PhotoAxis(axis_image_deg=alpha, axis_view_deg=math.degrees(math.acos(cos_phi)), s_m=s_m,
                              depth_residual_m=float(residual @ f_perp),
                              side_residual_m=float(residual @ np.cross(f_perp, axis))))
+    if all(a.axis_image_deg is None for a in out):
+        raise NoGeometry("la pala va en la dirección de la cámara: no hay dirección en la foto")
     return out
 
 

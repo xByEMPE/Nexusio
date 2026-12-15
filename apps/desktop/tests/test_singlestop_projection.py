@@ -1,5 +1,6 @@
 """Pruebas de la proyección píxel → plano de la pala (mismas fórmulas que el portal)."""
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -36,3 +37,16 @@ def test_ray_parallel_to_the_blade_plane_has_no_measure():
     # φ = 30°: el plano de la pala se ve muy de canto; un píxel muy arriba da un rayo paralelo o
     # que corta el plano por detrás de la cámara -> sin medida, nunca infinito ni NaN
     assert pixel_to_blade(0, -100_000, 0, 30, 1000, 1) is None
+
+
+def test_ray_almost_parallel_to_the_blade_plane_has_no_measure():
+    # φ = 10°: con ρ·n < 0,1·|ρ| el rayo es casi paralelo al plano (misma regla que el portal)
+    assert pixel_to_blade(0, -170, 0, 10, 1000, 1) is None
+    got = pixel_to_blade(0, 0, 0, 10, 1000, 1)
+    assert got is not None and all(math.isfinite(v) for v in got)
+
+
+@pytest.mark.parametrize("focal", [0, -5])
+def test_focal_not_positive_has_no_measure(focal):
+    assert pixel_to_blade(0, 0, 0, 90, focal, 1) is None
+    assert pixel_to_blade(10, -20, 30, 80, focal, 1) is None
