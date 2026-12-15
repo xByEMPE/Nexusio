@@ -5,11 +5,15 @@ Mismo flujo: al entrar se lanza el cálculo en segundo plano con barra de progre
 al terminar se pasa a los resultados. Además: botón «Cancelar» (se conserva lo ya cosido), los
 errores se muestran aquí con «Reintentar» y «Volver al marcado».
 
+Single Stop (`state.method`): sin marcas; une con `reconstruct_single_stop` y el Excel con
+`generate_single_stop` (con la carpeta con Excel se conserva el original). «Volver» lleva a importar.
+
 `reconstruct` corre en un hilo de trabajo y solo informa por `_report`, que encola el mensaje;
 la cola se lee en el hilo de Tk con `after()` (Tk no es seguro entre hilos).
 """
 from __future__ import annotations
 
+import logging
 import queue
 import threading
 import tkinter as tk
@@ -21,6 +25,8 @@ from nexus_desktop.hermes import excel as hermes_excel
 from nexus_desktop.hermes import prefs as hermes_prefs
 from nexus_desktop.domain.exif import ExifTimeout
 from nexus_desktop.domain.reconstruction import reconstruct
+from nexus_desktop.singlestop.model import METHOD_SINGLE_STOP
+from nexus_desktop.singlestop.reconstruct import reconstruct_single_stop
 from nexus_desktop.ui.screens.base import Screen
 from nexus_desktop.ui.theme import TOKENS, font
 from nexus_desktop.vision.segmenter import BladeSegmenter, find_model
@@ -30,6 +36,11 @@ EXIFTOOL_MISSING = ("No se encontró exiftool, necesario para leer la altitud y 
                     "cada foto. Indica su ruta en la variable NEXUS_EXIFTOOL o agrégalo al PATH.")
 NO_STRIPS = "No se generó ninguna tira: revisa el registro."
 MISSING_STATE = "Falta la carpeta WTG, las marcas o la longitud de pala: vuelve al marcado."
+MISSING_SINGLE_STOP = ("Falta la carpeta de la turbina, las fotos de Single Stop o la longitud de pala: "
+                       "vuelve a importar.")
+KEEP_ORIGINAL_EXCEL = "Se conserva el Excel original de la carpeta."
+BACK_TO_IMPORT = "Volver a importar"
+log = logging.getLogger(__name__)
 
 
 def load_segmenter() -> tuple[BladeSegmenter | None, str | None]:
@@ -66,6 +77,7 @@ class ProcessingScreen(Screen):
         self._queue: queue.SimpleQueue = queue.SimpleQueue()
         self._cancel = threading.Event()
         self._poll_job: str | None = None
+        self.single_stop = app.state.method == METHOD_SINGLE_STOP
         self.running = False
         self.results: list = []
         self.log_lines: list[str] = []  # el registro, también tras salir de la pantalla
@@ -91,7 +103,8 @@ class ProcessingScreen(Screen):
         self.results_button.pack(side="right")
         self.retry_button = ttk.Button(footer, text="Reintentar", command=self.start)
         self.retry_button.pack(side="right", padx=(0, 8))
-        self.back_button = ttk.Button(footer, text="Volver al marcado", command=self._back)
+        self.back_button = ttk.Button(footer, text=BACK_TO_IMPORT if self.single_stop else "Volver al marcado",
+                                      command=self._back)
         self.back_button.pack(side="right", padx=(0, 8))
 
         log_frame = ttk.Frame(self, style="Panel.TFrame", padding=8)
@@ -114,7 +127,11 @@ class ProcessingScreen(Screen):
         if self.running:
             return
         state = self.app.state
-        if state.wtg is None or state.marks is None or not state.blade_length_m:
+        if self.single_stop:
+            if state.wtg is None or state.single_stop is None or not state.blade_length_m:
+                self._finish_with(MISSING_SINGLE_STOP, TOKENS["critical"], can_retry=False)
+                return
+        elif state.wtg is None or state.marks is None or not state.blade_length_m:
             self._finish_with(MISSING_STATE, TOKENS["critical"], can_retry=False)
             return
         exiftool = resolve_exiftool()
@@ -123,6 +140,7 @@ class ProcessingScreen(Screen):
             return
         self._cancel = threading.Event()
         cancel, wtg, marks, length = self._cancel, state.wtg, state.marks, state.blade_length_m
+        inspection, single_stop = state.single_stop, self.single_stop
         turbine = state.turbine_name or wtg.path.name
         self.running = True
         self.results = []
@@ -136,6 +154,12 @@ class ProcessingScreen(Screen):
             segmenter, warning = load_segmenter()
             if warning:
                 self._report(warning, 0.0)
+            if single_stop:
+                results = reconstruct_single_stop(inspection, length, segmenter, exiftool, wtg.path,
+                                                  self._report, cancel)
+                if not cancel.is_set():
+                    self._write_single_stop_excel(inspection, wtg, exiftool, turbine)
+                return results
             results = reconstruct(wtg, marks, length, segmenter, exiftool, wtg.path, self._report, cancel)
             if not cancel.is_set():
                 self._write_hermes_excel(wtg, exiftool, turbine)
@@ -150,6 +174,26 @@ class ProcessingScreen(Screen):
         self._report("Generando el Excel de datos de inspección…", 0.98)
         inspection_id = hermes_prefs.load_inspection_id(wtg.path)  # vacío si no se conoce
         _result, notes = hermes_excel.generate_safe(wtg, exiftool, turbine, inspection_id)
+        for level, text in notes:
+            self._report(("Aviso: " if level == "warning" else "") + text, 1.0)
+
+    def _write_single_stop_excel(self, inspection, wtg, exiftool, turbine: str) -> None:
+        """Single Stop: como `_write_hermes_excel` (nunca hace fallar el procesamiento). Con la carpeta
+        con Excel no se genera otro: se conserva el original."""
+        self._report("Generando el Excel de datos de inspección…", 0.98)
+        inspection_id = hermes_prefs.load_inspection_id(wtg.path)
+        try:
+            result = hermes_excel.generate_single_stop(inspection, exiftool, turbine, inspection_id)
+        except hermes_excel.ExcelWriteError as exc:
+            log.warning("No se pudo escribir el Excel de Hermes: %s", exc)
+            notes = [("warning", str(exc))]
+        except Exception as exc:  # EXIF ilegible, exiftool ausente…: el procesamiento no se toca
+            log.warning("No se pudo generar el Excel de Hermes", exc_info=True)
+            notes = [("warning", f"No se pudo generar {hermes_excel.excel_name(turbine)}: "
+                                 f"{type(exc).__name__}: {exc}. El procesamiento no se ve afectado; "
+                                 "vuelve a procesar.")]
+        else:
+            notes = ([("info", KEEP_ORIGINAL_EXCEL)] if result is None else hermes_excel.result_notes(result))
         for level, text in notes:
             self._report(("Aviso: " if level == "warning" else "") + text, 1.0)
 
@@ -187,8 +231,9 @@ class ProcessingScreen(Screen):
         state.sections = self.results
         state.strips = {}  # las fija la verificación
         if self._cancel.is_set():
+            back = "volver a importar" if self.single_stop else "volver al marcado"
             self._finish_with(f"Procesamiento cancelado: {len(self.results)} tira(s) terminada(s). "
-                              "Puedes ver los resultados parciales o volver al marcado.",
+                              f"Puedes ver los resultados parciales o {back}.",
                               TOKENS["caution"], can_retry=True)
         elif not self.results:
             self._finish_with(NO_STRIPS, TOKENS["caution"], can_retry=True)
@@ -243,10 +288,11 @@ class ProcessingScreen(Screen):
             self.app.show(ResultsScreen)
 
     def _back(self) -> None:
+        from nexus_desktop.ui.screens.import_ import ImportScreen
         from nexus_desktop.ui.screens.marking import MarkingScreen
 
         if not self.running:
-            self.app.show(MarkingScreen)
+            self.app.show(ImportScreen if self.single_stop else MarkingScreen)
 
     def on_hide(self) -> None:
         self._cancel.set()  # si se sale mientras procesa, el hilo para en la próxima foto

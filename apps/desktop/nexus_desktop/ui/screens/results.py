@@ -6,22 +6,40 @@ esa pala) y «Continuar a verificación».
 
 Las tiras se muestran reducidas desde la caché de miniaturas, que se lee en segundo plano; las
 `PhotoImage` se crean en el hilo de Tk y se liberan en `on_hide` (ver `Screen.on_hide`).
+
+Single Stop (`state.method`): «Volver» lleva a importar y, bajo cada tira, «Unir sin ajuste fino» y
+«Excluir fotos…» vuelven a unir esa cara (`reconstruct_single_stop` con `only`) en segundo plano; la
+sección nueva reemplaza a la anterior en `state.sections`. Con qué opciones se unió cada cara se
+recuerda mientras esa sección siga siendo la del estado (procesar de nuevo o cambiar de carpeta lo
+olvida).
 """
 from __future__ import annotations
 
+import logging
+import threading
+from dataclasses import dataclass
 from pathlib import Path
 from tkinter import Canvas, ttk
 
 from PIL import Image, ImageTk
 
+from nexus_desktop.config import resolve_exiftool
 from nexus_desktop.domain import mosaics
 from nexus_desktop.domain.marking import Fit, fit_image
 from nexus_desktop.domain.reconstruction import SectionResult
 from nexus_desktop.domain.wtg_folder import BLADES, FACES
+from nexus_desktop.singlestop import reconstruct as single_stop_reconstruction
+from nexus_desktop.singlestop.excel_source import SourceError
+from nexus_desktop.singlestop.model import METHOD_SINGLE_STOP
+from nexus_desktop.singlestop.reconstruct import reconstruct_single_stop
 from nexus_desktop.ui import thumbnails
 from nexus_desktop.ui.labels import FACE_NAMES
 from nexus_desktop.ui.screens.base import Screen
+from nexus_desktop.ui.screens.exclude_photos import ExcludePhotosDialog
+from nexus_desktop.ui.screens.processing import BACK_TO_IMPORT, EXIFTOOL_MISSING, error_message, load_segmenter
 from nexus_desktop.ui.theme import TOKENS, font
+
+log = logging.getLogger(__name__)
 
 
 def _load_strip(path: Path, cache: Path) -> thumbnails.DisplayImage:
@@ -244,8 +262,74 @@ class StripGridScreen(Screen):
         self._photos.clear()
 
 
+FINE_OFF = "Unir sin ajuste fino"
+FINE_ON = "Unir con ajuste fino"
+EXCLUDE = "Excluir fotos…"
+RESTITCHING = "Uniendo de nuevo la pala {blade}, cara {face}…"
+RESTITCHED = "Tira de la pala {blade}, cara {face} unida de nuevo."
+RESTITCH_KEPT = "No se pudo unir de nuevo la pala {blade}, cara {face}; se conserva la tira anterior. {reason}"
+RESTITCH_NO_REASON = "Revisa el número de fotos legibles y su posición."
+RESTITCH_FAILED = ("No se pudo unir de nuevo la pala {blade}, cara {face}. {error} "
+                   "Se conserva la tira anterior.")
+
+
+@dataclass(frozen=True)
+class FaceOptions:
+    """Cómo se une una cara Single Stop: con ajuste fino o no, y las fotos fuera de la tira."""
+    fine: bool = True
+    excluded: frozenset = frozenset()
+
+
+# Opciones con que se volvió a unir cada cara, con la sección que produjeron. Valen solo mientras esa
+# misma sección siga en `state.sections` (así sobreviven a ir a verificación y volver).
+_restitched: dict[tuple[str, str], tuple[SectionResult, FaceOptions]] = {}
+
+
+def _current_options(sections: list) -> dict[tuple[str, str], FaceOptions]:
+    current = {(s.blade, s.face): s for s in sections}
+    for key, (section, _options) in list(_restitched.items()):
+        if current.get(key) is not section:
+            del _restitched[key]
+    return {key: options for key, (_section, options) in _restitched.items()}
+
+
+def _with_section(sections: list, section: SectionResult) -> list:
+    """`sections` con `section` en lugar de la de su cara (o en su sitio, en orden pala × cara)."""
+    out = list(sections)
+    key = (section.blade, section.face)
+    for i, s in enumerate(out):
+        if (s.blade, s.face) == key:
+            out[i] = section
+            return out
+    rank = (BLADES.index(section.blade), FACES.index(section.face))
+    at = next((i for i, s in enumerate(out) if (BLADES.index(s.blade), FACES.index(s.face)) > rank), len(out))
+    out.insert(at, section)
+    return out
+
+
+def _write_summary(inspection, out_dir: Path, blade_length_m: float, sections: list) -> None:
+    """El resumen `{nombre}_reconstruction.json` con la cara nueva (la unión de una cara no lo escribe)."""
+    name = single_stop_reconstruction._turbine_name(inspection)
+    try:
+        single_stop_reconstruction._write_summary(Path(out_dir) / f"{name}_reconstruction.json",
+                                                  blade_length_m, sections)
+    except OSError as exc:  # la tira ya está guardada: el resumen es informativo
+        log.warning("No se pudo actualizar el resumen de la reconstrucción (%s)", type(exc).__name__)
+
+
 class ResultsScreen(StripGridScreen):
     TITLE = "Resultados de la reconstrucción"
+
+    def __init__(self, master, app, blade: str | None = None) -> None:
+        self.single_stop = app.state.method == METHOD_SINGLE_STOP
+        self.fine_buttons: dict[str, ttk.Button] = {}
+        self.exclude_buttons: dict[str, ttk.Button] = {}
+        self.exclude_dialog: ExcludePhotosDialog | None = None
+        self.running = False
+        self.face_options = _current_options(app.state.sections) if self.single_stop else {}
+        self._restitch_cancel = threading.Event()
+        self._segmenter: tuple | None = None  # (segmentador, aviso), cargado una vez al volver a unir
+        super().__init__(master, app, blade)
 
     def _build_footer(self, footer: ttk.Frame) -> None:
         self.cancel_button = ttk.Button(footer, text="Cancelar", command=self._cancel)
@@ -255,11 +339,155 @@ class ResultsScreen(StripGridScreen):
         self.continue_button.pack(side="right")
         self.review_button = ttk.Button(footer, text="Revisar pala", command=self._review)
         self.review_button.pack(side="right", padx=(0, 8))
-        self.back_button = ttk.Button(footer, text="Volver al marcado", command=self._back)
+        self.back_button = ttk.Button(footer, text=BACK_TO_IMPORT if self.single_stop else "Volver al marcado",
+                                      command=self._back)
         self.back_button.pack(side="right", padx=(0, 8))
         if not self.sections:
             self.continue_button.state(["disabled"])
             self.review_button.state(["disabled"])
+        if self.single_stop:  # el último: los botones conservan su sitio si la ventana es estrecha
+            self.restitch_label = ttk.Label(footer, text="", style="Muted.TLabel", wraplength=360,
+                                            justify="left")
+            self.restitch_label.pack(side="left", padx=(12, 0))
+
+    def _build_column(self, grid: ttk.Frame, col: int, face: str) -> None:
+        if not self.single_stop:
+            return
+        frame = ttk.Frame(grid, style="Panel.TFrame", borderwidth=0, relief="flat")
+        frame.grid(row=3, column=col, sticky="w", padx=4, pady=(6, 0))
+        self.fine_buttons[face] = ttk.Button(frame, text=FINE_OFF, command=lambda f=face: self._toggle_fine(f))
+        self.fine_buttons[face].pack(fill="x")
+        self.exclude_buttons[face] = ttk.Button(frame, text=EXCLUDE, command=lambda f=face: self._open_exclude(f))
+        self.exclude_buttons[face].pack(fill="x", pady=(4, 0))
+
+    def _blade_changed(self) -> None:
+        if self.single_stop:
+            self._refresh_face_controls()
+
+    # --- Single Stop: volver a unir una cara ---
+
+    def _face_option(self, face: str, blade: str | None = None) -> FaceOptions:
+        return self.face_options.get((blade or self.blade, face), FaceOptions())
+
+    def _face_photos(self, face: str) -> list[Path]:
+        inspection = self.app.state.single_stop
+        if inspection is None or self.blade is None:
+            return []
+        return [shot.path for shot in inspection.face(self.blade, face)]
+
+    def _refresh_face_controls(self) -> None:
+        for face, fine_button in self.fine_buttons.items():
+            fine_button.configure(text=FINE_OFF if self._face_option(face).fine else FINE_ON)
+            can = not self.running and len(self._face_photos(face)) >= 2
+            for button in (fine_button, self.exclude_buttons[face]):
+                button.state(["!disabled"] if can else ["disabled"])
+
+    def _set_running(self, on: bool) -> None:
+        self.running = on
+
+        def enable(button: ttk.Button, enabled: bool) -> None:
+            button.state(["!disabled"] if enabled else ["disabled"])
+
+        for button in (self.cancel_button, self.back_button, *self.blade_buttons.values()):
+            enable(button, not on)
+        for button in (self.continue_button, self.review_button):
+            enable(button, not on and bool(self.sections))
+        self._refresh_face_controls()
+
+    def _restitch_message(self, text: str, color: str) -> None:
+        self.restitch_label.configure(text=text, foreground=color)
+
+    def _toggle_fine(self, face: str) -> None:
+        options = self._face_option(face)
+        self.restitch(face, FaceOptions(fine=not options.fine, excluded=options.excluded))
+
+    def _open_exclude(self, face: str) -> None:
+        if self.running or self.blade is None:
+            return
+        if self.exclude_dialog is not None and self.exclude_dialog.winfo_exists():
+            self.exclude_dialog.lift()
+            return
+        blade = self.blade
+
+        def accepted(excluded: frozenset) -> None:
+            self.restitch(face, FaceOptions(fine=self._face_option(face, blade).fine, excluded=excluded), blade=blade)
+
+        dialog = ExcludePhotosDialog(self, f"pala {blade}, cara {face}", self._face_photos(face),
+                                     self._face_option(face).excluded, accepted)
+        self.exclude_dialog = dialog
+
+        def closed(event) -> None:
+            if str(event.widget) == str(dialog) and self.exclude_dialog is dialog:
+                self.exclude_dialog = None
+
+        dialog.bind("<Destroy>", closed, add="+")
+
+    def restitch(self, face: str, options: FaceOptions, blade: str | None = None) -> None:
+        """Vuelve a unir la cara `face` de la pala (la elegida si no se dice) con `options`."""
+        blade = blade or self.blade
+        state = self.app.state
+        inspection = state.single_stop
+        if self.running or blade is None or inspection is None or state.wtg is None or not state.blade_length_m:
+            return
+        exiftool = resolve_exiftool()
+        if exiftool is None:
+            self._restitch_message(EXIFTOOL_MISSING, TOKENS["critical"])
+            return
+        key = (blade, face)
+        length, out_dir, before = state.blade_length_m, state.wtg.path, list(state.sections)
+        cancel = self._restitch_cancel = threading.Event()
+        messages: list[str] = []
+        self._set_running(True)
+        self._restitch_message(RESTITCHING.format(blade=blade, face=face), TOKENS["text"])
+
+        def work():
+            if self._segmenter is None:
+                self._segmenter = load_segmenter()
+            results = reconstruct_single_stop(inspection, length, self._segmenter[0], exiftool, out_dir,
+                                              lambda message, _fraction: messages.append(message), cancel,
+                                              fine=options.fine, only=key, excluded=options.excluded)
+            section = next((s for s in results if (s.blade, s.face) == key), None)
+            if section is not None:
+                _write_summary(inspection, out_dir, length, _with_section(before, section))
+            return section
+
+        self.run_async(work, lambda section: self._restitched(key, options, section, messages),
+                       lambda exc: self._restitch_failed(key, exc))
+
+    def _restitched(self, key: tuple[str, str], options: FaceOptions, section: SectionResult | None,
+                    messages: list[str]) -> None:
+        blade, face = key
+        if section is None:  # la cara se omitió (con aviso): sigue la tira anterior
+            reason = next((m for m in reversed(messages) if m.startswith("No se pudo unir")), RESTITCH_NO_REASON)
+            self._set_running(False)
+            self._restitch_message(RESTITCH_KEPT.format(blade=blade, face=face, reason=reason), TOKENS["caution"])
+            return
+        state = self.app.state
+        old = self.sections.get(key)
+        state.sections[:] = _with_section(state.sections, section)
+        self.sections[key] = section
+        for path in {section.strip_path, old.strip_path if old is not None else None} - {None}:
+            self._display.pop(path, None)  # mismo archivo, imagen nueva
+        _restitched[key] = (section, options)
+        self.face_options[key] = options
+        self._set_running(False)
+        warning = self._segmenter[1] if self._segmenter is not None else None  # modelo que no cargó
+        self._restitch_message(RESTITCHED.format(blade=blade, face=face) + (f" {warning}" if warning else ""),
+                               TOKENS["caution"] if warning else TOKENS["text_muted"])
+        if blade == self.blade:
+            self._load_blade()
+
+    def _restitch_failed(self, key: tuple[str, str], exc: Exception) -> None:
+        blade, face = key
+        text = str(exc) if isinstance(exc, SourceError) else error_message(exc)
+        self._set_running(False)
+        self._restitch_message(RESTITCH_FAILED.format(blade=blade, face=face, error=text), TOKENS["critical"])
+
+    def on_hide(self) -> None:
+        self._restitch_cancel.set()  # si se cierra la app mientras une, el hilo para en la próxima foto
+        if self.exclude_dialog is not None and self.exclude_dialog.winfo_exists():
+            self.exclude_dialog.destroy()
+        super().on_hide()
 
     def _info_text(self, section: SectionResult) -> str:
         text = super()._info_text(section)
@@ -279,9 +507,12 @@ class ResultsScreen(StripGridScreen):
             self.app.show(VerificationScreen)
 
     def _back(self) -> None:
+        from nexus_desktop.ui.screens.import_ import ImportScreen
         from nexus_desktop.ui.screens.marking import MarkingScreen
 
-        self.app.show(MarkingScreen)
+        if self.running:
+            return
+        self.app.show(ImportScreen if self.single_stop else MarkingScreen)
 
     def _cancel(self) -> None:
         """Descarta la carpeta, las marcas y las tiras calculadas y vuelve al inicio."""
