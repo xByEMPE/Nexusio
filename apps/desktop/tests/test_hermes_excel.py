@@ -517,3 +517,10 @@ def test_single_stop_non_finite_distance_is_empty_and_warned(tmp_path):
     rows, warnings = xl.build_rows_single_stop(ss_inspection(tmp_path, shots), ss_exif(shots), "T01")
     assert [r[12] for r in rows] == [None, None]
     assert any("Sin distancia" in w and "2 imagen(es)" in w for w in warnings)
+
+
+def test_single_stop_real_zero_pitch_and_yaw_are_not_warned(tmp_path):
+    shots = [ss_shot(tmp_path, pitch=0.0, yaw=0.0)]
+    rows, warnings = xl.build_rows_single_stop(ss_inspection(tmp_path, shots), {shots[0].path: None}, "T01")
+    assert rows[0][8] == 0 and rows[0][10] == 0
+    assert not any("Sin inclinación de cámara" in w or "Sin rumbo" in w for w in warnings)

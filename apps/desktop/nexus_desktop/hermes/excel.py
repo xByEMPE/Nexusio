@@ -40,7 +40,7 @@ from typing import Callable
 
 from openpyxl import Workbook, load_workbook
 
-from nexus_desktop.domain.exif import read_exif_batch
+from nexus_desktop.domain.exif import num, read_exif_batch
 from nexus_desktop.domain.wtg_folder import BLADES, FACES, WtgFolder
 from nexus_desktop.hermes import telemetry as tel
 from nexus_desktop.hermes.telemetry import Telemetry
@@ -210,6 +210,13 @@ def _single_stop_meta(shot, meta: dict | None) -> dict:
     return merged
 
 
+def _has_angle(shot_value, meta: dict | None, keys: tuple[str, ...]) -> bool:
+    """¿Hay un valor de ángulo utilizable en el Shot o en alguna de las claves de EXIF que lee `from_exif`?"""
+    if shot_value is not None and math.isfinite(shot_value):
+        return True
+    return any(num((meta or {}).get(k)) is not None for k in keys)
+
+
 def build_rows_single_stop(inspection: SingleStopInspection, exif: dict, turbine: str,
                            inspection_id: str | int = "") -> tuple[list[Row], list[str]]:
     """(filas, avisos agregados) de una inspección Single Stop. `exif`: {shot.path: metadatos|None}.
@@ -232,9 +239,9 @@ def build_rows_single_stop(inspection: SingleStopInspection, exif: dict, turbine
                     no_alt.append(name)
                 if any("recortad" in w for w in t.warnings):
                     clipped.append(name)
-                if not merged or any("cabeceo (pitch)" in w and w.startswith("Sin") for w in t.warnings):
+                if not _has_angle(shot.pitch_deg, meta, ("GimbalPitchDegree", "CameraPitch")):
                     no_pitch.append(name)
-                if not merged or any("guiñada (yaw)" in w and w.startswith("Sin") for w in t.warnings):
+                if not _has_angle(shot.yaw_deg, meta, ("GimbalYawDegree", "FlightYawDegree")):
                     no_yaw.append(name)
                 dist = _num(shot.distance_m)
                 if dist is not None and not math.isfinite(dist):
