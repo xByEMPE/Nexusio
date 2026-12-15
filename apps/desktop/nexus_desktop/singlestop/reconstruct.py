@@ -2,6 +2,8 @@
 
 Por cara (fotos en `order`, sin las excluidas):
 1. Se cargan sin girar y se reducen como en Standard (`resize_for_processing`).
+   La posición del dron es la del GPS del EXIF de cada foto (`positioned_shots`); la del Excel o
+   del JSON de la app solo se usa si las fotos no la traen.
 2. La posición de cada foto en la tira sale de la geometría del vuelo (`geometry.image_offsets`,
    con la focal en píxeles de la foto REDUCIDA); la cara se gira un solo ángulo para dejar la
    punta arriba y se une con `stitch.stitch_face`.
@@ -20,6 +22,7 @@ import logging
 import math
 import os
 import threading
+from dataclasses import replace
 from pathlib import Path
 
 import cv2
@@ -42,6 +45,8 @@ from nexus_desktop.domain.reconstruction import (
     write_jpeg,
 )
 from nexus_desktop.singlestop.geometry import (
+    EARTH_RADIUS_M,
+    ZERO_GPS_DEG,
     NoGeometry,
     blade_angle_deg,
     fit_calibration,
@@ -50,7 +55,9 @@ from nexus_desktop.singlestop.geometry import (
     root_distances_from_path,
     shot_gsd_mm_px,
 )
-from nexus_desktop.singlestop.model import DIST_PLANNED, METHOD_SINGLE_STOP, Shot, SingleStopInspection
+from nexus_desktop.singlestop.model import (
+    DIST_PLANNED, METHOD_SINGLE_STOP, SOURCE_EXCEL, Shot, SingleStopInspection,
+)
 from nexus_desktop.singlestop.stitch import pad_rows, stitch_face
 from nexus_desktop.vision.stitcher import resize_for_processing
 
@@ -59,6 +66,7 @@ log = logging.getLogger(__name__)
 FULL_FRAME_DIAGONAL_MM = 43.2666      # FocalLengthIn35mmFormat se define por la diagonal del formato 35 mm
 P1_SENSOR_WIDTH_MM = 35.9             # cámara P1 sin FocalLengthIn35mmFormat en el EXIF
 SCALE_TOLERANCE = 2.0                 # escala de la calibración frente a la de la geometría: más, no fiable
+GPS_MISMATCH_M = 20.0                 # posición del Excel/app frente a la del EXIF: más, se avisa
 
 NO_MODEL_WARNING = ("Aviso: no se encontró el modelo de segmentación (blade_unet_512.onnx); "
                     "las tiras no se recortan a la banda de la pala.")
@@ -80,12 +88,57 @@ EXIF_UNREAD = ("Atención: exiftool no pudo leer {n} de {total} fotos de {code};
 UNREADABLE = "No se pudo leer {name}; se omite de la tira de {code}."
 DOUBTFUL = "Foto dudosa en {code}: {name} ({reason})."
 PLANNED = "{n} {noun} de {code} sin distancia medida: se usa la del plan de vuelo."
+GPS_MISMATCH = ("Atención: las coordenadas {origin} no coinciden con las del GPS de las fotos ({n} de {total} "
+                "fotos a más de {limit} m, hasta {worst}); se usan las de las fotos.")
 ROOT_ABOVE = ("Atención: en {code} la raíz queda por encima de la punta en la tira; revisa los metros "
               "a la raíz de las fotos.")
 
 
 class _Cancelled(Exception):
     pass
+
+
+def _exif_position(meta: dict | None) -> tuple[float, float, float] | None:
+    """(latitud, longitud, altitud) del GPS del EXIF, o None si falta algo o está a cero."""
+    if not meta:
+        return None
+    lat, lon, alt = num(meta.get("GPSLatitude")), num(meta.get("GPSLongitude")), num(meta.get("GPSAltitude"))
+    if lat is None or lon is None or alt is None or not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        return None
+    if abs(lat) < ZERO_GPS_DEG and abs(lon) < ZERO_GPS_DEG:
+        return None
+    return lat, lon, alt
+
+
+def positioned_shots(shots: list[Shot], exif: dict[Path, dict | None]) -> list[Shot]:
+    """Copias de las fotos de una cara con la posición del GPS de su propio EXIF.
+
+    Solo si al menos la mitad de la cara lo trae (las que no, quedan sin posición y la geometría
+    las interpola entre sus vecinas); si no, las fotos tal cual (posición del Excel o de la app).
+    Nunca se mezclan los dos orígenes en una cara: pueden estar desplazados entre sí. Las fotos
+    de la inspección no se modifican.
+    """
+    found = [_exif_position(exif.get(s.path)) for s in shots]
+    if not shots or sum(p is not None for p in found) * 2 < len(shots):
+        return list(shots)
+    return [replace(s, lat=p[0], lon=p[1], alt_m=p[2]) if p else replace(s, lat=None, lon=None, alt_m=None)
+            for s, p in zip(shots, found)]
+
+
+def _gps_mismatch(shots: list[Shot], exif: dict[Path, dict | None]) -> tuple[int, int, float]:
+    """(fotos a más de GPS_MISMATCH_M, fotos comparables, peor distancia horizontal en m)."""
+    over, total, worst = 0, 0, 0.0
+    for s in shots:
+        p = _exif_position(exif.get(s.path))
+        if p is None or s.lat is None or s.lon is None:
+            continue
+        north = math.radians(p[0] - s.lat) * EARTH_RADIUS_M
+        east = math.radians(p[1] - s.lon) * math.cos(math.radians(p[0])) * EARTH_RADIUS_M
+        d = math.hypot(north, east)
+        total += 1
+        worst = max(worst, d)
+        over += d > GPS_MISMATCH_M
+    return over, total, worst
 
 
 def _turbine_name(inspection: SingleStopInspection) -> str:
@@ -95,6 +148,11 @@ def _turbine_name(inspection: SingleStopInspection) -> str:
 
 def _decimal(value: float) -> str:
     return f"{value:.2f}".replace(".", ",")
+
+
+def _distance(metres: float) -> str:
+    """Distancia legible: «850 m» o, desde 10 km, «611 km»."""
+    return f"{metres:.0f} m" if metres < 10_000 else f"{metres / 1000:.0f} km"
 
 
 def sensor_width_mm(focal_mm: float, focal_35mm: float, width_px: float, height_px: float) -> float:
@@ -159,6 +217,13 @@ def reconstruct_single_stop(inspection: SingleStopInspection, blade_length_m: fl
             return results
         progress(f"Leyendo metadatos de la pala {blade}, cara {face}…", EXIF_SHARE * i / len(faces))
         exif.update(exif_reader([s.path for s in inspection.face(blade, face)], exiftool, cancel=cancel))
+    over, total, worst = _gps_mismatch([s for f in faces for s in inspection.face(*f)], exif)
+    if over:
+        origin = "del Excel" if inspection.source == SOURCE_EXCEL else "de Nexus App"
+        message = GPS_MISMATCH.format(origin=origin, n=over, total=total, limit=f"{GPS_MISMATCH_M:g}",
+                                      worst=_distance(worst))
+        log.warning(message)
+        progress(message, EXIF_SHARE)
 
     # 2. Caras
     for i, (blade, face) in enumerate(faces):
@@ -223,11 +288,14 @@ def _face(blade: str, face: str, shots: list[Shot], exif: dict[Path, dict | None
     if unread:
         warn(EXIF_UNREAD.format(n=unread, total=len(shots), code=code), 0.0)
 
+    # posición del dron: la del GPS de cada foto si la trae (las fotos de la inspección no cambian)
+    located = positioned_shots(shots, exif)
+
     # metros a la raíz: los de la app o, si faltan (carpeta con Excel), por el recorrido del dron
     roots = [s.root_m for s in shots]
     if any(r is None for r in roots):
         try:
-            estimated = root_distances_from_path(shots, blade_length_m, root_to_tip)
+            estimated = root_distances_from_path(located, blade_length_m, root_to_tip)
         except NoGeometry:
             return skip(NO_POSITION.format(code=code))
         roots = [e if r is None else r for r, e in zip(roots, estimated)]
@@ -268,7 +336,7 @@ def _face(blade: str, face: str, shots: list[Shot], exif: dict[Path, dict | None
     # posición de cada foto, giro y unión
     f_px = focal_px(images[0].shape[1], focal_mm, sensor_mm)
     try:
-        offsets = image_offsets([shots[i] for i in used], f_px)
+        offsets = image_offsets([located[i] for i in used], f_px)
         angle = blade_angle_deg(offsets, root_to_tip)
     except NoGeometry:
         return skip(NO_POSITION.format(code=code))

@@ -408,3 +408,92 @@ def test_original_photos_are_untouched(tmp_path, wtg):
     before = {s.path: hashlib.sha256(s.path.read_bytes()).hexdigest() for s in shots}
     run(inspection(wtg, shots), tmp_path / "out")
     assert {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in before} == before
+
+
+def exif_with_gps(shots, base=None, skip=()):
+    """Lector de EXIF falso con el GPS de cada foto (la posición verdadera de `make_face`)."""
+    gps = {s.path: {"GPSLatitude": s.lat, "GPSLongitude": s.lon, "GPSAltitude": s.alt_m}
+           for s in shots if s.path not in skip}
+    base = base or fake_exif()
+
+    def reader(paths, exiftool, cancel=None):
+        out = base(paths, exiftool, cancel)
+        for p, meta in out.items():
+            if meta is not None:
+                meta.update(gps.get(Path(p), {}))
+        return out
+
+    return reader
+
+
+def shifted(shots, dlat=-5.5, dlon=7.7, dalt=-26.3):
+    """Las mismas fotos con las coordenadas desplazadas en grados (como un Excel anonimizado)."""
+    return [replace(s, lat=s.lat + dlat, lon=s.lon + dlon, alt_m=s.alt_m + dalt) for s in shots]
+
+
+def test_positions_come_from_the_photo_gps_and_differences_are_warned_once(tmp_path, wtg):
+    true_le = make_face(wtg, "A", "LE", angle=60.0, with_root=False)
+    true_ps = make_face(wtg, "A", "PS", angle=60.0, with_root=False)
+    reader = exif_with_gps(true_le + true_ps)
+    # sin ajuste fino: en la escena sintética corregiría parte del error y ocultaría la geometría
+    ref = run(inspection(wtg, true_le + true_ps, SOURCE_EXCEL), tmp_path / "ref", exif_reader=reader, fine=False)
+
+    excel = shifted(true_le) + shifted(true_ps)
+    insp = inspection(wtg, excel, SOURCE_EXCEL)
+    messages = []
+    res = run(insp, tmp_path / "out", exif_reader=reader, progress=lambda m, f: messages.append(m), fine=False)
+    for a, b in zip(ref, res):
+        assert [c["center_y_global"] for c in b.chord["image_centers"]] == \
+            pytest.approx([c["center_y_global"] for c in a.chord["image_centers"]], abs=0.5)
+        assert b.calibration == a.calibration
+        assert [p.radius_m for p in b.photos] == pytest.approx([p.radius_m for p in a.photos])
+    gps = [m for m in messages if "coordenadas" in m]
+    assert gps == ["Atención: las coordenadas del Excel no coinciden con las del GPS de las fotos (12 de 12 "
+                   "fotos a más de 20 m, hasta 897 km); se usan las de las fotos."]
+    assert not any("coordenadas" in w for s in res for w in s.warnings)
+    assert insp.shots == excel                      # las fotos de la inspección no se tocan
+
+
+def test_without_the_shift_the_excel_positions_would_change_the_strip(tmp_path, wtg):
+    # control de la prueba anterior: el desplazamiento en grados sí deforma la geometría
+    true_le = make_face(wtg, "A", "LE", angle=60.0, with_root=False)
+    ref = run(inspection(wtg, true_le, SOURCE_EXCEL), tmp_path / "ref", fine=False)[0]
+    bad = run(inspection(wtg, shifted(true_le), SOURCE_EXCEL), tmp_path / "bad", fine=False)[0]
+    ys_ref = [c["center_y_global"] for c in ref.chord["image_centers"]]
+    ys_bad = [c["center_y_global"] for c in bad.chord["image_centers"]]
+    assert abs((ys_bad[0] - ys_bad[-1]) - (ys_ref[0] - ys_ref[-1])) > 20
+
+
+def test_small_gps_differences_are_not_warned(tmp_path, wtg):
+    true_le = make_face(wtg, "A", "LE")
+    messages = []
+    run(inspection(wtg, shifted(true_le, dlat=0.0001, dlon=0.0, dalt=0.0)), tmp_path / "out",
+        exif_reader=exif_with_gps(true_le), progress=lambda m, f: messages.append(m))
+    assert not any("coordenadas" in m for m in messages)          # 11 m: dentro de la tolerancia
+
+
+def test_app_positions_are_named_in_the_warning(tmp_path, wtg):
+    true_le = make_face(wtg, "A", "LE")
+    messages = []
+    run(inspection(wtg, shifted(true_le, dlat=0.001, dlon=0.0, dalt=0.0)), tmp_path / "out",
+        exif_reader=exif_with_gps(true_le), progress=lambda m, f: messages.append(m))
+    gps = [m for m in messages if "coordenadas" in m]
+    assert len(gps) == 1 and "de Nexus App" in gps[0] and "hasta 111 m" in gps[0]
+
+
+def test_photos_without_gps_in_most_of_the_face_keep_the_excel_positions(tmp_path, wtg):
+    true_le = make_face(wtg, "A", "LE", angle=60.0, with_root=False)
+    reader = exif_with_gps(true_le, skip={s.path for s in true_le[:4]})     # 2 de 6 con GPS
+    excel = run(inspection(wtg, shifted(true_le), SOURCE_EXCEL), tmp_path / "excel", fine=False)[0]
+    mixed = run(inspection(wtg, shifted(true_le), SOURCE_EXCEL), tmp_path / "mixed", exif_reader=reader,
+                fine=False)[0]
+    assert [c["center_y_global"] for c in mixed.chord["image_centers"]] == \
+        pytest.approx([c["center_y_global"] for c in excel.chord["image_centers"]])
+
+
+def test_one_photo_without_gps_is_interpolated_between_its_neighbours(tmp_path, wtg):
+    true_le = make_face(wtg, "A", "LE")
+    reader = exif_with_gps(true_le, skip={true_le[2].path})
+    s = run(inspection(wtg, shifted(true_le)), tmp_path / "out", exif_reader=reader)[0]
+    ys = [c["center_y_global"] for c in s.chord["image_centers"]]
+    assert np.diff(ys) == pytest.approx([-200.0] * 5, abs=2)
