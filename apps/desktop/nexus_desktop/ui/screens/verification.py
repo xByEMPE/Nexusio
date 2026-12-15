@@ -10,6 +10,14 @@ foto) y pregunta qué hacer con la inspección: «Subir ahora a NEXUS» (la subi
 al importar, con el login antes si no hay sesión) o «Agregar a la jornada» (JSON en la carpeta WTG +
 entrada «Lista para subir» con el proyecto, la máquina y el usuario en la lista local, y vuelta al
 Inicio para procesar otra carpeta).
+
+Single Stop (`state.method`): bajo cada cara, «Ajustar raíz y punta…» abre `AnchorDialog` (el modelo
+de segmentación se carga una vez, en segundo plano, para proponer la punta). Al aceptar, `reanchor`
+se aplica SIEMPRE a la sección tal como se procesó (no es reversible: una sección ya anclada no guarda
+los radios del vuelo), así que ajustar varias veces da lo mismo que hacerlo una; la sección anclada
+reemplaza a la de `state.sections` y la cara muestra «Radio confirmado», «Radio con una referencia» o
+«Radio estimado». Un `AnchorError` se muestra y no cambia nada. «Terminar» avisa de las caras con
+radio estimado y deja continuar. Standard no cambia.
 """
 from __future__ import annotations
 
@@ -20,8 +28,15 @@ from tkinter import ttk
 
 from nexus_desktop.domain.reconstruction import SectionResult, stitch_order
 from nexus_desktop.domain.wtg_folder import FACES
+from nexus_desktop.singlestop.anchor import AnchorError
+from nexus_desktop.singlestop.model import METHOD_SINGLE_STOP
+from nexus_desktop.singlestop.reconstruct import reanchor
 from nexus_desktop.storage import ready
-from nexus_desktop.ui.screens.results import (ESTIMATED_LEGEND, ESTIMATED_MARK, StripGridScreen, decimal)
+from nexus_desktop.ui.screens import results as results_module
+from nexus_desktop.ui.screens.anchor_dialog import AnchorDialog, length_text
+from nexus_desktop.ui.screens.processing import load_segmenter
+from nexus_desktop.ui.screens.results import (ESTIMATED_LEGEND, ESTIMATED_MARK, StripGridScreen, _with_section,
+                                              decimal)
 from nexus_desktop.ui import theme
 from nexus_desktop.ui.theme import TOKENS
 
@@ -36,6 +51,16 @@ FINISH_HELP = ("«Subir ahora» sube la máquina elegida al importar (pide inici
                "tengas conexión, aunque cierres la app, y mientras tanto puedes procesar otra carpeta.")
 SAVE_ERROR = "No se pudo agregar la máquina a la jornada. {cause} Puedes reintentar o subirla ahora."
 _DJI_NAME = re.compile(r"^DJI_\d+_(.+)$", re.IGNORECASE)
+ADJUST_ANCHORS = "Ajustar raíz y punta…"
+ANCHOR_MISMATCH = "La raíz y la punta no cuadran con la longitud de pala ({length} m). Revísalas."
+RADIUS_CONFIDENCE = {"high": "Radio confirmado", "medium": "Radio con una referencia", "low": "Radio estimado"}
+ESTIMATED_RADIUS = "Radio estimado"
+ESTIMATED_FACES = "{n} caras con radio estimado"
+ESTIMATED_FACE = "1 cara con radio estimado"
+
+# Sección anclada en verificación -> sección tal como se procesó, por (pala, cara). Vale solo mientras
+# la anclada siga en `state.sections` (así sobrevive a ir a resultados y volver).
+_processed: dict[tuple[str, str], tuple[SectionResult, SectionResult]] = {}
 
 
 def short_name(file_name: str) -> str:
@@ -43,6 +68,22 @@ def short_name(file_name: str) -> str:
     stem = file_name.rsplit(".", 1)[0]
     m = _DJI_NAME.match(stem)
     return m.group(1) if m else stem
+
+
+def can_anchor(section: SectionResult | None) -> bool:
+    """Hay al menos dos fotos con su fila en la tira y su posición sobre el eje (sin ellas, p. ej. un
+    archivo «lista para subir» antiguo, no hay con qué anclar y el radio queda estimado)."""
+    if section is None:
+        return False
+    return sum(1 for p in section.photos if p.center_row_px is not None and p.s_m is not None) >= 2
+
+
+def estimated_faces_text(sections) -> str:
+    """«N caras con radio estimado» ("" si todas tienen al menos una referencia)."""
+    n = sum(1 for s in sections if s.radius_confidence not in ("high", "medium"))
+    if not n:
+        return ""
+    return ESTIMATED_FACE if n == 1 else ESTIMATED_FACES.format(n=n)
 
 
 def gsd_text(photo) -> str:
@@ -62,6 +103,18 @@ class VerificationScreen(StripGridScreen):
         self._takefocus: dict = {}
         self._escape_id: str | None = None
         self._rows: dict[str, dict[str, str]] = {}  # cara -> {item: nombre de la foto}
+        self.single_stop = app.state.method == METHOD_SINGLE_STOP
+        self.anchor_buttons: dict[str, ttk.Button] = {}
+        self.anchor_label: ttk.Label | None = None
+        self.finish_warning_label: ttk.Label | None = None
+        self.anchor_dialog: AnchorDialog | None = None
+        self._loading_model = False
+        self._segmenter: tuple | None = None  # (segmentador, aviso), cargado una vez al primer ajuste
+        if self.single_stop:
+            current = {(s.blade, s.face): s for s in app.state.sections}
+            for key, (anchored, _original) in list(_processed.items()):
+                if current.get(key) is not anchored:
+                    del _processed[key]
         super().__init__(master, app, blade)
 
     def _build_footer(self, footer: ttk.Frame) -> None:
@@ -78,6 +131,9 @@ class VerificationScreen(StripGridScreen):
         self.gsd_legend.pack(side="left", padx=(12, 0))
         if not self.sections:
             self.continue_button.state(["disabled"])
+        if self.single_stop:  # el último: los botones conservan su sitio si la ventana es estrecha
+            self.anchor_label = ttk.Label(footer, text="", style="Muted.TLabel", wraplength=360, justify="left")
+            self.anchor_label.pack(side="left", padx=(16, 0))
         self._build_finish_dialog()
 
     def _build_finish_dialog(self) -> None:
@@ -87,6 +143,10 @@ class VerificationScreen(StripGridScreen):
                   font=theme.font(13, "bold")).pack(anchor="w")
         ttk.Label(self.finish_frame, text=FINISH_HELP, style="Panel.Muted.TLabel", wraplength=460,
                   justify="left").pack(anchor="w", pady=(8, 14))
+        if self.single_stop:
+            self.finish_warning_label = ttk.Label(self.finish_frame, text="", style="Panel.TLabel",
+                                                  foreground=TOKENS["caution"], wraplength=460, justify="left")
+            self.finish_warning_label.pack(anchor="w")
         self.finish_error_label = ttk.Label(self.finish_frame, text="", style="Panel.TLabel",
                                             foreground=TOKENS["critical"], wraplength=460, justify="left")
         self.finish_error_label.pack(anchor="w")
@@ -122,6 +182,10 @@ class VerificationScreen(StripGridScreen):
         tree.pack(side="left", fill="both", expand=True)
         tree.bind("<<TreeviewSelect>>", lambda _e, f=face: self._photo_selected(f))
         self.trees[face] = tree
+        if self.single_stop:
+            button = ttk.Button(grid, text=ADJUST_ANCHORS, command=lambda f=face: self._adjust(f))
+            button.grid(row=4, column=col, sticky="w", padx=4, pady=(6, 0))
+            self.anchor_buttons[face] = button
 
     # --- pala ---
 
@@ -147,6 +211,7 @@ class VerificationScreen(StripGridScreen):
                     photo.path.name,
                 ))
                 self._rows[face][item] = photo.path.name
+        self._refresh_anchor_buttons()
 
     def _info_text(self, section: SectionResult) -> str:
         text = super()._info_text(section)
@@ -156,6 +221,8 @@ class VerificationScreen(StripGridScreen):
                      f" · {decimal(cal['mm_per_px'])} mm/px")
         else:
             text += "\nSin calibración (falta la punta o la raíz)"
+        if self.single_stop:
+            text += "\n" + RADIUS_CONFIDENCE.get(section.radius_confidence, ESTIMATED_RADIUS)
         return text
 
     # --- dibujo sobre la tira ---
@@ -171,12 +238,17 @@ class VerificationScreen(StripGridScreen):
         canvas.create_line(x0, y, x1, y, fill=SHADOW, width=4, tags=tags)
         canvas.create_line(x0, y, x1, y, fill=color, width=2, tags=tags)
 
+    def _in_strip(self, section: SectionResult, row: float) -> bool:
+        """Single Stop: con una sola referencia, el otro extremo se deduce y puede caer fuera de la
+        tira; esa línea no se dibuja. Standard dibuja siempre, como antes."""
+        return not self.single_stop or 0 <= row <= section.height_px - 1
+
     def _decorate(self, face: str) -> None:
         section = self.section(face)
         cal = section.calibration or {}
-        if cal.get("tip_row_px") is not None:
+        if cal.get("tip_row_px") is not None and self._in_strip(section, cal["tip_row_px"]):
             self._hline(face, cal["tip_row_px"], TIP_COLOR, ("calibration", "tip_line"))
-        if cal.get("root_row_px") is not None:
+        if cal.get("root_row_px") is not None and self._in_strip(section, cal["root_row_px"]):
             self._hline(face, cal["root_row_px"], ROOT_COLOR, ("calibration", "root_line"))
         self._photo_selected(face)
 
@@ -195,6 +267,83 @@ class VerificationScreen(StripGridScreen):
         row = center["center_y_global"] * chord.get("scale_to_strip", 1.0)
         self._hline(face, row, PHOTO_COLOR, ("photo",))
 
+    # --- Single Stop: raíz y punta ---
+
+    def _refresh_anchor_buttons(self) -> None:
+        busy = self._loading_model or self.anchor_dialog is not None
+        for face, button in self.anchor_buttons.items():
+            ok = not busy and bool(self.app.state.blade_length_m) and can_anchor(self.section(face))
+            button.state(["!disabled"] if ok else ["disabled"])
+
+    def _original(self, key: tuple[str, str]) -> SectionResult:
+        """La sección de `key` tal como se procesó (`reanchor` siempre parte de ella)."""
+        current = self.sections[key]
+        record = _processed.get(key)
+        return record[1] if record is not None and record[0] is current else current
+
+    def _adjust(self, face: str) -> None:
+        if self.anchor_dialog is not None and self.anchor_dialog.winfo_exists():
+            self.anchor_dialog.lift()
+            return
+        section = self.section(face)
+        if self._loading_model or self.blade is None or not can_anchor(section) or not self.app.state.blade_length_m:
+            return
+        key = (self.blade, face)
+        if self._segmenter is not None:
+            self._open_anchor(key)
+            return
+        self._loading_model = True
+        self._refresh_anchor_buttons()
+
+        def loaded(segmenter: tuple) -> None:
+            self._loading_model = False
+            self._segmenter = segmenter
+            self._open_anchor(key)
+
+        def failed(exc: Exception) -> None:  # sin modelo: el técnico coloca la punta a mano
+            log.warning("No se pudo cargar el modelo para proponer la punta (%s)", type(exc).__name__)
+            self._loading_model = False
+            self._segmenter = (None, None)
+            self._open_anchor(key)
+
+        self.run_async(load_segmenter, loaded, failed)
+
+    def _open_anchor(self, key: tuple[str, str]) -> None:
+        section = self.sections.get(key)
+        if section is None:
+            self._refresh_anchor_buttons()
+            return
+        self.anchor_dialog = AnchorDialog(self, section.strip_path, section, self.app.state.blade_length_m,
+                                          segmenter=self._segmenter[0] if self._segmenter else None,
+                                          on_close=lambda result: self._anchored(key, result))
+        self._refresh_anchor_buttons()
+
+    def _anchored(self, key: tuple[str, str], result: tuple | None) -> None:
+        """Cierre del diálogo: con filas, `reanchor` sobre la sección procesada y se reemplaza la cara."""
+        self.anchor_dialog = None
+        self._refresh_anchor_buttons()
+        if result is None or key not in self.sections:
+            return
+        state = self.app.state
+        current, original = self.sections[key], self._original(key)
+        try:
+            section = reanchor(original, state.blade_length_m, *result)
+        except AnchorError as exc:
+            log.info("Raíz y punta rechazadas en %s/%s: %s", key[0], key[1], exc)
+            self.anchor_label.configure(text=ANCHOR_MISMATCH.format(length=length_text(state.blade_length_m)),
+                                        foreground=TOKENS["critical"])
+            return
+        state.sections[:] = _with_section(state.sections, section)
+        self.sections[key] = section
+        _processed[key] = (section, original)
+        restitched = results_module._restitched.get(key)
+        if restitched is not None and restitched[0] is current:  # resultados recuerda con qué se unió
+            results_module._restitched[key] = (section, restitched[1])
+        self.anchor_label.configure(text="", foreground=TOKENS["text_muted"])
+        if key[0] == self.blade:
+            self._blade_changed()
+            self._load_blade()
+
     # --- navegación ---
 
     def _back(self) -> None:
@@ -212,6 +361,8 @@ class VerificationScreen(StripGridScreen):
 
     def _show_finish(self) -> None:
         self.finish_error_label.configure(text="")
+        if self.finish_warning_label is not None:
+            self.finish_warning_label.configure(text=estimated_faces_text(self.app.state.sections))
         self.finish_frame.place(relx=0.5, rely=0.5, anchor="center")
         self.finish_frame.lift()
         for button in (self.continue_button, self.back_button):
@@ -260,6 +411,9 @@ class VerificationScreen(StripGridScreen):
 
     def on_hide(self) -> None:
         self._unlock_background()
+        if self.anchor_dialog is not None and self.anchor_dialog.winfo_exists():
+            self.anchor_dialog.destroy()
+        self.anchor_dialog = None
         super().on_hide()
 
     def _hide_finish(self) -> None:
