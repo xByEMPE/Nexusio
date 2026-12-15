@@ -1,0 +1,141 @@
+"""Origen «carpeta con Excel» de Single Stop: fotos de la carpeta + filas del Excel de Hermes -> Shot."""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import numpy as np
+
+from nexus_desktop.domain.wtg_folder import BLADES, scan_wtg
+from nexus_desktop.hermes.excel import HEADERS, SHEET, SIDE_CODES, SUFFIX, read_rows
+from nexus_desktop.singlestop.geometry import NoGeometry, enu
+from nexus_desktop.singlestop.model import DIST_MEASURED, SOURCE_EXCEL, Shot, SingleStopInspection
+
+_IMAGE_NUM = re.compile(r"image(\d+)")
+VERTICAL_RATIO = 0.9     # cambio de altitud / recorrido 3D a partir del cual una cara es vertical
+MIN_FACE_PHOTOS = 3
+_STANDARD_MSG = ("Esta carpeta parece una inspección Standard (las tres palas se fotografiaron en vertical). "
+                 "Cambia el método a «Standard».")
+
+
+class SourceError(Exception):
+    """Mensaje en español para la interfaz."""
+
+
+def _is_hermes_excel(path: Path) -> bool:
+    """¿Tiene la hoja de Hermes y las 13 columnas?"""
+    from openpyxl import load_workbook
+    try:
+        wb = load_workbook(path, read_only=True, data_only=True)
+    except Exception:
+        return False
+    try:
+        if SHEET not in wb.sheetnames:
+            return False
+        header = next(wb[SHEET].iter_rows(values_only=True), None)
+        return header is not None and tuple(header[:len(HEADERS)]) == HEADERS
+    except Exception:
+        return False
+    finally:
+        wb.close()
+
+
+def _candidates(folder: Path) -> list[Path]:
+    return sorted(p for p in Path(folder).glob("*.xlsx")
+                  if p.is_file() and not p.name.startswith("~$") and _is_hermes_excel(p))
+
+
+def find_excel(folder: Path) -> Path | None:
+    """Único .xlsx de la raíz con la hoja y las 13 columnas de Hermes (None si no hay o hay varios)."""
+    found = _candidates(folder)
+    return found[0] if len(found) == 1 else None
+
+
+def _sort_key(path: Path):
+    m = _IMAGE_NUM.search(path.name)
+    return (0, int(m.group(1)), path.name.lower()) if m else (1, 0, path.name.lower())
+
+
+def _num(v) -> float | None:
+    try:
+        return None if v is None or v == "" else float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _sample(names: list[str]) -> str:
+    return ", ".join(names[:3]) + ("…" if len(names) > 3 else "")
+
+
+def _is_standard(shots: list[Shot]) -> bool:
+    """Las tres palas verticales (mayoría de caras con >= 3 fotos, cambio de altitud > 90 % del recorrido)."""
+    for blade in BLADES:
+        votes = []
+        for face in sorted({s.face for s in shots if s.blade == blade}):
+            face_shots = sorted((s for s in shots if s.blade == blade and s.face == face), key=lambda s: s.order)
+            if len(face_shots) < MIN_FACE_PHOTOS:
+                continue
+            try:
+                c = enu(face_shots)
+            except NoGeometry:
+                continue
+            path = float(np.linalg.norm(np.diff(c, axis=0), axis=1).sum())
+            votes.append(path > 0 and abs(c[-1, 2] - c[0, 2]) > VERTICAL_RATIO * path)
+        if not votes or sum(votes) * 2 <= len(votes):
+            return False
+    return True
+
+
+def load_excel_folder(folder: Path) -> SingleStopInspection:
+    folder = Path(folder)
+    excels = _candidates(folder)
+    if not excels:
+        raise SourceError("No se encontró el Excel de datos de inspección en la carpeta "
+                          "(un único .xlsx con la hoja y las columnas de Hermes).")
+    if len(excels) > 1:
+        raise SourceError("Hay más de un Excel de inspección en la carpeta: "
+                          + ", ".join(p.name for p in excels) + ". Deja solo uno.")
+    rows = read_rows(excels[0])
+
+    by_name: dict[str, list[tuple]] = {}
+    for r in rows:
+        by_name.setdefault(Path(str(r[4]).replace("\\", "/")).name.lower(), []).append(r)
+
+    wtg = scan_wtg(folder)
+    shots: list[Shot] = []
+    no_row: list[str] = []
+    used: set[int] = set()
+    for blade in BLADES:
+        for face, paths in wtg.blades.get(blade, {}).items():
+            matched = []
+            for p in sorted(paths, key=_sort_key):
+                cands = by_name.get(p.name.lower())
+                if not cands:
+                    no_row.append(p.name)
+                    continue
+                r = next((c for c in cands if c[2] == blade and SIDE_CODES.get(c[3]) == face), cands[0])
+                used.add(id(r))
+                matched.append((p, r))
+            for order, (p, r) in enumerate(matched):
+                dist = _num(r[12])
+                shots.append(Shot(path=p, blade=blade, face=face, order=order,
+                                  lat=_num(r[5]), lon=_num(r[6]), alt_m=_num(r[7]),
+                                  yaw_deg=_num(r[10]), pitch_deg=_num(r[8]),
+                                  distance_m=dist, distance_kind=DIST_MEASURED if dist is not None else None,
+                                  root_m=None))
+    if not shots:
+        raise SourceError("Ninguna foto de la carpeta coincide con las filas del Excel.")
+
+    warnings = []
+    if no_row:
+        warnings.append(f"{len(no_row)} foto(s) sin fila en el Excel (se omiten): {_sample(no_row)}.")
+    no_photo = [Path(str(r[4]).replace("\\", "/")).name for r in rows if id(r) not in used]
+    if no_photo:
+        warnings.append(f"{len(no_photo)} fila(s) del Excel sin foto en la carpeta: {_sample(no_photo)}.")
+
+    if _is_standard(shots):
+        raise SourceError(_STANDARD_MSG)
+
+    turbine = next((str(r[1]).strip() for r in rows if r[1] not in (None, "") and str(r[1]).strip()), folder.name)
+    return SingleStopInspection(folder=folder, source=SOURCE_EXCEL, turbine=turbine,
+                                blade_length_m=None, shots=shots, warnings=warnings)
