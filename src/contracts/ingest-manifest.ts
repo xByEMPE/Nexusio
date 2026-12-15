@@ -24,12 +24,14 @@ const point = z.tuple([unit, unit]);
 
 const spectrum = z.enum(["rgb", "thermal"]);
 const bladePosition = z.enum(["A", "B", "C"]);
+const confidence = z.enum(["high", "medium", "low"]);
 const bladeFace = z.enum(["TE", "PS", "LE", "SS"]);
 
 const InspectionSchema = z.strictObject({
   id: uuid,
   asset_id: uuid,
   kind: z.enum(["wind_blade", "solar", "transmission"]),
+  method: z.enum(["standard", "single_stop"]).optional(),
   inspected_at: datetime.nullish(),
   pilot_name: z.string().nullish(),
   assistant_name: z.string().nullish(),
@@ -80,6 +82,11 @@ const CaptureSchema = z.strictObject({
       radius_center_m: num,
       sequence_direction: z.enum(["root_to_tip", "tip_to_root", "unknown"]).optional(),
       chord_length_mm: num,
+      axis_image_deg: z.number().gt(-180).max(180).optional(),
+      axis_view_deg: z.number().gt(0).lt(180).optional(),
+      focal_px: z.number().positive().optional(),
+      radius_confidence: confidence.optional(),
+      axis_confidence: confidence.optional(),
     })
     .nullish(),
   thermal: z
