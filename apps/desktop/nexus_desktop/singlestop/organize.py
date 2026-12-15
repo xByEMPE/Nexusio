@@ -118,8 +118,8 @@ def find_card_id_photo(flights: NexusFlights, card_folders: list[Path]) -> Path 
     except OSError:
         kept = {}
     first = [s for s in flights.kept if s.flight == 1 and s.seq in kept]
-    if not first:
-        return max(candidates, key=lambda f: f.stat().st_mtime)
+    if not first:  # sin foto de pala con que acotar, podría ser de otra turbina: que elija el técnico
+        return None
     limit = kept[min(first, key=lambda s: s.seq).seq].stat().st_mtime
     before = [f for f in candidates if f.stat().st_mtime <= limit]
     return max(before, key=lambda f: f.stat().st_mtime) if before else None

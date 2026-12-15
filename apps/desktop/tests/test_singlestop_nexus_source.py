@@ -266,3 +266,38 @@ def test_turbine_comparison_ignores_case_and_spaces(tmp_path):
     j1 = write(tmp_path, "1.json", flight_json(1, "F1", [("A", "LE", 1)], 1, turbine=" T01 "))
     j2 = write(tmp_path, "2.json", flight_json(2, "F2", [("A", "TE", 1)], 2, turbine="t01"))
     assert read_flights([j1, j2]).turbine == "T01"
+
+
+def test_planned_photos_never_captured_are_warned_per_face(tmp_path):
+    data = flight_json(1, "F1", [("A", "LE", 4), ("B", "SS", 2)], 1)
+    for img in data["images"]:
+        if img["seq"] in (3, 4):
+            img["status"] = "missing"
+            img.pop("capture")
+    f = read_flights([write(tmp_path, "1.json", data)])
+    assert f.warnings == ["Pala A, cara LE: 2 fotos planificadas sin captura (posiciones 3, 4)."]
+
+
+def test_one_missing_photo_uses_singular_and_complete_faces_do_not_warn(tmp_path):
+    data = flight_json(1, "F1", [("A", "LE", 3)], 1)
+    data["images"][1]["status"] = "missing"
+    data["images"][1].pop("capture")
+    f = read_flights([write(tmp_path, "1.json", data)])
+    assert f.warnings == ["Pala A, cara LE: 1 foto planificada sin captura (posición 2)."]
+    ok = read_flights([write(tmp_path, "2.json", flight_json(1, "F1", [("A", "LE", 3)], 1))])
+    assert ok.warnings == []
+
+
+def test_file_number_fallback_never_takes_the_id_photo(tmp_path):
+    data = flight_json(1, "F1", [("A", "LE", 2)], 1)
+    for img in data["images"]:
+        img["capture"]["expectedFileName"] = "NO_EXISTE_%d" % img["seq"]
+    data["idPhoto"] = {"expectedFileName": "DJI_20261215099999_0002"}
+    f = read_flights([write(tmp_path, "1.json", data)])
+    card = _card(tmp_path, "F1", ["DJI_20261215100000_0001_ID.JPG", "DJI_20261215100000_0001_V_ID.JPG",
+                                  "DJI_20261215100000_0001_ID_V.JPG", "DJI_20261215099999_0002_V.JPG",
+                                  "DJI_20261215101501_0002_W.JPG"])
+    kept, _, _, warns = match_files(f, [card])
+    assert 1 not in kept
+    assert kept[2].name == "DJI_20261215101501_0002_W.JPG"
+    assert any("posición 1" in w for w in warns)

@@ -183,6 +183,15 @@ def read_flights(json_paths: list[Path]) -> NexusFlights:
         latest[key] = max(latest.get(key, s.flight), s.flight)
     kept = [s for s in shots if s.flight == latest[(s.blade, s.face)]]
     superseded = [s for s in shots if s.flight != latest[(s.blade, s.face)]]
+    missing: dict[tuple[str, str], list[int]] = {}
+    for s in kept:
+        if s.status != "captured":
+            missing.setdefault((s.blade, s.face), []).append(s.seq)
+    for (blade, face), seqs in sorted(missing.items()):
+        seqs.sort()
+        n, pos = len(seqs), ", ".join(str(q) for q in seqs)
+        what = "1 foto planificada sin captura" if n == 1 else f"{n} fotos planificadas sin captura"
+        warnings.append(f"Pala {blade}, cara {face}: {what} ({'posición' if n == 1 else 'posiciones'} {pos}).")
     first = loaded[0][1]
     blade_len = _num(first.get("bladeLength"))
     for _, d in loaded:
@@ -202,7 +211,11 @@ def _card_for(folder: str, card_folders: list[Path]) -> Path | None:
     return Path(card_folders[0]) if len(card_folders) == 1 else None
 
 
-def _find_file(shot: PlannedShot, files: list[Path], taken: set[Path]) -> tuple[Path | None, list[Path]]:
+_ID_STEM = re.compile(r"_ID(?:_[A-Za-z0-9]+)?$")  # …_ID, …_ID_V, …_V_ID (letra de lente)
+
+
+def _find_file(shot: PlannedShot, files: list[Path], taken: set[Path],
+               id_prefix: str | None = None) -> tuple[Path | None, list[Path]]:
     """(archivo elegido, variantes de lente descartadas)."""
     free = [f for f in files if f not in taken]
     found: list[Path] = []
@@ -211,7 +224,8 @@ def _find_file(shot: PlannedShot, files: list[Path], taken: set[Path]) -> tuple[
         found = [f for f in free if rx.match(f.stem)]
     if not found and shot.file_no is not None:
         rx = re.compile(rf"_{shot.file_no:04d}(?:_[A-Za-z0-9]+)?$")
-        found = [f for f in free if rx.search(f.stem)]
+        found = [f for f in free if rx.search(f.stem) and not _ID_STEM.search(f.stem)
+                 and not (id_prefix and f.stem.startswith(id_prefix))]
     if not found:
         return None, []
     found.sort(key=lambda f: f.name)
@@ -224,6 +238,9 @@ def match_files(flights: NexusFlights, card_folders: list[Path]):
     kept: dict[int, Path] = {}
     superseded: dict[int, Path] = {}
     taken: set[Path] = set()
+    header = flights.id_photo if isinstance(flights.id_photo, dict) else {}
+    id_name = header.get("expectedFileName")
+    id_prefix = id_name if isinstance(id_name, str) and id_name else None
     listing: dict[Path, list[Path]] = {}
     for c in card_folders:
         listing[Path(c)] = list_jpegs(Path(c))
@@ -234,7 +251,7 @@ def match_files(flights: NexusFlights, card_folders: list[Path]):
             if s.status != "captured":
                 continue
             card = _card_for(s.card_folder, [Path(c) for c in card_folders])
-            found, extra = _find_file(s, listing.get(card, []), taken) if card else (None, [])
+            found, extra = _find_file(s, listing.get(card, []), taken, id_prefix) if card else (None, [])
             if found is None:
                 warnings.append(f"Falta la foto de la posición {s.seq} (pala {s.blade}, cara {s.face}, "
                                 f"vuelo {s.flight}): no está en la tarjeta.")

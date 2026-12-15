@@ -47,6 +47,8 @@ from nexus_desktop.ui.theme import TOKENS
 CHOOSE_FOLDER = "Elige la carpeta de la inspección de la turbina (WTG)."
 READING = "Leyendo la carpeta…"
 READ_ERROR = "No se pudo leer la carpeta. Comprueba que existe y que tienes permiso para abrirla."
+RAW_RESULT_NOT_ORGANIZED = ("Esta carpeta tiene archivos de resultado de Nexus App, pero las fotos aún no están "
+                            "organizadas. Usa «Importar de Nexus App…» para organizarlas.")
 NO_SECTIONS = ("No se encontraron fotos de palas en esta carpeta. Debe tener carpetas "
                "Blade A/B/C (o Pala A/B/C) con las caras LE, TE, PS y SS.")
 NO_ID_PHOTO = "No se encontró la foto _ID en la carpeta."
@@ -636,6 +638,7 @@ class ImportScreen(Screen):
             state.wtg, state.marks = self.wtg, None
             state.strips, state.sections = {}, []
             state.method, state.single_stop = METHOD_SINGLE_STOP, self.inspection
+            state.source = self.inspection.source if self.inspection is not None else None
             next_screen = ProcessingScreen
         else:
             from nexus_desktop.ui.screens.marking import MarkingScreen
@@ -644,7 +647,7 @@ class ImportScreen(Screen):
                 state.wtg = self.wtg
                 state.marks = MarkingState(self.wtg.blades)
                 state.strips, state.sections = {}, []
-            state.method, state.single_stop = METHOD_STANDARD, None
+            state.method, state.single_stop, state.source = METHOD_STANDARD, None, None
             next_screen = MarkingScreen
         state.project, state.asset = self.cached.project, asset
         state.turbine_name = asset.name
@@ -674,6 +677,8 @@ def _read_single_stop(folder: Path) -> tuple[SingleStopInspection | None, str | 
         inspection, error = load_inspection(folder), None
     except SourceError as exc:
         inspection, error = None, str(exc)
+        if not (folder / SIDECAR).is_file() and _has_single_stop_data(folder) and error.startswith("No se encontró el Excel"):
+            error = RAW_RESULT_NOT_ORGANIZED
     return inspection, error, not has_id_photo(folder)
 
 

@@ -96,6 +96,7 @@ class ReadyInspection:
         state.blade_length_m = self.blade_length_m
         state.sections = list(self.sections)
         state.method = self.method
+        state.source = self.source
         state.strips = {(s.blade, s.face): s.strip_path for s in self.sections}
         return state
 
@@ -154,12 +155,15 @@ def save_ready(state) -> Path:
     method = getattr(state, "method", METHOD_STANDARD)
     if method == METHOD_SINGLE_STOP and state.wtg.id_photo is None:
         raise ReadyError(NO_ID_PHOTO)
+    source = getattr(state, "source", None)
     single_stop = getattr(state, "single_stop", None)
+    if source is None and single_stop is not None:
+        source = single_stop.source
     folder = Path(state.wtg.path)
     data = {
         "version": VERSION,
         "method": method,
-        "source": single_stop.source if method == METHOD_SINGLE_STOP and single_stop is not None else None,
+        "source": source if method == METHOD_SINGLE_STOP else None,
         "status": STATUS_READY,
         "app_version": config.VERSION,
         "saved_at": datetime.now().isoformat(timespec="seconds"),

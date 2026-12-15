@@ -400,3 +400,13 @@ def test_photo_without_exif_time_is_not_doubtful(tmp_path):
     assert all(s.doubtful is None for s in insp.shots)
     insp = _run(tmp_path, flights, cards, jsons, reader=lambda paths, exiftool, cancel=None: {})
     assert all(s.doubtful is None for s in insp.shots)
+
+
+def test_id_photo_fallback_without_matched_first_photo_returns_none(tmp_path):
+    flights, cards, _ = _setup(tmp_path)
+    sibling = cards[0].parent / "DJI_001"
+    sibling.mkdir()
+    (sibling / "DJI_20261215100000_0001_ID.JPG").write_bytes(b"other turbine")
+    for f in cards[0].iterdir():        # ninguna foto de pala en la tarjeta: no hay con qué acotar
+        f.unlink()
+    assert find_card_id_photo(flights, cards) is None

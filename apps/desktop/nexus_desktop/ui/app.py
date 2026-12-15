@@ -66,13 +66,15 @@ class AppState:
     # Método de la inspección (Standard o Single Stop) y, en Single Stop, lo leído de la carpeta.
     method: str = METHOD_STANDARD
     single_stop: SingleStopInspection | None = None
+    # Origen de la inspección Single Stop (nexus_app / excel_folder); lo guarda el archivo «listo».
+    source: str | None = None
 
     def forget_folder(self) -> None:
         """Olvida la carpeta WTG y todo lo calculado sobre ella (marcas, tiras, resultados)."""
         self.wtg, self.marks, self.blade_length_m = None, None, None
         self.turbine_name = ""
         self.strips, self.sections = {}, []
-        self.method, self.single_stop = METHOD_STANDARD, None
+        self.method, self.single_stop, self.source = METHOD_STANDARD, None, None
         self.asset = None  # la máquina es de la carpeta; el proyecto se conserva para la siguiente
 
     def title_parts(self) -> list[str]:

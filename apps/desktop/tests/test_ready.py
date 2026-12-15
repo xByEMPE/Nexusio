@@ -407,6 +407,7 @@ def _single_stop_state(root: Path, source: str = "nexus_app", with_id: bool = Tr
 
     state = make_state(root)
     state.method = METHOD_SINGLE_STOP
+    state.source = source
     state.single_stop = SingleStopInspection(folder=state.wtg.path, source=source, turbine="WTG 25",
                                              blade_length_m=61.5, shots=[])
     state.wtg.id_photo = (state.wtg.path / "id.jpg") if with_id else None
@@ -475,3 +476,14 @@ def test_forget_folder_resets_method():
     state.method, state.single_stop = METHOD_SINGLE_STOP, object()
     state.forget_folder()
     assert state.method == METHOD_STANDARD and state.single_stop is None
+
+
+def test_workday_upload_keeps_the_source_in_the_ready_file(tmp_path):
+    state = _single_stop_state(tmp_path, source="nexus_app")
+    ready.save_ready(state)
+    again = ready.load_ready(state.wtg.path).to_state()
+    assert again.source == "nexus_app"
+    data = json.loads(ready.save_ready(again).read_text(encoding="utf-8"))
+    assert data["method"] == "single_stop" and data["source"] == "nexus_app"
+    again.forget_folder()
+    assert again.source is None

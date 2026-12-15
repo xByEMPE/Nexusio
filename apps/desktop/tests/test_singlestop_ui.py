@@ -90,6 +90,21 @@ def test_folder_with_nexus_result_json_switches_to_single_stop(app, tmp_path):
     assert screen.method_var.get() == "single_stop"
 
 
+def test_raw_result_json_folder_points_to_the_nexus_import(app, tmp_path):
+    folder = make_wtg(tmp_path / "WTG-01", FULL)
+    write(folder, "vuelo1.json", flight_json(1, "100_F1", [("A", "LE", 2)], 1, turbine="WTG-01"))
+    screen = import_folder(app, folder)
+    text = screen.status_label.cget("text")
+    assert "Importar de Nexus App" in text and "No se encontró el Excel" not in text
+
+
+def test_single_stop_continue_keeps_the_source_in_the_state(app, tmp_path):
+    screen = import_folder(app, ss_folder(tmp_path))
+    ready_to_continue(app, screen)
+    screen.continue_button.invoke()
+    assert app.state.source == SOURCE_NEXUS
+
+
 def test_excel_folder_never_switches_to_single_stop(app, tmp_path):
     folder = make_folder(tmp_path, _tilted("A") + _vertical("B") + _tilted("C"))
     screen = import_folder(app, folder)
