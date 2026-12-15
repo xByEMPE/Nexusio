@@ -12,10 +12,18 @@ Solo se continúa con la máquina completa: toda pala requerida con sus 4 caras.
 Viene de `_show_import_dialog` del original, sin parque/número de WTG/modelo (ya los da la
 máquina elegida) y sin mover carpetas: `scan_wtg` ya reconoce la estructura plana, así que la
 carpeta del técnico no se toca.
+
+Método (selector sobre la carpeta, Standard por omisión). En Single Stop la carpeta se lee igual con
+`scan_wtg` y además con `load_inspection`; un error de esa lectura (también «parece Standard») se
+muestra en rojo y no deja continuar. Se exige la foto de identificación (se puede elegir a mano) y se
+salta el marcado: «Continuar» lleva al procesamiento. El selector pasa solo a Single Stop si la carpeta
+tiene `_single_stop.json` o un archivo de resultado de Nexus App (nunca por un Excel). «Importar de
+Nexus App…» abre `NexusImportDialog`, que deja la turbina ordenada en la PC y la carga aquí.
 """
 from __future__ import annotations
 
 import math
+import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, ttk
 
@@ -26,9 +34,14 @@ from nexus_desktop.domain.marking import MarkingState
 from nexus_desktop.domain.turbine_match import detect_turbine
 from nexus_desktop.domain.wtg_folder import BLADES, FACES, WtgFolder, scan_wtg
 from nexus_desktop.nexus.projects import Asset
+from nexus_desktop.singlestop.excel_source import SourceError
+from nexus_desktop.singlestop.model import METHOD_SINGLE_STOP, METHOD_STANDARD, SingleStopInspection
+from nexus_desktop.singlestop.nexus_source import is_result_json
+from nexus_desktop.singlestop.organize import SIDECAR, has_id_photo, load_inspection, set_id_photo
 from nexus_desktop.storage import pending
 from nexus_desktop.ui import thumbnails
 from nexus_desktop.ui.screens.base import Screen
+from nexus_desktop.ui.screens.nexus_import import NexusImportDialog
 from nexus_desktop.ui.theme import TOKENS
 
 CHOOSE_FOLDER = "Elige la carpeta de la inspección de la turbina (WTG)."
@@ -50,6 +63,11 @@ INVALID_LENGTH = "Escribe la longitud de la pala en metros, entre 5 y 150 (por e
 OUT_OF_RANGE_LENGTH = ("La longitud de la pala debe estar entre 5 y 150 m y escribiste {text} m: revisa "
                        "que no sobre ni falte una cifra (escala todos los radios y las medidas).")
 ID_PREVIEW_SIDE = 220
+MISSING_ID_PHOTO = "Falta la foto de identificación"
+ID_COPY_ERROR = "No se pudo copiar la foto de identificación."
+CONTINUE_STANDARD = "Continuar al marcado"
+CONTINUE_SINGLE_STOP = "Continuar al procesamiento"
+MAX_WARNINGS = 5
 
 
 def _parse_number(text: str) -> float | None:
@@ -99,6 +117,16 @@ class ImportScreen(Screen):
         self._detected: str | None = None   # id propuesto por detect_turbine
         self._manual = False                # el piloto eligió a mano: la etiqueta ya no la cambia
         self._confirmed: str | None = None  # id de la máquina marcada como correcta
+        self._folder: Path | None = None    # carpeta elegida (también mientras se lee)
+        # Single Stop: lo leído con load_inspection, su error y si falta la foto de identificación.
+        self.inspection: SingleStopInspection | None = None
+        self._ss_error: str | None = None
+        self._ss_missing_id = False
+        self.nexus_dialog: NexusImportDialog | None = None
+        # Única variable Tk de la pantalla (la piden los botones de opción): se suelta en on_hide,
+        # en el hilo de Tk (ver Screen.on_hide).
+        self.method_var: tk.StringVar | None = tk.StringVar(master=self, value=METHOD_STANDARD)
+        self._applied_method = METHOD_STANDARD
 
         state = app.state
         ttk.Label(self, text="Importar carpeta WTG", style="Title.TLabel").pack(anchor="w")
@@ -109,7 +137,7 @@ class ImportScreen(Screen):
         footer.pack(side="bottom", fill="x", pady=(16, 0))
         self.back_button = ttk.Button(footer, text="Volver", command=self._back)
         self.back_button.pack(side="left")
-        self.continue_button = ttk.Button(footer, text="Continuar al marcado", style="Accent.TButton",
+        self.continue_button = ttk.Button(footer, text=CONTINUE_STANDARD, style="Accent.TButton",
                                           command=self._continue)
         self.continue_button.pack(side="right")
         self.continue_button.state(["disabled"])
@@ -118,8 +146,21 @@ class ImportScreen(Screen):
         panel.pack(fill="both", expand=True, pady=(16, 0))
         panel.columnconfigure(0, weight=1)
 
+        # Método: Standard (con marcado) o Single Stop (sin marcado; puede venir de Nexus App).
+        method_row = ttk.Frame(panel, style="Panel.TFrame", borderwidth=0, relief="flat")
+        method_row.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 12))
+        ttk.Label(method_row, text="Método:", style="Panel.TLabel").pack(side="left")
+        self.standard_radio = ttk.Radiobutton(method_row, text="Standard", value=METHOD_STANDARD,
+                                              variable=self.method_var, command=self._method_changed)
+        self.standard_radio.pack(side="left", padx=(12, 0))
+        self.single_stop_radio = ttk.Radiobutton(method_row, text="Single Stop", value=METHOD_SINGLE_STOP,
+                                                 variable=self.method_var, command=self._method_changed)
+        self.single_stop_radio.pack(side="left", padx=(12, 0))
+        # Solo en Single Stop (ver _apply_method).
+        self.nexus_button = ttk.Button(method_row, text="Importar de Nexus App…", command=self._open_nexus_import)
+
         form = ttk.Frame(panel, style="Panel.TFrame", borderwidth=0, relief="flat")
-        form.grid(row=0, column=0, sticky="nsew")
+        form.grid(row=1, column=0, sticky="nsew")
         form.columnconfigure(0, weight=1)
 
         ttk.Label(form, text="Carpeta de la inspección", style="Panel.TLabel").grid(
@@ -130,9 +171,14 @@ class ImportScreen(Screen):
         self.browse_button = ttk.Button(form, text="Elegir carpeta…", command=self._browse)
         self.browse_button.grid(row=1, column=1, sticky="e", padx=(8, 0), pady=(4, 0))
 
-        self.status_label = ttk.Label(form, text=CHOOSE_FOLDER, style="Panel.Muted.TLabel",
+        status_box = ttk.Frame(form, style="Panel.TFrame", borderwidth=0, relief="flat")
+        status_box.grid(row=2, column=0, columnspan=2, sticky="w", pady=(8, 8))
+        self.status_label = ttk.Label(status_box, text=CHOOSE_FOLDER, style="Panel.Muted.TLabel",
                                       wraplength=560, justify="left")
-        self.status_label.grid(row=2, column=0, columnspan=2, sticky="w", pady=(8, 8))
+        self.status_label.pack(anchor="w")
+        # Avisos de la inspección Single Stop (se muestra solo si hay).
+        self.warnings_label = ttk.Label(status_box, text="", style="Panel.TLabel", wraplength=560,
+                                        justify="left", foreground=TOKENS["caution"])
 
         self.summary_tree = ttk.Treeview(form, columns=("blade", *FACES), show="headings",
                                          selectmode="none", height=len(BLADES))
@@ -173,13 +219,15 @@ class ImportScreen(Screen):
         self.length_entry.bind("<Return>", lambda _e: self._continue())
 
         side = ttk.Frame(panel, style="Panel.TFrame", borderwidth=0, relief="flat")
-        side.grid(row=0, column=1, sticky="n", padx=(24, 0))
+        side.grid(row=1, column=1, sticky="n", padx=(24, 0))
         ttk.Label(side, text="Foto de identificación (_ID)", style="Panel.TLabel").pack(anchor="w")
         self.id_image_label = ttk.Label(side, style="Panel.TLabel")
         self.id_image_label.pack(anchor="w", pady=(6, 4))
         self.id_label = ttk.Label(side, text="—", style="Panel.Muted.TLabel", wraplength=ID_PREVIEW_SIDE,
                                   justify="left")
         self.id_label.pack(anchor="w")
+        # Single Stop sin foto de identificación (se muestra solo entonces).
+        self.id_pick_button = ttk.Button(side, text="Elegir foto de identificación…", command=self._choose_id_photo)
 
         # Máquina: de la lista del proyecto guardada; se propone por el nombre y se confirma.
         ttk.Label(side, text="Máquina", style="Panel.TLabel").pack(anchor="w", pady=(16, 0))
@@ -206,9 +254,15 @@ class ImportScreen(Screen):
     def on_show(self) -> None:
         state = self.app.state
         if state.wtg is not None:  # se vuelve del marcado: misma carpeta, sin releer
+            if state.method == METHOD_SINGLE_STOP and state.single_stop is not None:
+                self.method_var.set(METHOD_SINGLE_STOP)
+                self._apply_method()
+                self.inspection = state.single_stop
+                self._ss_missing_id = not has_id_photo(state.wtg.path)
+            self._folder = state.wtg.path
             self.folder_label.configure(text=str(state.wtg.path))
             self._set_name(state.turbine_name or state.wtg.path.name)
-            self._show_wtg(state.wtg)
+            self._show_wtg(state.wtg, fill_length=False)
             if state.asset is not None and state.asset.id in {a.id for a in self.offered}:
                 self._manual = True  # la máquina ya confirmada se conserva
                 self._select(state.asset.id)
@@ -222,6 +276,51 @@ class ImportScreen(Screen):
         # La imagen Tk se libera aquí, en el hilo de Tk (ver MarkingScreen.on_hide).
         self.id_image_label.configure(image="")
         self.id_photo = None
+        self.method_var = None  # la variable Tk se libera aquí, en el hilo de Tk
+
+    # --- método ---
+
+    def _method(self) -> str:
+        return self.method_var.get() if self.method_var is not None else self._applied_method
+
+    def _single_stop(self) -> bool:
+        return self._method() == METHOD_SINGLE_STOP
+
+    def _apply_method(self) -> None:
+        """Muestra lo propio del método elegido (sin releer la carpeta)."""
+        single = self._single_stop()
+        self._applied_method = self._method()
+        if single:
+            self.nexus_button.pack(side="right")
+        else:
+            self.nexus_button.pack_forget()
+        self.continue_button.configure(text=CONTINUE_SINGLE_STOP if single else CONTINUE_STANDARD)
+
+    def _method_changed(self) -> None:
+        """El técnico cambió el método: la carpeta cargada se vuelve a leer con el nuevo."""
+        if self._method() == self._applied_method:
+            return
+        self._apply_method()
+        if self._folder is not None:
+            self.load_folder(self._folder, auto_switch=False)
+        else:
+            self._update_continue()
+
+    def _open_nexus_import(self) -> None:
+        if self.nexus_dialog is not None and self.nexus_dialog.winfo_exists():
+            self.nexus_dialog.lift()
+            return
+        dialog = NexusImportDialog(self, self.app, on_done=self._nexus_done)
+        dialog.bind("<Destroy>", lambda e, d=dialog: self._nexus_closed(e, d), add="+")
+        self.nexus_dialog = dialog
+
+    def _nexus_closed(self, event, dialog: NexusImportDialog) -> None:
+        if str(event.widget) == str(dialog) and self.nexus_dialog is dialog:
+            self.nexus_dialog = None
+
+    def _nexus_done(self, folder: Path) -> None:
+        """La turbina ya está ordenada en la PC: se carga como si se hubiera elegido."""
+        self.load_folder(folder)
 
     def _name_typed(self, _proposed: str) -> bool:
         # Tras la tecla el texto nuevo ya estará en el campo: se vuelve a proponer la máquina.
@@ -242,12 +341,18 @@ class ImportScreen(Screen):
         if path:
             self.load_folder(Path(path))
 
-    def load_folder(self, path: Path) -> None:
-        """Lee la carpeta en segundo plano (también lo usan las pruebas, sin diálogo)."""
+    def load_folder(self, path: Path, auto_switch: bool = True) -> None:
+        """Lee la carpeta en segundo plano (también lo usan las pruebas, sin diálogo).
+
+        Con `auto_switch`, una carpeta con datos de Single Stop pasa el selector a Single Stop (no
+        al releerla porque el técnico cambió el método: se respeta lo que eligió)."""
         path = Path(path)
         self._gen += 1
         gen = self._gen
         self.wtg = None
+        self._folder = path
+        self.inspection, self._ss_error, self._ss_missing_id = None, None, False
+        self._show_warnings([])
         self.folder_label.configure(text=str(path))
         self._set_name(path.name)  # la turbina se llama como la carpeta, salvo que el técnico la cambie
         self._set_status(READING)
@@ -257,17 +362,31 @@ class ImportScreen(Screen):
         self._fill_machines(None)
         self._update_continue()
 
-        def done(wtg: WtgFolder) -> None:
-            if gen == self._gen:
-                self._show_wtg(wtg)
+        single = self._single_stop()
+
+        def work():
+            wtg = scan_wtg(path)
+            detected = auto_switch and _has_single_stop_data(path)
+            return wtg, detected, _read_single_stop(path) if single or detected else None
+
+        def done(result) -> None:
+            if gen != self._gen:
+                return
+            wtg, detected, single_stop = result
+            if detected and not self._single_stop():
+                self.method_var.set(METHOD_SINGLE_STOP)
+                self._apply_method()
+            if self._single_stop() and single_stop is not None:
+                self.inspection, self._ss_error, self._ss_missing_id = single_stop
+            self._show_wtg(wtg)
 
         def failed(_exc: Exception) -> None:
             if gen == self._gen:
                 self._set_status(READ_ERROR, error=True)
 
-        self.run_async(lambda: scan_wtg(path), done, failed)
+        self.run_async(work, done, failed)
 
-    def _show_wtg(self, wtg: WtgFolder) -> None:
+    def _show_wtg(self, wtg: WtgFolder, fill_length: bool = True) -> None:
         self.wtg = wtg
         self.summary_tree.delete(*self.summary_tree.get_children())
         for blade in BLADES:
@@ -281,9 +400,28 @@ class ImportScreen(Screen):
             self._set_status(NO_SECTIONS, error=True)
         else:
             self._set_status(f"Carpeta leída: {sections} secciones con {photos} fotos.")
+        if self._single_stop():
+            if self._ss_error:
+                self._set_status(self._ss_error, error=True)
+            elif fill_length and self.inspection is not None and self.inspection.blade_length_m:
+                self.length_entry.delete(0, "end")
+                self.length_entry.insert(0, _format_length(self.inspection.blade_length_m))
+            self._show_warnings(self.inspection.warnings if self.inspection is not None else [])
         self._show_id(wtg)
         self._fill_machines(wtg)
         self._detect()
+
+    def _show_warnings(self, warnings: list[str]) -> None:
+        """Avisos de la inspección bajo el estado: los primeros MAX_WARNINGS y «y N más»."""
+        if not warnings:
+            self.warnings_label.configure(text="")
+            self.warnings_label.pack_forget()
+            return
+        lines = [f"• {w}" for w in warnings[:MAX_WARNINGS]]
+        if len(warnings) > MAX_WARNINGS:
+            lines.append(f"y {len(warnings) - MAX_WARNINGS} más")
+        self.warnings_label.configure(text="\n".join(lines))
+        self.warnings_label.pack(anchor="w", pady=(4, 0))
 
     def _set_name(self, text: str) -> None:
         self.name_entry.delete(0, "end")
@@ -293,9 +431,19 @@ class ImportScreen(Screen):
         self.id_photo = None
         self.id_image_label.configure(image="")
         self.id_label.configure(text="—", foreground=TOKENS["text_muted"])
+        self.id_pick_button.pack_forget()
+        self.id_pick_button.state(["!disabled"])
+
+    def _id_missing(self, wtg: WtgFolder | None) -> bool:
+        """Single Stop: falta la foto de identificación (es obligatoria)."""
+        return wtg is None or wtg.id_photo is None or self._ss_missing_id
 
     def _show_id(self, wtg: WtgFolder) -> None:
         self._clear_id()
+        if self._single_stop() and self._id_missing(wtg):
+            self.id_label.configure(text=MISSING_ID_PHOTO, foreground=TOKENS["critical"])
+            self.id_pick_button.pack(anchor="w", pady=(6, 0), after=self.id_label)
+            return
         if wtg.id_photo is None:
             self.id_label.configure(text=NO_ID_PHOTO, foreground=TOKENS["caution"])
             return
@@ -319,6 +467,30 @@ class ImportScreen(Screen):
                                         foreground=TOKENS["caution"])
 
         self.run_async(load, done, failed)
+
+    def _choose_id_photo(self) -> None:
+        """Single Stop: el técnico elige la foto de identificación; se copia a `<carpeta>_ID/` y se
+        vuelve a leer la carpeta."""
+        folder, gen = self._folder, self._gen
+        if folder is None or self.wtg is None:
+            return
+        chosen = filedialog.askopenfilename(parent=self, title="Elige la foto de identificación de la turbina",
+                                            filetypes=[("Fotos JPG", "*.jpg *.jpeg"), ("Todos los archivos", "*.*")])
+        if not chosen:
+            return
+        photo = Path(chosen)
+        self.id_pick_button.state(["disabled"])
+
+        def done(_copy: Path) -> None:
+            if gen == self._gen:
+                self.load_folder(folder, auto_switch=False)
+
+        def failed(exc: Exception) -> None:
+            if gen == self._gen:
+                self.id_pick_button.state(["!disabled"])
+                self._set_status(str(exc) if isinstance(exc, SourceError) else ID_COPY_ERROR, error=True)
+
+        self.run_async(lambda: set_id_photo(folder, photo), done, failed)
 
     # --- máquina ---
 
@@ -438,6 +610,9 @@ class ImportScreen(Screen):
                 or not self._has_sections() or parse_blade_length(self.length_entry.get()) is None
                 or self._missing()):
             return None
+        # Single Stop: además, la inspección leída sin error y la foto de identificación.
+        if self._single_stop() and (self.inspection is None or self._ss_error or self._id_missing(self.wtg)):
+            return None
         return asset
 
     def _update_continue(self) -> None:
@@ -450,26 +625,56 @@ class ImportScreen(Screen):
     # --- acciones ---
 
     def _continue(self) -> None:
-        from nexus_desktop.ui.screens.marking import MarkingScreen
-
         asset = self._ready()
         if asset is None or self.cached is None:
             self._update_continue()
             return
         state = self.app.state
-        if state.wtg is not self.wtg or state.marks is None:  # carpeta nueva: marcas nuevas
-            state.wtg = self.wtg
-            state.marks = MarkingState(self.wtg.blades)
+        if self._single_stop():  # sin marcado: directo al procesamiento
+            from nexus_desktop.ui.screens.processing import ProcessingScreen
+
+            state.wtg, state.marks = self.wtg, None
             state.strips, state.sections = {}, []
+            state.method, state.single_stop = METHOD_SINGLE_STOP, self.inspection
+            next_screen = ProcessingScreen
+        else:
+            from nexus_desktop.ui.screens.marking import MarkingScreen
+
+            if state.wtg is not self.wtg or state.marks is None:  # carpeta nueva: marcas nuevas
+                state.wtg = self.wtg
+                state.marks = MarkingState(self.wtg.blades)
+                state.strips, state.sections = {}, []
+            state.method, state.single_stop = METHOD_STANDARD, None
+            next_screen = MarkingScreen
         state.project, state.asset = self.cached.project, asset
         state.turbine_name = asset.name
         state.blade_length_m = parse_blade_length(self.length_entry.get())
-        self.app.show(MarkingScreen)
+        self.app.show(next_screen)
 
     def _back(self) -> None:
         from nexus_desktop.ui.screens.start import StartScreen
 
         self.app.show(StartScreen)
+
+
+def _has_single_stop_data(folder: Path) -> bool:
+    """¿La carpeta tiene `_single_stop.json` o algún archivo de resultado de Nexus App? (Un Excel no
+    cuenta: el importador escribe uno igual en las carpetas Standard.)"""
+    if (folder / SIDECAR).is_file():
+        return True
+    try:
+        return any(p.is_file() and is_result_json(p) for p in sorted(folder.glob("*.json")))
+    except OSError:
+        return False
+
+
+def _read_single_stop(folder: Path) -> tuple[SingleStopInspection | None, str | None, bool]:
+    """(inspección, error, falta la foto de identificación). Corre en el hilo de trabajo."""
+    try:
+        inspection, error = load_inspection(folder), None
+    except SourceError as exc:
+        inspection, error = None, str(exc)
+    return inspection, error, not has_id_photo(folder)
 
 
 def _machine_name(asset: Asset) -> str:
