@@ -27,6 +27,8 @@ const row = (over: Partial<Row>): Row => ({
   notes: null,
   project_id: "p1",
   radius_m: 12,
+  radius_start_m: null,
+  radius_end_m: null,
   region: { type: "box", points: [[0.1, 0.1], [0.2, 0.2]] },
   severity: 3,
   source: "manual",
