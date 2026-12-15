@@ -141,7 +141,7 @@ def load_excel_folder(folder: Path) -> SingleStopInspection:
                                   lat=_num(r[5]), lon=_num(r[6]), alt_m=_num(r[7]),
                                   yaw_deg=_num(r[10]), pitch_deg=_num(r[8]),
                                   distance_m=dist, distance_kind=DIST_MEASURED if dist is not None else None,
-                                  root_m=None))
+                                  root_m=None, roll_deg=_num(r[9])))
     if not shots:
         raise SourceError("Ninguna foto de la carpeta coincide con las filas del Excel.")
 

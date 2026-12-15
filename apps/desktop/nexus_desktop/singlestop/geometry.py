@@ -11,6 +11,10 @@ from nexus_desktop.singlestop.model import Shot
 EARTH_RADIUS_M = 6_371_000.0
 MIN_TRAVEL_PX = 1.0   # por debajo de esto no hay dirección de pala
 ZERO_GPS_DEG = 1e-6   # latitud y longitud por debajo de esto: GPS a cero (sin posición)
+MAX_ROLL_DEG = 30.0   # alabeo mayor que esto: dato erróneo, se usa 0
+ROBUST_K = 3.0        # se descartan los puntos con residuo > ROBUST_K × la mediana de residuos
+ROBUST_PASSES = 3
+ROBUST_FLOOR_M = 1e-3  # umbral mínimo de descarte: el ruido numérico de una recta perfecta no descarta nada
 
 
 class NoGeometry(ValueError):
@@ -79,11 +83,26 @@ def enu(shots: list[Shot]) -> np.ndarray:
     return np.column_stack([east, north, alt - alt[0]])
 
 
-def camera_axes(yaw_deg: float, pitch_deg: float) -> tuple[np.ndarray, np.ndarray]:
-    """Ejes (derecha, arriba) de la cámara en ENU."""
+def usable_roll(roll_deg: float | None) -> float:
+    """Alabeo que se usa: 0 si falta, no es finito o pasa de ±MAX_ROLL_DEG (dato erróneo)."""
+    if roll_deg is None or not math.isfinite(roll_deg) or abs(roll_deg) > MAX_ROLL_DEG:
+        return 0.0
+    return float(roll_deg)
+
+
+def camera_axes(yaw_deg: float, pitch_deg: float, roll_deg: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
+    """Ejes (derecha, arriba) de la cámara en ENU, en el orden rumbo → inclinación → alabeo.
+
+    El alabeo positivo gira los dos ejes en sentido horario visto desde detrás de la cámara: el lado
+    derecho de la foto baja. Con alabeo 0, los ejes de rumbo e inclinación solos.
+    """
     psi, theta = math.radians(yaw_deg), math.radians(pitch_deg)
     right = np.array([math.cos(psi), -math.sin(psi), 0.0])
     up = np.array([-math.sin(psi) * math.sin(theta), -math.cos(psi) * math.sin(theta), math.cos(theta)])
+    if roll_deg:
+        phi = math.radians(roll_deg)
+        right, up = (math.cos(phi) * right - math.sin(phi) * up,
+                     math.cos(phi) * up + math.sin(phi) * right)
     return right, up
 
 
@@ -124,26 +143,57 @@ def look_points(shots: list[Shot]) -> np.ndarray:
     return looks - looks[0]
 
 
+def _robust_line(c: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(punto, dirección unitaria) de la recta que mejor ajusta `c`, descartando puntos alejados.
+
+    Se ajusta con todos; luego, hasta ROBUST_PASSES veces, se reajusta solo con los puntos cuyo
+    residuo (distancia a la recta) no supera ROBUST_K × la mediana de los residuos de todos. Nunca se
+    ajusta con menos de la mitad de los puntos (ni con menos de dos).
+    """
+    keep = np.ones(len(c), dtype=bool)
+    min_keep = max(2, (len(c) + 1) // 2)
+    for n_pass in range(ROBUST_PASSES + 1):
+        point = c[keep].mean(axis=0)
+        direction = np.linalg.svd(c[keep] - point, full_matrices=False)[2][0]
+        if n_pass == ROBUST_PASSES:
+            break
+        rel = c - point
+        residuals = np.linalg.norm(rel - np.outer(rel @ direction, direction), axis=1)
+        new_keep = residuals <= max(ROBUST_K * float(np.median(residuals)), ROBUST_FLOOR_M)
+        if int(new_keep.sum()) < min_keep or np.array_equal(new_keep, keep):
+            break
+        keep = new_keep
+    return point, direction
+
+
+def _oriented_line(c: np.ndarray, root_to_tip: bool) -> tuple[np.ndarray, np.ndarray]:
+    """(punto, eje raíz → punta) de la recta robusta de `c`; ver `blade_axis`."""
+    travel = c[-1] - c[0]
+    if float(np.linalg.norm(travel)) < 1e-6:
+        raise NoGeometry("las fotos están en la misma posición: no hay dirección de pala")
+    point, axis = _robust_line(c)
+    if float(axis @ travel) < 0:
+        axis = -axis
+    return point, (axis if root_to_tip else -axis)
+
+
 def blade_axis(c: np.ndarray, root_to_tip: bool) -> np.ndarray:
     """Eje 3D de la pala (unitario, de la raíz a la punta): la recta que mejor ajusta las posiciones.
 
     `c` son las posiciones ENU de las fotos en orden de captura; el recorrido de la primera a la
-    última da el sentido. Una foto fuera de la línea (el dron todavía girando) apenas lo inclina,
-    a diferencia de la recta entre la primera y la última.
+    última da el sentido. El ajuste es robusto: una foto fuera de la línea (el dron todavía girando,
+    un fallo del láser) se descarta y no inclina el eje (ver `_robust_line`).
     """
-    travel = c[-1] - c[0]
-    if float(np.linalg.norm(travel)) < 1e-6:
-        raise NoGeometry("las fotos están en la misma posición: no hay dirección de pala")
-    axis = np.linalg.svd(c - c.mean(axis=0), full_matrices=False)[2][0]
-    if float(axis @ travel) < 0:
-        axis = -axis
-    return axis if root_to_tip else -axis
+    return _oriented_line(c, root_to_tip)[1]
 
 
-def axis_angle_deg(axis: np.ndarray, yaw_deg: float, pitch_deg: float) -> float:
-    """Ángulo (grados) que hay que girar una foto con ese rumbo e inclinación para dejar el eje
-    raíz→punta de la pala hacia arriba (mismo criterio que `blade_angle_deg`)."""
-    right, up = camera_axes(yaw_deg, pitch_deg)
+def axis_angle_deg(axis: np.ndarray, yaw_deg: float, pitch_deg: float, roll_deg: float = 0.0) -> float:
+    """Ángulo (grados) que hay que girar una foto con ese rumbo, inclinación y alabeo para dejar el
+    eje raíz→punta de la pala hacia arriba (mismo criterio que `blade_angle_deg`).
+
+    Es también la dirección del eje en la foto: 0° = hacia arriba, positivo en sentido horario.
+    """
+    right, up = camera_axes(yaw_deg, pitch_deg, roll_deg)
     tx, ty = float(axis @ right), -float(axis @ up)
     if math.hypot(tx, ty) < 1e-6:
         raise NoGeometry("la pala va en la dirección de la cámara: no hay dirección en la foto")
@@ -154,7 +204,7 @@ def axis_angle_deg(axis: np.ndarray, yaw_deg: float, pitch_deg: float) -> float:
 class Layout:
     offsets: np.ndarray          # (n, 2) px de la cámara de referencia, sin girar, respecto a la primera foto
     angle_deg: float             # giro de la cara: deja la punta arriba en la cámara de referencia
-    photo_angles: list[float]    # giro de cada foto con su propio rumbo e inclinación
+    photo_angles: list[float]    # giro de cada foto con su propio rumbo, inclinación y alabeo útil
     yaw_deg: list[float]         # rumbo de cada foto (rellenado) y el de referencia
     reference_yaw_deg: float
 
@@ -167,8 +217,9 @@ def photo_layout(shots: list[Shot], f_px: float, root_to_tip: bool) -> Layout:
     propia cámara), proyectado en esa cámara: para las fotos que miran como la referencia es lo
     mismo que `image_offsets`; una foto tomada mientras el dron giraba se coloca donde miraba, no
     donde estaba el dron. Cada foto se gira lo que pide el eje 3D de la pala visto con su propia
-    cámara, así la pala queda vertical en todas; la cara (los desplazamientos) se gira con el eje
-    visto desde la referencia.
+    cámara (con su alabeo útil, `usable_roll`), así la pala queda vertical en todas; la cara (los
+    desplazamientos) se gira con el eje visto desde la referencia, que es una cámara sin alabeo. El
+    eje es la recta robusta de las posiciones del dron (`blade_axis`).
     """
     c = enu(shots)
     yaws = _filled(shots, lambda s: s.yaw_deg, circular=True)
@@ -181,9 +232,57 @@ def photo_layout(shots: list[Shot], f_px: float, root_to_tip: bool) -> Layout:
     axis = blade_axis(c, root_to_tip)
     targets = look_points(shots)
     offsets = np.column_stack([f_px * (targets @ right) / d, -f_px * (targets @ up) / d])
+    rolls = [usable_roll(s.roll_deg) for s in shots]
     return Layout(offsets=offsets, angle_deg=axis_angle_deg(axis, psi, theta),
-                  photo_angles=[axis_angle_deg(axis, y, p) for y, p in zip(yaws, pitches)],
+                  photo_angles=[axis_angle_deg(axis, y, p, r) for y, p, r in zip(yaws, pitches, rolls)],
                   yaw_deg=[float(y) for y in yaws], reference_yaw_deg=psi)
+
+
+@dataclass
+class PhotoAxis:
+    axis_image_deg: float   # α: dirección raíz → punta en la foto, 0° = arriba, horario, (−180, 180]
+    axis_view_deg: float    # φ: ángulo entre el eje óptico y el eje raíz → punta, (0, 180)
+    s_m: float              # coordenada del punto mirado sobre el eje (m), 0 en la primera foto
+    depth_residual_m: float # residuo sobre el eje óptico (positivo: el punto mirado, más allá del eje)
+    side_residual_m: float  # residuo lateral (positivo: a la derecha del eje en la foto con la punta arriba)
+
+
+def photo_axes(shots: list[Shot], root_to_tip: bool) -> list[PhotoAxis]:
+    """Eje de la pala visto desde cada foto, para medir sobre su plano.
+
+    El eje es la recta robusta de los puntos mirados (`blade_axis(look_points(shots), …)`), orientada
+    de la raíz a la punta; cada foto lo ve con su rumbo, inclinación y alabeo útil. Los residuos son
+    la separación del punto mirado respecto a la recta, descompuesta en el plano perpendicular al eje:
+    a lo largo del eje óptico (la parte de él perpendicular al eje de la pala) y de lado. Lanza
+    NoGeometry como `photo_layout`, o si la pala va en la dirección de la cámara en alguna foto.
+    """
+    yaws = _filled(shots, lambda s: s.yaw_deg, circular=True)
+    pitches = _filled(shots, lambda s: s.pitch_deg)
+    dists = _filled(shots, _distance)
+    if float(np.median(dists)) <= 0:
+        raise NoGeometry("distancia a la pala no válida")
+    looks = look_points(shots)
+    point, axis = _oriented_line(looks, root_to_tip)
+    out = []
+    for look, yaw, pitch, shot in zip(looks, yaws, pitches, shots):
+        roll = usable_roll(shot.roll_deg)
+        alpha = axis_angle_deg(axis, yaw, pitch, roll)
+        if alpha <= -180.0:
+            alpha += 360.0
+        f = view_direction(yaw, pitch)
+        cos_phi = float(np.clip(f @ axis, -1.0, 1.0))
+        f_perp = f - cos_phi * axis
+        norm = float(np.linalg.norm(f_perp))
+        if norm < 1e-6:
+            raise NoGeometry("la pala va en la dirección de la cámara: no hay dirección en la foto")
+        f_perp /= norm
+        rel = look - point
+        residual = rel - float(rel @ axis) * axis
+        out.append(PhotoAxis(axis_image_deg=alpha, axis_view_deg=math.degrees(math.acos(cos_phi)),
+                             s_m=float((look - looks[0]) @ axis),
+                             depth_residual_m=float(residual @ f_perp),
+                             side_residual_m=float(residual @ np.cross(f_perp, axis))))
+    return out
 
 
 def turning_photos(layout: Layout, limit_deg: float) -> list[int]:

@@ -26,6 +26,7 @@ class Shot:
     distance_kind: str | None  # DIST_MEASURED | DIST_PLANNED
     root_m: float | None       # metros a la raíz (None en la carpeta con Excel hasta calcularlo)
     doubtful: str | None = None  # motivo si la asignación es dudosa
+    roll_deg: float | None = None  # alabeo de la cámara, positivo = horario (Excel de la inspección; Nexus App: sin dato)
 
 
 @dataclass

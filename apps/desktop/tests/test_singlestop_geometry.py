@@ -6,16 +6,17 @@ import numpy as np
 import pytest
 
 from nexus_desktop.singlestop.geometry import (
-    NoGeometry, axis_angle_deg, blade_angle_deg, blade_axis, camera_axes, enu, fit_calibration, image_offsets,
-    look_points,
-    photo_layout, root_distances_from_path, rotate_offsets, shot_gsd_mm_px, turning_photos,
+    EARTH_RADIUS_M, NoGeometry, axis_angle_deg, blade_angle_deg, blade_axis, camera_axes, enu, fit_calibration,
+    image_offsets, look_points, photo_axes, photo_layout, root_distances_from_path, rotate_offsets, shot_gsd_mm_px,
+    turning_photos, usable_roll,
 )
 from nexus_desktop.singlestop.model import Shot
 
 
-def shot(i, lat, lon, alt, yaw, pitch, dist=10.0, root=None):
+def shot(i, lat, lon, alt, yaw, pitch, dist=10.0, root=None, roll=None):
     return Shot(path=Path(f"{i}.jpg"), blade="A", face="LE", order=i, lat=lat, lon=lon, alt_m=alt,
-                yaw_deg=yaw, pitch_deg=pitch, distance_m=dist, distance_kind="measured", root_m=root)
+                yaw_deg=yaw, pitch_deg=pitch, distance_m=dist, distance_kind="measured", root_m=root,
+                roll_deg=roll)
 
 
 def test_vertical_blade_moves_up_in_image():
@@ -220,3 +221,127 @@ def test_a_photo_with_an_invalid_distance_is_interpolated_not_the_whole_face_los
     assert photo_layout(broken, 1000.0, True).offsets == pytest.approx(photo_layout(good, 1000.0, True).offsets)
     assert look_points(broken) == pytest.approx(look_points(good))          # no cae al recorrido del dron
     assert root_distances_from_path(broken, 82.0, True) == pytest.approx(root_distances_from_path(good, 82.0, True))
+
+
+# ---------------------------------------------------------------- alabeo, eje robusto y ángulos por foto
+
+M_PER_DEG_LAT = math.radians(1.0) * EARTH_RADIUS_M
+M_PER_DEG_LON = M_PER_DEG_LAT * math.cos(math.radians(20.0))
+
+
+def _along(n, step_m, east=0.0, north=0.0, up=1.0, yaw=0.0, pitch=0.0, dist=10.0, roll=None):
+    """Fotos cuyo dron avanza `step_m` por foto en la dirección (este, norte, arriba) dada."""
+    return [shot(i, 20.0 + i * step_m * north / M_PER_DEG_LAT, -100.0 + i * step_m * east / M_PER_DEG_LON,
+                 50.0 + i * step_m * up, yaw, pitch, dist=dist, roll=roll) for i in range(n)]
+
+
+def test_camera_axes_without_roll_are_unchanged():
+    for yaw, pitch in [(0, 0), (37, -12), (200, 25), (-90, -90)]:
+        psi, theta = math.radians(yaw), math.radians(pitch)
+        right = [math.cos(psi), -math.sin(psi), 0.0]
+        up = [-math.sin(psi) * math.sin(theta), -math.cos(psi) * math.sin(theta), math.cos(theta)]
+        for r, u in (camera_axes(yaw, pitch), camera_axes(yaw, pitch, 0.0)):
+            assert r == pytest.approx(right, abs=1e-12)
+            assert u == pytest.approx(up, abs=1e-12)
+
+
+def test_positive_roll_drops_the_right_side():
+    right, up = camera_axes(0.0, 0.0, 10.0)         # mirando al norte, horizontal, alabeo +10
+    assert right[2] < 0
+    assert right[2] == pytest.approx(-math.sin(math.radians(10)))
+    assert float(right @ up) == pytest.approx(0.0, abs=1e-12)
+    assert np.linalg.norm(right) == pytest.approx(1.0) and np.linalg.norm(up) == pytest.approx(1.0)
+
+
+def test_usable_roll():
+    assert usable_roll(None) == 0
+    assert usable_roll(45) == 0
+    assert usable_roll(-45) == 0
+    assert usable_roll(float("nan")) == 0
+    assert usable_roll(float("inf")) == 0
+    assert usable_roll(-3) == -3
+    assert usable_roll(30) == 30
+
+
+def test_vertical_blade_seen_head_on_root_to_tip():
+    axes = photo_axes(_along(6, 3.0), root_to_tip=True)
+    assert [a.axis_image_deg for a in axes] == pytest.approx([0.0] * 6, abs=1e-6)
+    assert [a.axis_view_deg for a in axes] == pytest.approx([90.0] * 6, abs=1e-6)
+    assert [a.s_m for a in axes] == pytest.approx([3.0 * i for i in range(6)], abs=1e-6)
+    assert [a.depth_residual_m for a in axes] == pytest.approx([0.0] * 6, abs=1e-6)
+    assert [a.side_residual_m for a in axes] == pytest.approx([0.0] * 6, abs=1e-6)
+
+
+def test_vertical_blade_tip_to_root_still_points_up():
+    shots = [shot(i, 20.0, -100.0, 80.0 - 3.0 * i, 0, 0) for i in range(6)]      # el dron baja
+    axes = photo_axes(shots, root_to_tip=False)
+    assert [a.axis_image_deg for a in axes] == pytest.approx([0.0] * 6, abs=1e-6)
+    assert [a.s_m for a in axes] == pytest.approx([-3.0 * i for i in range(6)], abs=1e-6)
+
+
+def test_blade_tilted_30_degrees_towards_the_right_of_the_image():
+    t = math.radians(30)
+    axes = photo_axes(_along(6, 3.0, east=math.sin(t), up=math.cos(t)), root_to_tip=True)
+    assert [a.axis_image_deg for a in axes] == pytest.approx([30.0] * 6, abs=0.01)
+    assert [a.axis_view_deg for a in axes] == pytest.approx([90.0] * 6, abs=0.01)
+
+
+def test_blade_whose_tip_goes_away_from_the_camera():
+    t = math.radians(20)
+    axes = photo_axes(_along(6, 3.0, north=math.sin(t), up=math.cos(t)), root_to_tip=True)
+    assert [a.axis_view_deg for a in axes] == pytest.approx([70.0] * 6, abs=0.01)
+    assert [a.axis_image_deg for a in axes] == pytest.approx([0.0] * 6, abs=0.01)
+
+
+def test_roll_turns_the_blade_in_the_photo():
+    axes = photo_axes(_along(6, 3.0, roll=5.0), root_to_tip=True)
+    assert [a.axis_image_deg for a in axes] == pytest.approx([-5.0] * 6, abs=1e-6)
+    assert [a.axis_view_deg for a in axes] == pytest.approx([90.0] * 6, abs=1e-6)
+    unusable = photo_axes(_along(6, 3.0, roll=45.0), root_to_tip=True)
+    assert [a.axis_image_deg for a in unusable] == pytest.approx([0.0] * 6, abs=1e-6)
+
+
+def test_photo_layout_turns_each_photo_by_its_usable_roll():
+    shots = _along(5, 3.0)
+    shots[1].roll_deg, shots[2].roll_deg, shots[3].roll_deg = 4.0, 45.0, float("nan")
+    layout = photo_layout(shots, 1000.0, root_to_tip=True)
+    assert layout.photo_angles == pytest.approx([0.0, -4.0, 0.0, 0.0, 0.0], abs=1e-6)
+    assert layout.angle_deg == pytest.approx(0.0, abs=1e-6)                   # la referencia no tiene alabeo
+    assert layout.offsets == pytest.approx(photo_layout(_along(5, 3.0), 1000.0, True).offsets)
+
+
+def test_photo_axes_without_geometry():
+    with pytest.raises(NoGeometry):
+        photo_axes([shot(i, 20.0, -100.0, 50.0, 0, 0) for i in range(3)], True)
+    with pytest.raises(NoGeometry):
+        photo_axes([shot(i, 20.0, -100.0, 50.0 + 3 * i, None, 0) for i in range(3)], True)
+    with pytest.raises(NoGeometry):                                          # la pala va hacia la cámara
+        photo_axes(_along(4, 3.0, north=1.0, up=0.0), True)
+
+
+def _angle_deg(u, v):
+    return math.degrees(math.acos(min(1.0, abs(float(u @ v)))))
+
+
+@pytest.mark.parametrize("kind", ["side", "depth"])
+def test_one_photo_off_the_line_barely_moves_the_axis(kind):
+    clean = _along(23, 3.0)
+    shots = _along(24, 3.0)
+    last = shots[-1]
+    if kind == "side":
+        last.lon += 5.0 / M_PER_DEG_LON          # el dron, y su punto mirado, 5 m al este
+    else:
+        last.distance_m += 5.0                   # el punto mirado 5 m más allá
+    ref = blade_axis(look_points(clean), True)
+    looks = look_points(shots)
+    assert _angle_deg(blade_axis(looks, True), ref) < 0.5
+    plain = np.linalg.svd(looks - looks.mean(axis=0), full_matrices=False)[2][0]
+    assert _angle_deg(plain, ref) > 0.5             # sin descartar, esa foto sí lo inclinaría
+    out = photo_axes(shots, True)[-1]
+    if kind == "side":
+        assert out.side_residual_m == pytest.approx(5.0, abs=0.05)
+        assert out.depth_residual_m == pytest.approx(0.0, abs=0.05)
+    else:
+        assert out.depth_residual_m == pytest.approx(5.0, abs=0.05)
+        assert out.side_residual_m == pytest.approx(0.0, abs=0.05)
+

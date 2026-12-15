@@ -8,9 +8,10 @@ from nexus_desktop.singlestop.model import DIST_MEASURED, SOURCE_EXCEL
 JPG = b"\xff\xd8\xff\xd9"
 
 
-def row(blade, face, name, lat=40.0, lon=-3.0, alt=100.0, pitch=-2.8, yaw=148.6, dist=9.521, turbine="T01"):
+def row(blade, face, name, lat=40.0, lon=-3.0, alt=100.0, pitch=-2.8, yaw=148.6, dist=9.521, turbine="T01",
+        roll=0.0):
     rel = f"T01/{blade}/{SIDE_NAMES[face]}/{name}"
-    return ("", turbine, blade, SIDE_NAMES[face], rel, lat, lon, alt, pitch, 0.0, yaw,
+    return ("", turbine, blade, SIDE_NAMES[face], rel, lat, lon, alt, pitch, roll, yaw,
             "RootToTip" if face in ("LE", "TE") else "TipToRoot", dist)
 
 
@@ -44,6 +45,12 @@ def test_matches_by_file_name_ignoring_prefix_and_orders_numerically(tmp_path):
     assert s.root_m is None and insp.blade_length_m is None
     assert insp.source == SOURCE_EXCEL and insp.turbine == "T01"
     assert len(insp.shots) == 3  # la foto de identificación no es un Shot
+
+
+def test_roll_comes_from_its_column(tmp_path):
+    rows = [row("A", "LE", f"a_image{n}.jpg", roll=r) for n, r in ((1, 2.5), (2, -1.25), (3, None))]
+    insp = load_excel_folder(make_folder(tmp_path, rows))
+    assert [s.roll_deg for s in insp.face("A", "LE")] == [2.5, -1.25, None]
 
 
 def test_photo_without_row_and_row_without_photo_are_warned(tmp_path):
