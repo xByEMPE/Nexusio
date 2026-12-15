@@ -1,6 +1,7 @@
 """Armado de capturas, calibración de tiras y manifiesto por pala."""
 from __future__ import annotations
 
+import math
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -31,13 +32,36 @@ def exif_datetime(meta: dict) -> str | None:
         return None
 
 
+_CONFIDENCES = ("high", "medium", "low")
+
+
+def _finite(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _axis_fields(axis: dict | None) -> dict:
+    out: dict = {}
+    if not axis:
+        return out
+    a, v, f = axis.get("axis_image_deg"), axis.get("axis_view_deg"), axis.get("focal_px")
+    if _finite(a) and _finite(v) and _finite(f) and -180 < a <= 180 and 0 < v < 180 and f > 0:
+        out.update(axis_image_deg=float(a), axis_view_deg=float(v), focal_px=float(f))
+    for key in ("radius_confidence", "axis_confidence"):
+        if axis.get(key) in _CONFIDENCES:
+            out[key] = axis[key]
+    return out
+
+
 def build_capture(path: Path, blade: str | None, face: str | None, seq: int, meta: dict, sha: str, cap_id: str,
                   prefix: str, deriv, radius_m: float | None = None, direction: str | None = None,
-                  estimated_gsd_mm_px: float | None = None) -> dict:
+                  estimated_gsd_mm_px: float | None = None, axis: dict | None = None) -> dict:
     """Captura del manifiesto. `radius_m` y `direction` vienen de `domain.measurement`;
     la dirección solo se escribe si es root_to_tip o tip_to_root (nunca "unknown").
     `estimated_gsd_mm_px` (domain.gsd_fill) solo se usa si la foto no tiene GSD medido: va como
-    source="mosaic_calibration", confidence="low". El GSD medido nunca se sustituye."""
+    source="mosaic_calibration", confidence="low". El GSD medido nunca se sustituye.
+    `axis` (Single Stop): axis_image_deg, axis_view_deg, focal_px, radius_confidence, axis_confidence.
+    Los campos son opcionales y NO admiten null en el esquema: se omiten los que faltan. Los tres del
+    eje van juntos y dentro de rango (α en (-180, 180], φ en (0, 180), F > 0) o no van."""
     base = f"{prefix}captures/{cap_id}/"
     gsd = compute_gsd(meta, deriv.width_px)
     lrf = num(meta.get("LRFTargetDistance"))
@@ -55,6 +79,7 @@ def build_capture(path: Path, blade: str | None, face: str | None, seq: int, met
             blade_json["radius_center_m"] = radius_m
         if direction in DIRECTIONS:
             blade_json["sequence_direction"] = direction
+        blade_json.update(_axis_fields(axis))
     cap = {
         "id": cap_id, "sha256": sha, "spectrum": "rgb", "file_name": path.name, "sequence_index": seq,
         "paths": {"original": base + "original.jpg", "preview": base + "preview.webp", "thumb": base + "thumb.webp"},

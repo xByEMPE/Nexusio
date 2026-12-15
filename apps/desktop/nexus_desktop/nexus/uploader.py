@@ -60,6 +60,8 @@ class PhotoInfo:
     direction: str | None
     # GSD estimado (sin láser: domain/gsd_fill). Solo se usa si la foto no tiene GSD medido.
     estimated_gsd_mm_px: float | None = None
+    # Single Stop: axis_image_deg, axis_view_deg, focal_px, radius_confidence, axis_confidence.
+    axis: dict | None = None
 
 
 @dataclass
@@ -80,6 +82,7 @@ class UploadPlan:
     blade_length_m: float | None
     strips: list[StripInput]
     photo_info: dict[Path, PhotoInfo] = field(default_factory=dict)
+    method: str | None = None  # "standard" o "single_stop"; None: no se envía
 
 
 @dataclass
@@ -183,7 +186,13 @@ def resolve_pointer(doc, pointer: str):
 
 def _scaled_calibration(cal: dict, original_h: int, uploaded_h: int) -> dict:
     def row(v):
-        return None if v is None else scale_row(v, original_h, uploaded_h)
+        if v is None:
+            return None
+        if 0 <= v <= original_h - 1:
+            return scale_row(v, original_h, uploaded_h)
+        # Single Stop con un solo extremo confirmado: la fila puede caer fuera de la tira. Se conserva la
+        # proporción sin recortar (|punta - raíz| · mm_per_px = L · 1000).
+        return round(v * uploaded_h / original_h)
 
     mm = cal.get("mm_per_px")
     return build_calibration(row(cal.get("tip_row_px")), row(cal.get("root_row_px")), cal.get("blade_length_m"),
@@ -303,7 +312,8 @@ class _Run:
             size = _Size(*im.size)  # tamaño del original, como make_derivatives
             cap = build_capture(ph.path, ph.blade, ph.face, seq, meta, ph.sha, cap_id, self.prefix, size,
                                 info.radius_m if info else None, info.direction if info else None,
-                                info.estimated_gsd_mm_px if info else None)
+                                info.estimated_gsd_mm_px if info else None,
+                                info.axis if info else None)
             pending = [k for k in ("original", "preview", "thumb") if not self.index.is_uploaded(cap["paths"][k])]
             need_deriv = bool({"preview", "thumb"} & set(pending))
             if need_deriv:
@@ -375,6 +385,8 @@ class _Run:
         id_cap = next((c for c in captures if "blade" not in c), None)
         if id_cap is not None:
             insp["id_capture_id"] = id_cap["id"]
+        if self.plan.method is not None:
+            insp["method"] = self.plan.method
         return insp
 
     def ingest(self, blade: str | None, captures: list[dict], mosaic_list: list[dict]) -> None:

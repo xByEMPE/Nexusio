@@ -167,6 +167,14 @@ def usable_calibration(calibration: dict | None) -> dict | None:
     return calibration
 
 
+def _photo_axis(photo, section) -> dict | None:
+    """Datos del eje de la pala de una foto Single Stop; None si no hay ninguno (Standard)."""
+    axis = {"axis_image_deg": photo.axis_image_deg, "axis_view_deg": photo.axis_view_deg,
+            "focal_px": photo.focal_px, "radius_confidence": section.radius_confidence,
+            "axis_confidence": photo.axis_confidence}
+    return axis if any(v is not None for v in axis.values()) else None
+
+
 def build_upload_plan(state) -> UploadPlan:
     """`AppState` -> `UploadPlan`: una StripInput por sección (calibración tal cual, en píxeles de
     la tira guardada: el orquestador la escala, R5) y PhotoInfo por foto (radio y, si se conoce,
@@ -181,9 +189,10 @@ def build_upload_plan(state) -> UploadPlan:
         direction = section.direction if section.direction in DIRECTIONS else None
         for photo in section.photos:
             estimated = photo.gsd_mm_px if photo.gsd_estimated else None
-            photo_info[photo.path] = PhotoInfo(photo.radius_m, direction, estimated)
+            photo_info[photo.path] = PhotoInfo(photo.radius_m, direction, estimated, _photo_axis(photo, section))
     return UploadPlan(folder=state.wtg, project=state.project, asset=state.asset,
-                      blade_length_m=state.blade_length_m, strips=strips, photo_info=photo_info)
+                      blade_length_m=state.blade_length_m, strips=strips, photo_info=photo_info,
+                      method=state.method)
 
 
 def short_path(path: Path, limit: int = 90) -> str:

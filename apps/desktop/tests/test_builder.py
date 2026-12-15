@@ -155,3 +155,54 @@ def test_estimated_gsd_capture_validates_against_the_schema():
     cap["gsd"]["source"] = "inventado"
     with pytest.raises(ValidationError):
         validate(build_blade_manifest(PROJECT, INSP, "A", [cap], []))
+
+
+AXIS = {"axis_image_deg": 12.5, "axis_view_deg": 80.0, "focal_px": 3700.0,
+        "radius_confidence": "medium", "axis_confidence": "high"}
+
+
+def _blade(axis):
+    cap = build_capture(Path("a.jpg"), "A", "LE", 0, {}, "a" * 64, "id", "pre/", deriv(100, 100),
+                        radius_m=5.0, direction="root_to_tip", axis=axis)
+    return cap["blade"]
+
+
+def test_build_capture_writes_the_five_axis_fields():
+    blade = _blade(AXIS)
+    assert {k: blade[k] for k in AXIS} == AXIS
+    assert _blade(None) == {"position": "A", "face": "LE", "radius_center_m": 5.0,
+                            "sequence_direction": "root_to_tip"}
+
+
+def test_build_capture_axis_without_focal_omits_the_three_axis_values_and_never_nulls():
+    blade = _blade({**AXIS, "focal_px": None})
+    assert not {"axis_image_deg", "axis_view_deg", "focal_px"} & set(blade)
+    assert blade["radius_confidence"] == "medium" and blade["axis_confidence"] == "high"
+    blade = _blade({"axis_image_deg": None, "axis_view_deg": None, "focal_px": None,
+                    "radius_confidence": None, "axis_confidence": None})
+    assert not any(k in blade for k in AXIS)
+
+
+@pytest.mark.parametrize("bad", [{"axis_image_deg": -180.0}, {"axis_image_deg": 181.0},
+                                 {"axis_image_deg": float("nan")}, {"axis_view_deg": 0.0},
+                                 {"axis_view_deg": 180.0}, {"axis_view_deg": float("inf")},
+                                 {"focal_px": 0.0}, {"focal_px": -3.0}, {"focal_px": float("inf")}])
+def test_build_capture_out_of_range_axis_is_omitted_and_the_manifest_stays_valid(bad):
+    blade = _blade({**AXIS, **bad})
+    assert not {"axis_image_deg", "axis_view_deg", "focal_px"} & set(blade)
+    cap = build_capture(Path("a.jpg"), "A", "LE", 0, {}, "a" * 64, uid(1), PREFIX, deriv(),
+                        radius_m=5.0, direction="root_to_tip", axis={**AXIS, **bad})
+    validate(build_manifest_for(cap))
+
+
+def build_manifest_for(cap):
+    from nexus_desktop.nexus.manifest import build_manifest
+    return build_manifest(PROJECT, INSP, [cap])
+
+
+def test_axis_boundary_values_are_valid():
+    for a in (180.0, -179.9):
+        cap = build_capture(Path("a.jpg"), "A", "LE", 0, {}, "a" * 64, uid(1), PREFIX, deriv(),
+                            axis={**AXIS, "axis_image_deg": a})
+        assert cap["blade"]["axis_image_deg"] == a
+        validate(build_manifest_for(cap))

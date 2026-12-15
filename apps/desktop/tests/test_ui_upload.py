@@ -937,3 +937,28 @@ def test_start_upload_all_without_session_goes_to_login(app, tmp_path):
     app.tasks.pump()
     start.upload_all_button.invoke()
     assert isinstance(app.current, LoginScreen)
+
+
+def test_build_upload_plan_carries_method_and_axis_for_single_stop(app):
+    from nexus_desktop.singlestop.model import METHOD_SINGLE_STOP
+    state = app.state
+    state.sections = make_sections(state.wtg)
+    state.method = METHOD_SINGLE_STOP
+    section = state.sections[0]
+    section.radius_confidence = "medium"
+    p0, p1 = section.photos[0], section.photos[1]
+    p0.axis_image_deg, p0.axis_view_deg, p0.focal_px, p0.axis_confidence = 3.0, 85.0, 3600.0, "high"
+    plan = build_upload_plan(state)
+    assert plan.method == "single_stop"
+    assert plan.photo_info[p0.path].axis == {"axis_image_deg": 3.0, "axis_view_deg": 85.0, "focal_px": 3600.0,
+                                             "radius_confidence": "medium", "axis_confidence": "high"}
+    assert plan.photo_info[p1.path].axis["axis_image_deg"] is None  # el constructor omite lo que falta
+    assert plan.photo_info[state.sections[1].photos[0].path].axis is None  # sección sin datos
+
+
+def test_build_upload_plan_standard_has_method_standard_and_no_axis(app):
+    state = app.state
+    state.sections = make_sections(state.wtg)
+    plan = build_upload_plan(state)
+    assert plan.method == "standard"
+    assert all(i.axis is None for i in plan.photo_info.values())

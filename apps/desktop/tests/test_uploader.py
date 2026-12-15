@@ -965,3 +965,38 @@ def test_upload_does_not_close_with_local_files_skipped(tmp_path):
     (root / "Blade A/LE/a1.jpg").write_bytes(b"no es una imagen")
     report = run(plan, client, tus)
     assert report.skipped.get("local_files") and closes(client) == []
+
+
+def test_single_stop_manifest_has_method_and_axis_and_validates(tmp_path):
+    root, plan, client, tus = setup(tmp_path)
+    plan.method = "single_stop"
+    axis = {"axis_image_deg": -7.5, "axis_view_deg": 88.0, "focal_px": 3725.0,
+            "radius_confidence": "high", "axis_confidence": "low"}
+    plan.photo_info = {root / "Blade A/LE/a1.jpg": PhotoInfo(1.0, "root_to_tip", None, axis)}
+    run(plan, client, tus)  # FakeIngest valida cada manifiesto contra el esquema
+    ms = manifests(client)
+    assert all(m["inspection"]["method"] == "single_stop" for m in ms)
+    caps = {c["file_name"]: c for m in ms for c in m["captures"]}
+    assert {k: caps["a1.jpg"]["blade"][k] for k in axis} == axis
+    assert "axis_image_deg" not in caps["a2.jpg"]["blade"]
+
+
+def test_standard_manifest_has_method_standard_and_no_axis_keys(tmp_path):
+    root, plan, client, tus = setup(tmp_path)
+    plan.method = "standard"
+    plan.photo_info = {root / "Blade A/LE/a1.jpg": PhotoInfo(1.0, "root_to_tip")}
+    run(plan, client, tus)
+    for m in manifests(client):
+        assert m["inspection"]["method"] == "standard"
+        for c in m["captures"]:
+            assert not {"axis_image_deg", "axis_view_deg", "focal_px", "radius_confidence",
+                        "axis_confidence"} & set(c.get("blade", {}))
+
+
+def test_scaled_calibration_keeps_rows_outside_the_strip_unclamped():
+    cal = {"tip_row_px": 9000, "root_row_px": -120, "blade_length_m": 60.0,
+           "mm_per_px": 60000 / 9120, "root_at_top": True}
+    out = uploader._scaled_calibration(cal, 16000, 8000)
+    assert (out["root_row_px"], out["tip_row_px"]) == (-60, 4500)
+    length_mm = abs(out["tip_row_px"] - out["root_row_px"]) * out["mm_per_px"]
+    assert length_mm == pytest.approx(60000, rel=0.005)
