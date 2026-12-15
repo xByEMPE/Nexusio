@@ -25,15 +25,21 @@ def shot_gsd_mm_px(distance_m: float, focal_mm: float, sensor_width_mm: float, w
     return distance_m * 1000.0 * sensor_width_mm / (focal_mm * width_px)
 
 
-def _filled(shots: list[Shot], getter) -> np.ndarray:
+def _filled(shots: list[Shot], getter, circular: bool = False) -> np.ndarray:
     """Valores de un campo por foto; los huecos se interpolan linealmente por `order`.
 
-    Lanza NoGeometry si faltan en más de la mitad de las fotos.
+    Con `circular` (rumbos) los valores se desenvuelven respecto al primero conocido,
+    dejando cada uno a ±180° de él, antes de interpolar. Lanza NoGeometry si faltan
+    en más de la mitad de las fotos.
     """
     vals = [getter(s) for s in shots]
     known = [i for i, v in enumerate(vals) if v is not None]
     if not shots or len(known) * 2 < len(shots) or not known:
         raise NoGeometry("faltan datos de posición u orientación en la mayoría de las fotos")
+    if circular:
+        ref = vals[known[0]]
+        for i in known:
+            vals[i] = ref + (vals[i] - ref + 180.0) % 360.0 - 180.0
     if len(known) == len(vals):
         return np.array(vals, dtype=float)
     xs = np.array([shots[i].order for i in known], dtype=float)
@@ -63,7 +69,7 @@ def camera_axes(yaw_deg: float, pitch_deg: float) -> tuple[np.ndarray, np.ndarra
 def image_offsets(shots: list[Shot], f_px: float) -> np.ndarray:
     """(n, 2) px de imagen sin girar (x derecha, y abajo) de cada foto respecto a la primera."""
     c = enu(shots)
-    psi = float(np.median(_filled(shots, lambda s: s.yaw_deg)))
+    psi = float(np.median(_filled(shots, lambda s: s.yaw_deg, circular=True)))
     theta = float(np.median(_filled(shots, lambda s: s.pitch_deg)))
     d = float(np.median(_filled(shots, lambda s: s.distance_m)))
     if d <= 0:

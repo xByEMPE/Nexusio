@@ -72,3 +72,38 @@ def test_root_distances_from_path_split_the_overshoot():
     r = root_distances_from_path(shots, 82.0, root_to_tip=True)
     assert r[0] == pytest.approx(-4.0, abs=0.05)
     assert r[-1] == pytest.approx(86.0, abs=0.05)
+
+
+def _climb(yaws):
+    return [shot(i, 20.0, -100.0, 50 + 3 * i, y, 0) for i, y in enumerate(yaws)]
+
+
+def test_yaw_wraps_around_north():
+    a = image_offsets(_climb([359, 1, 0, 2]), 1000.0)
+    b = image_offsets(_climb([0.5] * 4), 1000.0)
+    assert a == pytest.approx(b, abs=1.0)
+
+
+def test_yaw_wraps_around_south():
+    a = image_offsets(_climb([179, -179, 180, -178]), 1000.0)
+    b = image_offsets(_climb([180.5] * 4), 1000.0)
+    assert a == pytest.approx(b, abs=1.0)
+
+
+def test_missing_middle_photo_gets_average_offset():
+    shots = _climb([0, 0, 0])
+    shots[1].lat = shots[1].lon = shots[1].alt_m = None
+    off = image_offsets(shots, 1000.0)
+    assert off[1] == pytest.approx((off[0] + off[2]) / 2, abs=1e-6)
+
+
+def test_root_distances_tip_to_root_are_mirrored():
+    shots = [shot(i, 20.0, -100.0, 50 + 10 * i, 0, 0) for i in range(10)]
+    r = root_distances_from_path(shots, 82.0, root_to_tip=False)
+    assert r[0] == pytest.approx(86.0, abs=0.05)
+    assert r[-1] == pytest.approx(-4.0, abs=0.05)
+
+
+def test_fit_calibration_needs_two_points():
+    with pytest.raises(NoGeometry):
+        fit_calibration([900.0], [10.0], 82.0)
