@@ -12,11 +12,11 @@ function finding(id: string, blade: BladeId | null, over: Partial<RawFinding> = 
   };
 }
 
-function raw(findings: RawFinding[], parkName = "Parque Prueba"): ReportRaw {
+function raw(findings: RawFinding[], parkName = "Parque Prueba", method?: ReportRaw["inspection"]["method"]): ReportRaw {
   return {
     inspection: {
       id: "i1", projectId: "p1", inspectedAt: "2026-12-05T15:00:00Z", pilotName: null,
-      droneModel: "Matrice 4E", bladeLengthM: 40,
+      droneModel: "Matrice 4E", bladeLengthM: 40, ...(method === undefined ? {} : { method }),
     },
     park: { name: parkName },
     turbine: { name: "45", code: null, lat: 16.5353021, lon: -94.9934819, manufacturer: "Gamesa", model: "G80", bladeLengthM: 39 },
@@ -93,18 +93,37 @@ describe("renderReportXlsx", () => {
     expect(ws.columnCount).toBe(10);
   });
 
-  it("con inicio y fin: columna «Radio inicio–fin» con un decimal solo en los daños que lo traen", async () => {
+  it("Single Stop con inicio y fin: columna «Radio inicio–fin» con un decimal solo en los daños que lo traen", async () => {
     const list = [finding("f1", "A", { radiusStartM: 12.34, radiusEndM: 15.8 }), finding("f2", "A", { severity: 2 })];
-    const es = (await render(raw(list), "es")).getWorksheet("Daños")!;
+    const es = (await render(raw(list, "Parque Prueba", "single_stop"), "es")).getWorksheet("Daños")!;
     expect(es.getCell(1, 11).value).toBe("Radio inicio–fin (m)");
     expect(es.getRow(2).getCell(11).value).toBe("12.3–15.8");
     expect(es.getRow(3).getCell(11).value).toBeNull();
     expect(es.getRow(2).getCell(10).value).toMatchObject({ hyperlink: "https://nexus.test/r/dano/f1" });
-    const en = (await render(raw(list), "en")).getWorksheet("Damages")!;
+    const en = (await render(raw(list, "Parque Prueba", "single_stop"), "en")).getWorksheet("Damages")!;
     expect(en.getCell(1, 11).value).toBe("Radius start–end (m)");
     // Solo uno de los dos: no hay línea.
-    const half = (await render(raw([finding("f1", "A", { radiusStartM: 3, radiusEndM: null })]))).getWorksheet("Daños")!;
+    const half = (await render(raw([finding("f1", "A", { radiusStartM: 3, radiusEndM: null })], "Parque Prueba", "single_stop")))
+      .getWorksheet("Daños")!;
     expect(half.columnCount).toBe(10);
+  });
+
+  it("Standard o sin método, aunque los daños traigan inicio y fin: 10 columnas, igual que sin ellos", async () => {
+    const ranged = [finding("f1", "A", { radiusStartM: 12.34, radiusEndM: 15.8 }), finding("f2", "B", { radiusStartM: 3, radiusEndM: 4 })];
+    const plain = [finding("f1", "A"), finding("f2", "B")];
+    const cells = (ws: ExcelJS.Worksheet) => {
+      const out: unknown[] = [];
+      ws.eachRow({ includeEmpty: true }, (row) => out.push(row.values));
+      return out;
+    };
+    const expected = cells((await render(raw(plain))).getWorksheet("Daños")!);
+    for (const method of ["standard", null, undefined] as const) {
+      const ws = (await render(raw(ranged, "Parque Prueba", method))).getWorksheet("Daños")!;
+      expect(ws.columnCount).toBe(10);
+      expect(ws.getRow(1).cellCount).toBe(10);
+      expect(ws.autoFilter).toBe("A1:J1");
+      expect(cells(ws)).toEqual(expected);
+    }
   });
 
   it("la celda de categoría lleva el color de severidad", async () => {

@@ -2,6 +2,8 @@ export type ReportLanguage = "es" | "en";
 export type ReportFormat = "pdf" | "xlsx";
 export type BladeId = "A" | "B" | "C";
 export type Face = "LE" | "TE" | "PS" | "SS";
+/** Método de vuelo de la inspección (`inspections.method`); null en las anteriores a Single Stop. */
+export type InspectionMethod = "standard" | "single_stop";
 
 export type DroneSpec = {
   name: string;
@@ -59,6 +61,8 @@ export type ReportRaw = {
     pilotName: string | null;
     droneModel: string | null;
     bladeLengthM: number | null;
+    /** Solo con `single_stop` el reporte muestra «Radio inicio–fin». Ausente = null. */
+    method?: InspectionMethod | null;
   };
   park: { name: string };
   turbine: {
@@ -124,6 +128,8 @@ export type ReportModel = {
   /** Longitud > 0 del aerogenerador, si no la de la inspección, si no null (guía de la ficha). */
   bladeLengthM: number | null;
   drone: DroneSpec | null;
+  /** Método de la inspección: la línea y la columna «Radio inicio–fin» solo salen con `single_stop`. */
+  method: InspectionMethod | null;
   totals: {
     all: number;
     bySeverity: Record<1 | 2 | 3 | 4 | 5, number>;

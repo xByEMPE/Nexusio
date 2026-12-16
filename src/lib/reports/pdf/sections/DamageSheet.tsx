@@ -34,6 +34,8 @@ export function DamageSheet({
   const fg = onSeverity(entry.severity);
   const { full, crop } = images;
   const imageBox = { flex: 1, backgroundColor: COLORS.panel };
+  // «Radio inicio–fin» solo en Single Stop: en Standard la ficha es la de siempre aunque el daño lo tenga guardado.
+  const range = model.method === "single_stop" ? radiusRange(entry.radiusStartM, entry.radiusEndM) : null;
 
   return (
     <View style={{ flexGrow: 1 }}>
@@ -76,9 +78,7 @@ export function DamageSheet({
         <Row label={l.section} value={sectionLabel(entry, t)} />
         <Row label={l.type} value={entry.typeLabel} />
         <Row label={l.radius} value={radius(entry.radiusM)} />
-        {radiusRange(entry.radiusStartM, entry.radiusEndM) !== null && (
-          <Row label={l.radiusRange} value={radiusRange(entry.radiusStartM, entry.radiusEndM)!} />
-        )}
+        {range !== null && <Row label={l.radiusRange} value={range} />}
         <Row label={l.longitudinal} value={mm(entry.lengthMm)} />
         <Row label={l.transverse} value={mm(entry.widthMm)} />
         <Row label={l.comment} value={sheetComment(entry, t)} />

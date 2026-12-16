@@ -58,8 +58,11 @@ function buildSummary(ws: ExcelJS.Worksheet, model: ReportModel, t: ReportText) 
 
 function buildDamages(ws: ExcelJS.Worksheet, model: ReportModel, t: ReportText) {
   const x = t.xlsx;
-  // «Radio inicio–fin» (Single Stop): columna al final, solo si algún daño lo trae; sin ella el Excel es el de siempre.
-  const withRange = model.blades.some((s) => s.damages.some((d) => radiusRange(d.radiusStartM, d.radiusEndM) !== null));
+  // «Radio inicio–fin»: columna al final, solo en Single Stop y si algún daño lo trae; sin ella el Excel es el de
+  // siempre (Standard no la muestra aunque los daños tengan inicio y fin guardados).
+  const withRange =
+    model.method === "single_stop" &&
+    model.blades.some((s) => s.damages.some((d) => radiusRange(d.radiusStartM, d.radiusEndM) !== null));
   ws.columns = [
     { header: cellText(t.labels.blade), width: 12 },
     { header: cellText(t.labels.number), width: 7 },

@@ -297,6 +297,8 @@ function valueText(field: string, v: unknown, typeLabels: Record<string, string>
     case "area_mm2":
       return fmtArea(Number(v));
     case "radius_m":
+    case "radius_start_m":
+    case "radius_end_m":
       return fmtRadius(Number(v));
     case "gsd_mm_px_used":
       return fmtGsd(Number(v));

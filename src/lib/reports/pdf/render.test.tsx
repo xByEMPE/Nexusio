@@ -41,11 +41,11 @@ function mosaic(id: string, blade: BladeId, face: "PS" | "SS"): RawMosaic {
   };
 }
 
-function raw(findings: RawFinding[], mosaics: RawMosaic[] = []): ReportRaw {
+function raw(findings: RawFinding[], mosaics: RawMosaic[] = [], method?: ReportRaw["inspection"]["method"]): ReportRaw {
   return {
     inspection: {
       id: "i1", projectId: "p1", inspectedAt: "2026-12-05T15:00:00Z", pilotName: null,
-      droneModel: "Matrice 4E", bladeLengthM: 40,
+      droneModel: "Matrice 4E", bladeLengthM: 40, ...(method === undefined ? {} : { method }),
     },
     park: { name: "Parque Prueba" },
     turbine: {
@@ -92,6 +92,10 @@ function imagesFor(r: ReportRaw, over: Partial<ReportImages> = {}): ReportImages
 }
 
 const pageCount = async (buf: Buffer) => (await PDFDocument.load(buf)).getPageCount();
+
+/** El PDF sin lo que cambia en cada render (fecha de creación e /ID): dos renders del mismo modelo coinciden. */
+const stable = (buf: Buffer) =>
+  buf.toString("latin1").replace(/\(D:[^)]*\)/g, "(D:)").replace(/\/ID \[<[0-9a-fA-F]+> <[0-9a-fA-F]+>\]/g, "/ID []");
 
 /** 3 palas, 5 daños (A:2, B:2, C:1); tiras PS/SS en A y B, ninguna en C. */
 const threeBlades = () =>
@@ -165,13 +169,26 @@ describe("renderReportPdf", () => {
     expect(await pageCount(buf)).toBe(4 + (1 + 1) + 1);
   }, 60_000);
 
-  it("daño con radio inicio–fin: la ficha lleva la línea extra (PDF distinto, mismo número de páginas)", async () => {
-    const plain = raw([finding("r1", "A")]);
-    const ranged = raw([finding("r1", "A", { radiusStartM: 12.3, radiusEndM: 15.8 })]);
+  it("Single Stop, daño con radio inicio–fin: la ficha lleva la línea extra (PDF distinto, mismo número de páginas)", async () => {
+    const plain = raw([finding("r1", "A")], [], "single_stop");
+    const ranged = raw([finding("r1", "A", { radiusStartM: 12.3, radiusEndM: 15.8 })], [], "single_stop");
     const a = await renderReportPdf(buildReportModel(plain, opts("es")), imagesFor(plain));
     const b = await renderReportPdf(buildReportModel(ranged, opts("es")), imagesFor(ranged));
     expect(await pageCount(b)).toBe(await pageCount(a));
     expect(b.equals(a)).toBe(false);
+  }, 60_000);
+
+  it("Standard o sin método, daño con radio inicio–fin: la ficha no lleva la línea (PDF idéntico al de sin inicio–fin)", async () => {
+    const plain = raw([finding("r1", "A")]);
+    const a = await renderReportPdf(buildReportModel(plain, opts("es")), imagesFor(plain));
+    // Control: con Single Stop la línea sí cambia el PDF, así que la comparación detecta la diferencia.
+    const ss = raw([finding("r1", "A", { radiusStartM: 12.3, radiusEndM: 15.8 })], [], "single_stop");
+    expect(stable(await renderReportPdf(buildReportModel(ss, opts("es")), imagesFor(ss))) === stable(a)).toBe(false);
+    for (const method of ["standard", null, undefined] as const) {
+      const ranged = raw([finding("r1", "A", { radiusStartM: 12.3, radiusEndM: 15.8 })], [], method);
+      const b = await renderReportPdf(buildReportModel(ranged, opts("es")), imagesFor(ranged));
+      expect(stable(b) === stable(a)).toBe(true);
+    }
   }, 60_000);
 
   it("solo imagen completa (recorte null) y tira faltante: genera", async () => {

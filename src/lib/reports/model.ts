@@ -173,6 +173,7 @@ export function buildReportModel(
     bladesInspected,
     bladeLengthM: positive(raw.turbine.bladeLengthM) ?? positive(raw.inspection.bladeLengthM),
     drone: raw.drone,
+    method: raw.inspection.method ?? null,
     totals: { all: raw.findings.length, bySeverity, byBlade },
     blades,
   };

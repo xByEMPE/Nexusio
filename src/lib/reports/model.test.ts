@@ -128,6 +128,14 @@ describe("buildReportModel", () => {
     expect([byId.std!.radiusStartM, byId.std!.radiusEndM]).toEqual([null, null]);
   });
 
+  it("lleva el método de la inspección (null si no lo trae)", () => {
+    const base = raw();
+    expect(buildReportModel(base, opts).method).toBeNull();
+    for (const method of ["single_stop", "standard", null] as const) {
+      expect(buildReportModel({ ...base, inspection: { ...base.inspection, method } }, opts).method).toBe(method);
+    }
+  });
+
   it("en: traducción vigente se usa; hash viejo -> original + sin traducir", () => {
     const base = [
       finding({ id: "ok", notes: "Grieta  profunda." }),

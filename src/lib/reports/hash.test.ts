@@ -105,6 +105,14 @@ describe("reportHash", () => {
     expect(reportHash(a, "es", 0, { siteUrl: "https://a.test" })).not.toBe(legacy);
   });
 
+  it("el método de la inspección entra en la huella (decide la línea «Radio inicio–fin»)", () => {
+    const a = makeRaw();
+    const ss = { ...a, inspection: { ...a.inspection, method: "single_stop" as const } };
+    const std = { ...a, inspection: { ...a.inspection, method: "standard" as const } };
+    expect(reportHash(ss, "es", 0)).not.toBe(reportHash(std, "es", 0));
+    expect(reportHash(ss, "es", 0)).not.toBe(reportHash(a, "es", 0));
+  });
+
   it("la plantilla es la versión 3 y la huella cambia con la versión", () => {
     expect(REPORT_TEMPLATE_VERSION).toBe(3);
     const a = makeRaw();

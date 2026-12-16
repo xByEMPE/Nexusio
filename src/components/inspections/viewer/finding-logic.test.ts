@@ -347,6 +347,11 @@ describe("historial", () => {
     const lines = historyLines("update", { severity: 2, width_mm: 100 }, { severity: 4, width_mm: 120.4 }, types);
     expect(lines).toEqual(["Severidad: Cat 2 → Cat 4", "Transversal: 100 mm → 120 mm"]);
   });
+  it("radio inicio y fin con unidad y dos decimales, como el radio", () => {
+    const lines = historyLines("update", { radius_m: 12.5, radius_start_m: null, radius_end_m: 13 },
+      { radius_m: 12.456, radius_start_m: 12.3456, radius_end_m: 14.1 }, types);
+    expect(lines).toEqual(["Radio: 12.50 m → 12.46 m", "Radio inicio: — → 12.35 m", "Radio fin: 13.00 m → 14.10 m"]);
+  });
   it("región y tipo", () => {
     expect(historyLines("update", { type_id: "t1", region: true }, { type_id: "t2", region: true }, types)).toEqual([
       "Tipo: Erosión → Grieta",

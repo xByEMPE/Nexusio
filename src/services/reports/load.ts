@@ -1,6 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/services/supabase/database.types";
-import type { BladeId, DroneSpec, Face, RawFinding, RawMosaic, ReportRaw } from "@/lib/reports/types";
+import type { BladeId, DroneSpec, Face, InspectionMethod, RawFinding, RawMosaic, ReportRaw } from "@/lib/reports/types";
 import { normalizeDroneName } from "@/lib/reports/drone-name";
 import { oneOrNull } from "@/services/inspections/viewer-data";
 
@@ -103,7 +103,7 @@ export async function loadReportRaw(db: SupabaseClient<Database>, inspectionId: 
   const { data: insp, error } = await db
     .from("inspections")
     .select(
-      "id, project_id, asset_id, kind, status, deleting_at, inspected_at, created_at, pilot_name, drone_model, blade_length_m, asset_lat, asset_lon",
+      "id, project_id, asset_id, kind, status, deleting_at, inspected_at, created_at, pilot_name, drone_model, blade_length_m, asset_lat, asset_lon, method",
     )
     .eq("id", inspectionId)
     .maybeSingle();
@@ -210,6 +210,7 @@ export async function loadReportRaw(db: SupabaseClient<Database>, inspectionId: 
       pilotName: insp.pilot_name,
       droneModel: insp.drone_model,
       bladeLengthM: insp.blade_length_m,
+      method: insp.method === "single_stop" || insp.method === "standard" ? (insp.method as InspectionMethod) : null,
     },
     park: { name: site?.name ?? "" },
     turbine: {

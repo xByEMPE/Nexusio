@@ -48,7 +48,7 @@ const inspection = {
   id: "i1", project_id: "p1", asset_id: "a1", kind: "wind_blade", status: "approved", deleting_at: null,
   inspected_at: "2026-12-05T15:00:00Z", created_at: "2026-12-01T00:00:00Z", pilot_name: "Ana",
   drone_model: " dji matrice 4e ", blade_length_m: 58.7, updated_at: "2026-12-06T00:00:00Z",
-  asset_lat: 16.1, asset_lon: -94.1,
+  asset_lat: 16.1, asset_lon: -94.1, method: null as string | null,
 };
 
 /** Respuesta de PostgREST a la consulta de palas fotografiadas: un alias por pala con 0 o 1 foto. */
@@ -106,7 +106,7 @@ describe("loadReportRaw", () => {
     expect(raw).not.toBeNull();
     expect(raw!.inspection).toEqual({
       id: "i1", projectId: "p1", inspectedAt: "2026-12-05T15:00:00Z", pilotName: "Ana",
-      droneModel: " dji matrice 4e ", bladeLengthM: 58.7,
+      droneModel: " dji matrice 4e ", bladeLengthM: 58.7, method: null,
     });
     expect(raw!.park).toEqual({ name: "Zopiloapan" });
     // Sin coordenadas en el activo: las de la inspección.
@@ -177,6 +177,23 @@ describe("loadReportRaw", () => {
     const withB = await loadReportRaw(fakeDb({ ...base(), inspection_blades: blades(["B"]) }).db, "i1");
     expect(withB!.capturedBlades).toEqual(["B"]);
     expect(reportHash(withB!, "es", 0)).not.toBe(reportHash(none!, "es", 0));
+  });
+
+  it("lee el método de la inspección (Single Stop, Standard o null) y entra en la huella", async () => {
+    const { db, calls } = fakeDb(base());
+    await loadReportRaw(db, "i1");
+    const mainSelect = calls
+      .filter((c) => c.table === "inspections" && c.method === "select")
+      .map((c) => String(c.args[0]))
+      .find((s) => !s.includes("blade_captures"));
+    expect(mainSelect?.split(", ")).toContain("method");
+    const ofMethod = (method: string | null) => loadReportRaw(fakeDb({ ...base(), inspections: { ...inspection, method } }).db, "i1");
+    const ss = await ofMethod("single_stop");
+    const std = await ofMethod("standard");
+    expect(ss!.inspection.method).toBe("single_stop");
+    expect(std!.inspection.method).toBe("standard");
+    expect((await ofMethod(null))!.inspection.method).toBeNull();
+    expect(reportHash(ss!, "es", 0)).not.toBe(reportHash(std!, "es", 0));
   });
 
   it("inspección no aprobada, en borrado, que no es de palas o inexistente → null", async () => {
