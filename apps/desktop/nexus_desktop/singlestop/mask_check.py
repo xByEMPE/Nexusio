@@ -24,6 +24,7 @@ MAX_COVERAGE = 0.90       # y como mucho esta: más, el modelo marcó casi toda 
 MAX_TILT_DEG = 20.0       # desviación máxima de la línea central de la pala respecto a la vertical
 MIN_LINE_ROWS = 20        # filas mínimas de la línea central (o de un borde) para medir su dirección
 MIN_LINE_FRACTION = 0.10  # o esta fracción del alto de la zona válida, si es mayor
+MIN_RUN_WIDTH = 0.9       # filas de la línea central más estrechas que esto × la mediana: extremos, no cuentan
 MIN_ELONGATION = 1.2      # eje mayor / eje menor por debajo de esto, sin cruzar la foto: sin dirección definida
 
 SMALL = "pala ausente o muy pequeña"
@@ -83,14 +84,14 @@ def clean_blade_mask(mask: np.ndarray, anchor: tuple[float, float] | None = None
     return out
 
 
-def _touches(blade: np.ndarray, inside: np.ndarray, step: int) -> bool:
-    """La región toca el borde de la zona válida por arriba (`step` = -1) o por abajo (+1)."""
-    beyond = np.ones_like(inside)          # vecino fuera de la imagen: borde
-    if step < 0:
-        beyond[1:] = ~inside[:-1]
-    else:
-        beyond[:-1] = ~inside[1:]
-    return bool(np.any(blade & beyond))
+def _spans(found: dict[int, tuple[int, int]], inside: np.ndarray) -> bool:
+    """La pala seguida (`_tracked_runs`) va de arriba abajo de la zona válida: llega, con un píxel de
+    margen, a la primera y a la última fila válida de la columna central. Los lados inclinados de la
+    zona válida de una foto girada no cuentan como arriba ni abajo."""
+    column = np.flatnonzero(inside[:, int(round((inside.shape[1] - 1) / 2.0))])
+    if not found or column.size == 0:
+        return False
+    return min(found) <= column[0] + 1 and max(found) >= column[-1] - 1
 
 
 def _elongation(blade: np.ndarray) -> float:
@@ -134,17 +135,19 @@ def _tracked_runs(blade: np.ndarray) -> dict[int, tuple[int, int]]:
     return found
 
 
-def _line_tilt(blade: np.ndarray, inside: np.ndarray) -> tuple[float | None, bool]:
+def _line_tilt(blade: np.ndarray, inside: np.ndarray,
+               found: dict[int, tuple[int, int]]) -> tuple[float | None, bool]:
     """(desviación respecto a la vertical, en grados, de la recta ajustada por mínimos cuadrados por filas
     a la línea central de la pala, o None; la pala se sigue en filas suficientes).
 
     Con menos filas que max(MIN_LINE_ROWS, MIN_LINE_FRACTION del alto de la zona válida) no se mide.
 
     En una fila donde el tramo llega al límite de la zona válida ese lado no es borde de la pala: con
-    los dos bordes a la vista en filas suficientes se ajustan los puntos medios; si no, el borde que se
-    ve (izquierdo o derecho, el de más filas) en las filas donde ese borde está a la vista; si ninguno
-    se ve en filas suficientes, None con la pala seguida (llena la foto de lado a lado)."""
-    found = _tracked_runs(blade)
+    los dos bordes a la vista en filas suficientes se ajustan los puntos medios (sin las filas más
+    estrechas que MIN_RUN_WIDTH × la mediana: los extremos de la región desvían la línea); si no, el
+    borde que se ve (izquierdo o derecho, el de más filas) en las filas donde ese borde está a la vista;
+    si ninguno se ve en filas suficientes, None con la pala seguida (llena la foto de lado a lado).
+    `found`: tramos de `_tracked_runs`."""
     valid_rows = int(np.count_nonzero(inside.any(axis=1)))
     needed = max(MIN_LINE_ROWS, math.ceil(MIN_LINE_FRACTION * valid_rows))
     if len(found) < needed:
@@ -156,6 +159,9 @@ def _line_tilt(blade: np.ndarray, inside: np.ndarray) -> tuple[float | None, boo
     left = (x0 > 0) & inside[rows, np.maximum(x0 - 1, 0)]          # borde izquierdo de la pala, no de la foto
     right = (x1 < w - 1) & inside[rows, np.minimum(x1 + 1, w - 1)]
     both = left & right
+    if both.any():
+        widths = x1 - x0 + 1
+        both &= widths >= MIN_RUN_WIDTH * float(np.median(widths[both]))
     if np.count_nonzero(both) >= needed:
         ys, xs = rows[both], (x0[both] + x1[both]) / 2.0
     else:
@@ -174,20 +180,21 @@ def check_blade_mask(mask_turned: np.ndarray, valid: np.ndarray | None = None) -
 
     La dirección es la de la línea central de la pala (`_line_tilt`). Sin filas suficientes para seguirla
     la máscara se descarta («sin dirección definida»). Si se sigue pero ningún borde se ve en filas
-    suficientes, también, salvo que la región cruce la zona válida de arriba abajo: la pala llena la
-    foto y nada contradice la geometría (`ok`, `tilt_deg` None). También
-    es «sin dirección definida» una región con los ejes casi iguales (MIN_ELONGATION, una mancha
-    redonda) que no cruza la foto de arriba abajo."""
+    suficientes, también, salvo que la pala seguida vaya de arriba abajo de la zona válida (`_spans`) y
+    no cubra más de MAX_COVERAGE: la pala llena la foto y nada contradice la geometría (`ok`,
+    `tilt_deg` None). También es «sin dirección definida» una región con los ejes casi iguales
+    (MIN_ELONGATION, una mancha redonda) que no va de arriba abajo."""
     inside = np.ones(mask_turned.shape[:2], bool) if valid is None else np.asarray(valid) > 0
     blade = (np.asarray(mask_turned) > 0) & inside
     area = int(np.count_nonzero(inside))
     coverage = float(np.count_nonzero(blade)) / area if area else 0.0
     if not blade.any() or coverage < MIN_COVERAGE:
         return MaskCheck(False, SMALL, None, coverage)
+    found = _tracked_runs(blade)
     # de arriba abajo de la zona válida: la pala cruza la foto aunque sea más ancha que larga
-    crosses = _touches(blade, inside, -1) and _touches(blade, inside, 1)
+    crosses = _spans(found, inside)
     round_blob = not crosses and _elongation(blade) < MIN_ELONGATION
-    tilt_deg, tracked = (None, False) if round_blob else _line_tilt(blade, inside)
+    tilt_deg, tracked = (None, False) if round_blob else _line_tilt(blade, inside, found)
     if coverage > MAX_COVERAGE:
         return MaskCheck(False, LARGE, tilt_deg, coverage)
     h, w = blade.shape
@@ -196,7 +203,7 @@ def check_blade_mask(mask_turned: np.ndarray, valid: np.ndarray | None = None) -
     if cols.size == 0 or float(np.min(np.abs(cols - cx))) > ANCHOR_REACH * min(h, w):
         return MaskCheck(False, OFF_CENTRE, tilt_deg, coverage)
     if tilt_deg is None:
-        if tracked and crosses:   # la pala llena la foto de arriba abajo y de lado a lado: nada que medir
+        if tracked and crosses and coverage <= MAX_COVERAGE:   # llena la foto: ningún borde que medir
             return MaskCheck(True, None, None, coverage)
         return MaskCheck(False, NO_DIRECTION, None, coverage)
     if tilt_deg > MAX_TILT_DEG:

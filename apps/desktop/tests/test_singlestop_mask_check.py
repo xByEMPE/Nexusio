@@ -92,14 +92,15 @@ def test_vertical_blade_through_the_centre_is_ok():
 
 
 def test_blade_tilted_10_degrees_is_ok_and_35_degrees_is_not():
-    assert check_blade_mask(band(10.0)).ok
+    ten = check_blade_mask(band(10.0))
+    assert ten.ok and ten.tilt_deg == pytest.approx(10.0, abs=1.5)
     assert check_blade_mask(band(10.0, length=1200)).ok
-    tilted = check_blade_mask(band(35.0))
+    tilted = check_blade_mask(band(35.0))                       # extremos dentro de la foto
     assert not tilted.ok and tilted.reason
-    # pala que cruza la foto: la línea central es su eje (en una pala corta los extremos la desvían)
-    crossing = check_blade_mask(band(35.0, length=1200))
+    assert tilted.tilt_deg == pytest.approx(35.0, abs=1.5)
+    crossing = check_blade_mask(band(35.0, length=1200))        # cruza la foto
     assert not crossing.ok and crossing.reason
-    assert crossing.tilt_deg == pytest.approx(35.0, abs=3.0)
+    assert crossing.tilt_deg == pytest.approx(35.0, abs=1.5)
     assert MAX_TILT_DEG == 20.0
 
 
@@ -190,17 +191,43 @@ def test_region_of_8_rows_has_no_defined_direction():
 
 
 def test_blade_filling_the_frame_from_top_to_bottom_with_no_edge_visible_is_ok_without_tilt():
-    _turned, valid = rotate_image(np.zeros((300, 300), np.uint8), 45.0)   # rombo
-    rows = np.flatnonzero(valid.any(axis=1))
-    half = (rows[-1] - rows[0]) / 2
-    filling = valid.copy()                                      # de borde a borde de la zona válida
-    cut = int(0.35 * half)
-    filling[: rows[0] + cut] = 0                                # sin las puntas de arriba y abajo
-    filling[rows[-1] - cut + 1:] = 0
-    check = check_blade_mask(filling, valid)
-    assert check.coverage < MAX_COVERAGE
+    mask = np.full((150, 600), 255, np.uint8)                   # de lado a lado en casi todas las filas
+    mask[10:29, :280] = 0                                       # 19 filas con bordes (menos de las 20 necesarias)
+    mask[10:29, 320:] = 0
+    check = check_blade_mask(mask)
+    assert check.coverage <= MAX_COVERAGE
     assert check.ok, check
     assert check.tilt_deg is None
+    short = mask.copy()
+    short[:5] = 0                                               # sin llegar arriba: no llena la foto
+    check = check_blade_mask(short)
+    assert not check.ok and check.reason == NO_DIRECTION
+
+
+def _turned_valid(angle_deg: float) -> np.ndarray:
+    return rotate_image(np.zeros((750, 1000), np.uint8), angle_deg)[1]
+
+
+@pytest.mark.parametrize("angle", [20.0, 45.0, 160.0])
+def test_band_across_the_turned_photo_is_not_ok(angle):
+    """Banda horizontal por el centro, de lado a lado (25 % del alto): los lados inclinados de la zona
+    válida no son su borde de arriba ni de abajo."""
+    valid = _turned_valid(angle)
+    h = valid.shape[0]
+    mask = np.zeros_like(valid)
+    mask[int((h - 1) / 2 - 0.125 * h):int((h - 1) / 2 + 0.125 * h)] = 255
+    check = check_blade_mask(mask & valid, valid)
+    assert not check.ok and check.reason
+
+
+def test_mask_over_the_lower_three_quarters_of_a_turned_photo_is_not_ok():
+    valid = _turned_valid(20.0)
+    rows = np.flatnonzero(valid.any(axis=1))
+    forest = valid.copy()
+    forest[:int(rows[0] + 0.25 * (rows[-1] - rows[0]))] = 0
+    check = check_blade_mask(forest, valid)
+    assert check.coverage <= MAX_COVERAGE
+    assert not check.ok and check.reason
 
 
 def test_coverage_is_measured_on_the_valid_zone_of_the_turned_photo():
@@ -289,3 +316,10 @@ def test_all_masks_bad_joins_the_face_as_without_a_model_and_says_so(tmp_path, w
     assert [m for m in messages if "no se reconoció bien la pala" in m] == [
         "A/LE: en las 6 fotos no se reconoció bien la pala; se unen solo con su posición, sin ajuste fino."]
     same_strip(bad, reconstruct(wtg, tmp_path / "none", None))
+
+
+def test_all_discarded_warning_in_singular_and_plural():
+    assert rc.all_masks_discarded("B/TE", 1) == \
+        "B/TE: en la foto no se reconoció bien la pala; se une solo con su posición, sin ajuste fino."
+    assert rc.all_masks_discarded("B/TE", 6) == \
+        "B/TE: en las 6 fotos no se reconoció bien la pala; se unen solo con su posición, sin ajuste fino."

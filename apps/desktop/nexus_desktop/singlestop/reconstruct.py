@@ -118,7 +118,7 @@ LOW_RESOLUTION = "Resolución menor de 1 px/mm en {n} {noun}"
 LENGTH_PREFIX = "Longitud medida con el vuelo:"
 LENGTH_MISMATCH = LENGTH_PREFIX + " {measured} m frente a {length} m ({pct} %)"
 MASKS_DISCARDED = "{code}: en {n} {noun} no se reconoció bien la pala; se unen solo con su posición."
-ALL_MASKS_DISCARDED = ("{code}: en las {n} fotos no se reconoció bien la pala; se unen solo con su posición, "
+ALL_MASKS_DISCARDED = ("{code}: en {which} no se reconoció bien la pala; {joined} solo con su posición, "
                        "sin ajuste fino.")
 ANCHOR_OUTSIDE = "La línea de la {line} queda fuera de la tira."
 DERIVED_OUTSIDE = ("Con la línea de la {line} ahí, la {other} quedaría muy fuera de la tira: revisa que la "
@@ -399,7 +399,7 @@ def _face(blade: str, face: str, shots: list[Shot], exif: dict[Path, dict | None
             masks.append(mask_in_photo(cleaned, angle, small.shape) if check.ok else None)
         discarded = sum(1 for m in masks if m is None)
         if discarded == len(masks):   # ninguna sirve: como sin modelo
-            warn(ALL_MASKS_DISCARDED.format(code=code, n=discarded), 0.85)
+            warn(all_masks_discarded(code, discarded), 0.85)
             masks = None
         elif discarded:
             warn(MASKS_DISCARDED.format(code=code, n=discarded, noun=_photos_noun(discarded)), 0.85)
@@ -475,6 +475,13 @@ def _face(blade: str, face: str, shots: list[Shot], exif: dict[Path, dict | None
                          calibration=calibration, photos=photos,
                          direction="root_to_tip" if root_to_tip else "tip_to_root",
                          chord=chord, warnings=warnings, radius_confidence="low", anchors=anchors)
+
+
+def all_masks_discarded(code: str, n: int) -> str:
+    """Aviso de una cara en la que no sirve ninguna de sus `n` máscaras (singular y plural)."""
+    if n == 1:
+        return ALL_MASKS_DISCARDED.format(code=code, which="la foto", joined="se une")
+    return ALL_MASKS_DISCARDED.format(code=code, which=f"las {n} fotos", joined="se unen")
 
 
 def _photos_noun(n: int) -> str:

@@ -247,7 +247,15 @@ segmentación, cada foto se alinea con los bordes de la pala de la anterior (el 
 el modelo reconoce la pala vertical, así que se aplica a la foto ya girada. La unión que no tiene
 bordes claros (máscara vacía o con cielo pegado, pala que llena la foto por los dos lados) se
 queda con la posición del vuelo y la cara lo avisa si son la mayoría («ajuste fino no aplicado en
-N de M uniones»); sin modelo, o con «Unir sin ajuste fino», todas. Las fotos tomadas con el rumbo
+N de M uniones»); sin modelo, o con «Unir sin ajuste fino», todas. Antes de alinear, la app limpia
+lo que marca el modelo (se queda con la parte de pala que pasa por el centro de la foto, donde apunta
+el láser, y rellena sus huecos) y comprueba que cuadra con la foto: la pala tiene que pasar por el
+centro e ir a lo largo de la tira. Si no cuadra (el modelo marcó bosque o torre, o no vio la pala),
+esa foto se une solo con la posición del vuelo y la cara lo avisa una vez, por ejemplo «A/SS: en 3
+fotos no se reconoció bien la pala; se unen solo con su posición.». No hace falta hacer nada: la tira
+y las medidas siguen. Si una de esas fotos queda desplazada de lado en la tira, se puede excluir o
+unir la cara sin ajuste fino. Si no sirve ninguna foto de la cara, se une sin ajuste fino y el aviso
+lo dice. Las fotos tomadas con el rumbo
 a más de 25° del de la cara se avisan por nombre para que puedan excluirse. La escala (mm/px) sale
 de los metros a la raíz de las fotos, no de dividir la longitud de pala entre las filas; si las
 fotos no llegan a la raíz o a la punta se añaden filas negras hasta incluirlas. Las fotos
@@ -315,8 +323,9 @@ obtuvo su radio:
 
 **Medida poco fiable.** Una cara avisa «N fotos con la cámara a más de 15° de la perpendicular a la
 pala: medidas poco fiables en ellas» cuando hay fotos tomadas de lado (por ejemplo, mientras el dron
-giraba), y «Resolución menor de 1 px/mm en N fotos». Esas fotos se miden igual, pero el portal las
-marca como de fiabilidad baja.
+giraba): esas fotos se miden igual, pero se suben con la fiabilidad de su eje baja
+(`axis_confidence`). «Resolución menor de 1 px/mm en N fotos» es solo un aviso en el importador: las
+fotos se miden y se suben igual.
 
 **Cómo se colocan la raíz y la punta.** En la verificación, bajo cada cara, «Ajustar raíz y punta…»
 abre la tira en dos zonas, la de la punta y la de la raíz, a tamaño real:
@@ -344,8 +353,9 @@ punta):
   láser da en el centro de la pala. En B/PS, donde el láser da cerca de un borde de la pala, el ancho
   sale un 11,7 % más estrecho que en B/SS (ver «Límites conocidos»).
 - El modelo de segmentación marca a veces el suelo o la torre como pala cuando se fotografía la pala
-  desde arriba (A/PS, C/SS); esas fotos no sirven para esta comprobación, pero no afectan a las medidas
-  del portal.
+  desde arriba (sobre todo A/PS y C/SS). Con la limpieza y la comprobación de la máscara, la prueba de
+  anchos mide 21 de 24 fotos en A/PS y 12 de 24 en C/SS (en 8 fotos de C/SS el modelo no ve la pala).
+  Esto no afecta a las medidas del portal.
 
 ## Ajustes avanzados: Hermes
 

@@ -322,10 +322,12 @@ def median_relative_difference(widths: list[float], reference: list[float]) -> t
     return (float(np.median(rel)) if rel else float("nan")), rel
 
 
-def compare_width_profiles(title: str, profiles: dict, counts: dict, insufficient_fails: bool) -> tuple[list, list]:
-    """(informe, fallos): tabla de anchos y comparaciones A y C frente a B y PS frente a SS (umbral
-    WIDTH_MAX_MEDIAN_REL). Una comparación con menos de MIN_COMPARED_RADII radios con los dos perfiles es
-    un fallo (`insufficient_fails`) o se imprime como «sin datos suficientes» y no se comprueba."""
+def compare_width_profiles(title: str, profiles: dict, counts: dict,
+                           insufficient_fails: bool) -> tuple[list, list, int]:
+    """(informe, fallos, comparaciones comprobadas): tabla de anchos y comparaciones A y C frente a B y
+    PS frente a SS (umbral WIDTH_MAX_MEDIAN_REL). Una comparación con menos de MIN_COMPARED_RADII radios
+    con los dos perfiles es un fallo (`insufficient_fails`) o se imprime como «sin datos suficientes» y
+    no se comprueba (no cuenta como comprobada)."""
     report = ["", title,
               "cara   " + "".join(f"{r:>8.0f} m" for r in WIDTH_RADII_M) + "   fotos medidas / omitidas (motivo)"]
     for key, widths in profiles.items():
@@ -337,7 +339,7 @@ def compare_width_profiles(title: str, profiles: dict, counts: dict, insufficien
                    for f in ("PS", "SS") for b in ("A", "C")]
     comparisons += [(f"{b}/PS frente a {b}/SS", profiles[(b, "PS")], profiles[(b, "SS")]) for b in BLADES]
     report.append("Diferencia relativa mediana (y por radio):")
-    failures = []
+    failures, checked = [], 0
     for name, widths, reference in comparisons:
         median, rel = median_relative_difference(widths, reference)
         if len(rel) < MIN_COMPARED_RADII:
@@ -346,18 +348,20 @@ def compare_width_profiles(title: str, profiles: dict, counts: dict, insufficien
                 failures.append(f"{name}: solo {len(rel)} radios")
             continue
         report.append(f"  {name}: {median:.1%}   [" + ", ".join(f"{v:.1%}" for v in rel) + "]")
+        checked += 1
         if median > WIDTH_MAX_MEDIAN_REL:
             failures.append(f"{name}: {median:.1%} con {len(rel)} radios")
     lost = {f"{k[0]}/{k[1]}": sum(v for r, v in counts[k][1].items() if r.startswith(MASK_DISCARDED))
             for k in profiles}
     report.append(f"Fotos con la máscara descartada por check_blade_mask: {lost}")
-    return report, failures
+    return report, failures, checked
 
 
-@pytest.mark.xfail(strict=True, reason=(
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
     "Límite conocido del plano que mira a la cámara: la escala de cada foto sale de la distancia del láser "
     "en su centro. En T01, en B/PS el láser da a 300–500 px de un borde de la pala, sobre una cuerda oblicua "
-    "a la cámara, y B/PS difiere un 11,7 % de B/SS. Si el producto mejora y la prueba pasa, quitar la marca."))
+    "a la cámara; por esa escala de B/PS fallan B/PS frente a B/SS (11,7 %) y C/PS frente a B/PS (8,2 %). "
+    "Si el producto mejora y la prueba pasa, quitar la marca."))
 def test_blade_width_profile_matches_across_blades(width_samples):
     """Las tres palas son iguales: el ancho de pala frente al radio, medido con las máscaras del modelo
     sobre las fotos originales y proyectado sobre el plano de la pala, coincide entre la pala vertical
@@ -365,8 +369,8 @@ def test_blade_width_profile_matches_across_blades(width_samples):
     líneas automáticas (los de la reconstrucción). Todas las fotos con máscara utilizable."""
     profiles = {k: width_at_radii(samples) for k, (samples, _skipped) in width_samples.items()}
     counts = {k: (len(samples), skipped) for k, (samples, skipped) in width_samples.items()}
-    report, failures = compare_width_profiles("Ancho de pala (m) por radio, PS y SS de T01 (todas las fotos):",
-                                              profiles, counts, insufficient_fails=True)
+    report, failures, _checked = compare_width_profiles(
+        "Ancho de pala (m) por radio, PS y SS de T01 (todas las fotos):", profiles, counts, insufficient_fails=True)
     print("\n".join(report))
     assert not failures, "\n".join(report + ["Fuera de tolerancia:"] + failures)
 
@@ -376,7 +380,7 @@ def test_blade_width_profile_matches_where_laser_is_mid_chord(width_samples):
     cuerda: del centro a cada borde de la pala, sobre la perpendicular, al menos MID_CHORD_FRACTION del
     ancho de la pala en píxeles. Un radio cuenta si las dos fotos medidas que lo rodean están a no más de
     WIDTH_MAX_GAP_M; una comparación con menos de MIN_COMPARED_RADII radios se imprime como «sin datos
-    suficientes» y no se comprueba."""
+    suficientes» y no se comprueba, pero al menos una de las siete debe comprobarse."""
     profiles, counts = {}, {}
     for key, (samples, skipped) in width_samples.items():
         kept = [s for s in samples if s.mid_chord]
@@ -385,10 +389,11 @@ def test_blade_width_profile_matches_where_laser_is_mid_chord(width_samples):
             skipped["centro cerca del borde"] = len(samples) - len(kept)
         profiles[key] = width_at_radii(kept, WIDTH_MAX_GAP_M)
         counts[key] = (len(kept), skipped)
-    report, failures = compare_width_profiles(
+    report, failures, checked = compare_width_profiles(
         "Ancho de pala (m) por radio, PS y SS de T01 (láser en la mitad central de la cuerda):",
         profiles, counts, insufficient_fails=False)
     print("\n".join(report))
+    assert checked >= 1, "\n".join(report + ["Ninguna comparación con datos suficientes."])
     assert not failures, "\n".join(report + ["Fuera de tolerancia:"] + failures)
 
 
