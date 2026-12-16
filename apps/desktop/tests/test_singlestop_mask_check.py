@@ -1,6 +1,7 @@
 """Limpieza de la máscara del modelo y comprobación con la geometría de Single Stop (máscaras sintéticas)."""
 from __future__ import annotations
 
+import math
 import threading
 
 import cv2
@@ -10,7 +11,8 @@ import pytest
 from nexus_desktop.domain.reconstruction import load_image
 from nexus_desktop.singlestop import reconstruct as rc
 from nexus_desktop.singlestop.mask_check import (
-    ANCHOR_REACH, MAX_COVERAGE, MAX_TILT_DEG, MIN_COVERAGE, MaskCheck, check_blade_mask, clean_blade_mask,
+    ANCHOR_REACH, MAX_COVERAGE, MAX_TILT_DEG, MIN_COVERAGE, NO_DIRECTION, MaskCheck, check_blade_mask,
+    clean_blade_mask,
 )
 from nexus_desktop.singlestop.reconstruct import reconstruct_single_stop
 from nexus_desktop.singlestop.stitch import rotate_image
@@ -91,9 +93,13 @@ def test_vertical_blade_through_the_centre_is_ok():
 
 def test_blade_tilted_10_degrees_is_ok_and_35_degrees_is_not():
     assert check_blade_mask(band(10.0)).ok
+    assert check_blade_mask(band(10.0, length=1200)).ok
     tilted = check_blade_mask(band(35.0))
     assert not tilted.ok and tilted.reason
-    assert tilted.tilt_deg == pytest.approx(35.0, abs=3.0)
+    # pala que cruza la foto: la línea central es su eje (en una pala corta los extremos la desvían)
+    crossing = check_blade_mask(band(35.0, length=1200))
+    assert not crossing.ok and crossing.reason
+    assert crossing.tilt_deg == pytest.approx(35.0, abs=3.0)
     assert MAX_TILT_DEG == 20.0
 
 
@@ -137,6 +143,64 @@ def test_wide_blade_crossing_the_photo_from_top_to_bottom_is_ok_and_the_same_wit
     square[40:260, 90:310] = 255                                # igual de ancha, sin cruzar la foto
     check = check_blade_mask(square)
     assert not check.ok and check.reason and check.tilt_deg is None
+
+
+def test_wide_vertical_blade_filling_most_of_the_frame_width_is_ok():
+    mask = blank()
+    mask[:, 30:330] = 255                                       # 300 de 360 px de ancho, todo el alto
+    check = check_blade_mask(mask)
+    assert check.ok, check
+    assert check.tilt_deg == pytest.approx(0.0, abs=1.0)
+
+
+def test_wide_blade_leaning_35_degrees_with_its_edges_visible_is_not_ok():
+    shape = (480, 640)
+    centre = ((shape[1] - 1) / 2, (shape[0] - 1) / 2)
+    mask = band(35.0, length=1200, width=200, centre=centre, shape=shape)   # cruza la foto de arriba abajo
+    rows = [np.flatnonzero(r) for r in mask]
+    assert all(r.size and r[0] > 0 and r[-1] < shape[1] - 1 for r in rows)   # los dos bordes a la vista
+    check = check_blade_mask(mask)
+    assert not check.ok and check.reason
+    assert check.tilt_deg == pytest.approx(35.0, abs=3.0)
+
+
+def _left_limited(right_lean_deg: float) -> np.ndarray:
+    """Pala que toca el límite izquierdo en todas las filas; su borde derecho, inclinado `right_lean_deg`."""
+    mask = blank()
+    shift = math.tan(math.radians(right_lean_deg)) * (H - 1) / 2
+    top, bottom = CENTRE[0] + 20 - shift, CENTRE[0] + 20 + shift
+    cv2.fillPoly(mask, [np.round(np.array([(0, 0), (top, 0), (bottom, H - 1), (0, H - 1)])).astype(np.int32)], 255)
+    return mask
+
+
+def test_blade_touching_the_left_limit_is_checked_on_its_right_edge():
+    straight = check_blade_mask(_left_limited(0.0))
+    assert straight.ok, straight
+    assert straight.tilt_deg == pytest.approx(0.0, abs=1.0)
+    leaning = check_blade_mask(_left_limited(30.0))
+    assert not leaning.ok and leaning.reason
+    assert leaning.tilt_deg == pytest.approx(30.0, abs=3.0)
+
+
+def test_region_of_8_rows_has_no_defined_direction():
+    mask = np.zeros((120, 120), np.uint8)
+    mask[56:64, 30:90] = 255                                    # por el centro, 8 filas, 4 % de la foto
+    check = check_blade_mask(mask)
+    assert not check.ok and check.reason == NO_DIRECTION and check.tilt_deg is None
+
+
+def test_blade_filling_the_frame_from_top_to_bottom_with_no_edge_visible_is_ok_without_tilt():
+    _turned, valid = rotate_image(np.zeros((300, 300), np.uint8), 45.0)   # rombo
+    rows = np.flatnonzero(valid.any(axis=1))
+    half = (rows[-1] - rows[0]) / 2
+    filling = valid.copy()                                      # de borde a borde de la zona válida
+    cut = int(0.35 * half)
+    filling[: rows[0] + cut] = 0                                # sin las puntas de arriba y abajo
+    filling[rows[-1] - cut + 1:] = 0
+    check = check_blade_mask(filling, valid)
+    assert check.coverage < MAX_COVERAGE
+    assert check.ok, check
+    assert check.tilt_deg is None
 
 
 def test_coverage_is_measured_on_the_valid_zone_of_the_turned_photo():
