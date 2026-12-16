@@ -565,3 +565,34 @@ def test_standard_sections_save_the_new_fields_empty(tmp_path):
         assert all(p[f] is None for p in s["photos"] for f in AXIS_FIELDS)
     loaded = ready.load_ready(state.wtg.path)
     assert all(s.anchors is None and s.radius_confidence is None for s in loaded.sections)
+
+
+# --- revisión final: la confianza del radio no puede pasar de lo que confirman las anclas (M4) ---
+
+@pytest.mark.parametrize("stored, anchors, expected", [
+    ("high", None, "low"),
+    ("high", (False, False), "low"),
+    ("high", (True, False), "medium"),
+    ("high", (False, True), "medium"),
+    ("high", (True, True), "high"),
+    ("medium", None, "low"),
+    ("medium", (False, False), "low"),
+    ("medium", (True, False), "medium"),
+    ("medium", (True, True), "medium"),       # nunca se sube
+    ("low", (True, True), "low"),
+    (None, (True, True), None),
+])
+def test_radius_confidence_is_capped_by_the_confirmed_anchors(tmp_path, stored, anchors, expected):
+    state = _with_axes(_single_stop_state(tmp_path))
+    ready.save_ready(state)
+
+    def change(d):
+        for section in d["sections"]:
+            section["radius_confidence"] = stored
+            section["anchors"] = None if anchors is None else {
+                "root_row_px": 812.5, "tip_row_px": 10.25, "root_confirmed": anchors[0],
+                "tip_confirmed": anchors[1]}
+
+    rewrite(state.wtg.path, change)
+    loaded = ready.load_ready(state.wtg.path)
+    assert [s.radius_confidence for s in loaded.sections] == [expected] * len(loaded.sections)

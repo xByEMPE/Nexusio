@@ -627,7 +627,8 @@ def test_face_without_axis_geometry_keeps_the_strip_without_axis_fields(tmp_path
 
     monkeypatch.setattr(rc, "photo_axes", none)
     s = run(inspection(wtg, make_face(wtg, "A", "LE")), tmp_path / "out")[0]
-    assert all(p.axis_image_deg is None and p.s_m is None and p.axis_confidence is None for p in s.photos)
+    # sin eje, la medida es poco fiable (revisión final, I1): axis_confidence «low», no None
+    assert all(p.axis_image_deg is None and p.s_m is None and p.axis_confidence == "low" for p in s.photos)
     assert all(p.center_row_px is not None for p in s.photos)
     assert s.radius_confidence == "low"
 
@@ -856,3 +857,48 @@ def test_warnings_use_the_singular_for_one_photo(tmp_path, wtg, monkeypatch):
     assert ("1 foto con la cámara a más de 15° de la perpendicular a la pala: medidas poco fiables en ella"
             in s.warnings)
     assert "Resolución menor de 1 px/mm en 1 foto" in s.warnings
+
+
+# --- revisión final de la rama ------------------------------------------------------------------
+
+def _metres_east(shot: Shot, metres: float) -> None:
+    shot.lon += math.degrees(metres / (EARTH_RADIUS_M * math.cos(math.radians(LAT0))))
+
+
+def test_an_excluded_photo_far_off_does_not_tilt_the_axis_of_the_others(tmp_path, wtg):
+    shots = make_face(wtg, "A", "LE", n=8)
+    _metres_east(shots[2], 150.0)                    # posición errónea: 150 m al este
+    s = run(inspection(wtg, shots), tmp_path / "out", excluded=frozenset({shots[2].path}))[0]
+    others = [p for i, p in enumerate(s.photos) if i != 2]
+    assert [p.axis_image_deg for p in others] == pytest.approx([0.0] * 7, abs=1.0)
+    assert [p.s_m for p in others] == pytest.approx([x.root_m - shots[0].root_m for i, x in enumerate(shots)
+                                                     if i != 2], abs=0.05)
+    assert all(p.axis_confidence == "high" for p in others)
+    assert s.photos[2].axis_confidence == "low"      # medida contra el eje de las demás: 150 m de lado
+    assert s.photos[2].center_row_px is None
+
+
+def test_a_face_whose_axis_fails_gets_low_axis_confidence(tmp_path, wtg, monkeypatch):
+    for error in (rc.NoGeometry("sin eje"), np.linalg.LinAlgError("SVD did not converge")):
+        def fail(shots, root_to_tip, error=error):
+            raise error
+
+        monkeypatch.setattr(rc, "photo_axes", fail)
+        res = run(inspection(wtg, make_face(wtg, "A", "LE") + make_face(wtg, "A", "TE")), tmp_path / "out")
+        assert [(r.blade, r.face) for r in res] == [("A", "LE"), ("A", "TE")]     # no se pierde nada
+        for s in res:
+            assert all(p.axis_image_deg is None and p.s_m is None for p in s.photos)
+            assert all(p.axis_confidence == "low" for p in s.photos)
+            assert s.radius_confidence == "low"
+
+
+def test_reanchor_keeps_the_flight_radius_of_photos_outside_the_strip():
+    s = _synthetic_section()                        # 10 filas por metro, la raíz (s = 0) en la fila 100
+    s.photos[2].center_row_px = None                # excluida de la tira, con una s disparatada
+    s.photos[2].s_m = 500.0
+    s.photos[2].radius_m = 20.0                     # radio del vuelo
+    out = reanchor(s, L, 100.0, 100.0 + 10.0 * L)
+    assert out.radius_confidence == "high"
+    assert out.photos[2].radius_m == 20.0
+    assert [p.radius_m for i, p in enumerate(out.photos) if i != 2] == pytest.approx(
+        [10.0 * k for k in range(6) if k != 2])

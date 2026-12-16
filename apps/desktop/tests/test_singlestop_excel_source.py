@@ -109,3 +109,15 @@ def test_blade_without_a_three_photo_face_does_not_reject(tmp_path):
     rows = _vertical("A") + _vertical("B") + _vertical("C", n=2)
     folder = make_folder(tmp_path, rows)
     assert len(load_excel_folder(folder).shots) == 10
+
+
+def test_non_finite_cells_are_missing_values(tmp_path):
+    rows = [row("A", "LE", "a_image1.jpg", yaw="nan", pitch="inf", dist="-inf", lat=float("nan")),
+            row("A", "LE", "a_image2.jpg", yaw="NaN", roll=" nan "),
+            row("A", "LE", "a_image3.jpg", yaw=150.0)]
+    insp = load_excel_folder(make_folder(tmp_path, rows))
+    first, second, third = insp.face("A", "LE")
+    assert (first.yaw_deg, first.pitch_deg, first.distance_m, first.distance_kind, first.lat) == \
+        (None, None, None, None, None)
+    assert (second.yaw_deg, second.roll_deg) == (None, None)
+    assert third.yaw_deg == 150.0

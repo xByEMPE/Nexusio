@@ -10,7 +10,8 @@ Todas las rutas son relativas a la carpeta WTG (separador «/»), así el archiv
 o renombrar la carpeta. No lleva sesión, proyecto ni turbina del servidor (la máquina elegida al
 importar va en la jornada, `pending.json`) ni credenciales. La escritura es atómica (temporal + reemplazo) y nunca borra datos del técnico.
 Al cargar se valida versión, tipos y que existan las tiras y las fotos; cualquier problema es un
-`ReadyError` con un mensaje en español.
+`ReadyError` con un mensaje en español. La confianza del radio de cada cara se rebaja, si hace
+falta, a lo que permiten sus anclas confirmadas (`_supported_confidence`).
 """
 from __future__ import annotations
 
@@ -290,6 +291,17 @@ def _parse_anchors(value) -> dict | None:
     return {**{k: float(value[k]) for k in ANCHOR_ROWS}, **{k: value[k] for k in ANCHOR_FLAGS}}
 
 
+def _supported_confidence(level: str | None, anchors: dict | None) -> str | None:
+    """La confianza del radio que permiten las anclas confirmadas: con las dos, «high»; con una, como
+    mucho «medium»; sin ninguna (o sin anclas), «low». Solo baja, nunca sube; None se queda en None."""
+    if level is None:
+        return None
+    confirmed = 0 if anchors is None else sum(bool(anchors[k]) for k in ANCHOR_FLAGS)
+    allowed = ("low", "medium", "high")[confirmed]
+    rank = {"low": 0, "medium": 1, "high": 2}
+    return level if rank[level] <= rank[allowed] else allowed
+
+
 def _parse_section(folder: Path, item) -> SectionResult:
     if not (isinstance(item, dict) and item.get("blade") in BLADES and item.get("face") in FACES
             and _is_int(item.get("width_px")) and item["width_px"] > 0
@@ -301,6 +313,7 @@ def _parse_section(folder: Path, item) -> SectionResult:
             and item.get("radius_confidence") in (None, *RADIUS_CONFIDENCES)):
         raise ValueError
     rel = _safe_relative(item.get("strip"))
+    anchors = _parse_anchors(item.get("anchors"))
     return SectionResult(
         blade=item["blade"], face=item["face"], strip_path=folder.joinpath(*rel.parts),
         width_px=item["width_px"], height_px=item["height_px"],
@@ -308,7 +321,7 @@ def _parse_section(folder: Path, item) -> SectionResult:
         photos=[_parse_photo(folder, p) for p in item["photos"]],
         direction=item.get("direction", "unknown"),
         warnings=[str(w) for w in item.get("warnings", [])],
-        radius_confidence=item.get("radius_confidence"), anchors=_parse_anchors(item.get("anchors")))
+        radius_confidence=_supported_confidence(item.get("radius_confidence"), anchors), anchors=anchors)
 
 
 def _named(paths: list[Path]) -> tuple[str, str]:

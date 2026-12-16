@@ -1000,3 +1000,41 @@ def test_scaled_calibration_keeps_rows_outside_the_strip_unclamped():
     assert (out["root_row_px"], out["tip_row_px"]) == (-60, 4500)
     length_mm = abs(out["tip_row_px"] - out["root_row_px"]) * out["mm_per_px"]
     assert length_mm == pytest.approx(60000, rel=0.005)
+
+
+# --- revisión final: del estado a la subida, encadenados (I1) ----------------------------------
+
+@pytest.mark.parametrize("method", ["standard", "single_stop"])
+def test_plan_from_state_to_upload_validates_and_carries_confidences_only_in_single_stop(tmp_path, method):
+    from nexus_desktop.domain.reconstruction import PhotoResult, SectionResult
+    from nexus_desktop.ui.app import AppState
+    from nexus_desktop.ui.screens.upload import build_upload_plan
+
+    root, _plan, client, tus = setup(tmp_path)
+    state = AppState()
+    state.wtg = scan_wtg(root)
+    state.project, state.asset = Project(PROJECT, "Parque", ORG), Asset(ASSET, "WTG 25", "captured")
+    state.blade_length_m = 60.0
+    state.method = method
+    state.sections = []
+    for blade, faces in state.wtg.blades.items():     # como un archivo 0.3.0: sin eje ni confianzas
+        for face, photos in faces.items():
+            strip = make_strip(tmp_path, f"25_{blade}_{face}.jpg")
+            state.sections.append(SectionResult(
+                blade=blade, face=face, strip_path=strip, width_px=20, height_px=200,
+                calibration={"tip_row_px": 10, "root_row_px": 190, "blade_length_m": 60.0,
+                             "mm_per_px": 60000 / 180, "root_at_top": False},
+                photos=[PhotoResult(p, radius_m=10.0 + 5 * i, gsd_mm_px=1.0) for i, p in enumerate(photos)],
+                direction="root_to_tip"))
+    report = run(build_upload_plan(state), client, tus)   # FakeIngest valida cada manifiesto
+    assert report.errors == []
+    ms = manifests(client)
+    assert ms and all(m["inspection"]["method"] == method for m in ms)
+    blades = [c["blade"] for m in ms for c in m["captures"] if c.get("blade")]
+    assert len(blades) == 4                               # las cuatro fotos de pala
+    for b in blades:
+        if method == "single_stop":
+            assert b["radius_confidence"] == "low" and b["axis_confidence"] == "low"
+        else:
+            assert not {"radius_confidence", "axis_confidence"} & set(b)
+        assert not {"axis_image_deg", "axis_view_deg", "focal_px"} & set(b)

@@ -258,13 +258,17 @@ class PhotoAxis:
     side_residual_m: float        # residuo lateral (positivo: a la derecha del eje en la foto con la punta arriba)
 
 
-def photo_axes(shots: list[Shot], root_to_tip: bool) -> list[PhotoAxis]:
+def photo_axes(shots: list[Shot], root_to_tip: bool, fit_mask=None) -> list[PhotoAxis]:
     """Eje de la pala visto desde cada foto, para medir sobre su plano.
 
     El eje es la recta robusta de los puntos mirados (`blade_axis(look_points(shots), …)`), orientada
     de la raíz a la punta; cada foto lo ve con su rumbo, inclinación y alabeo útil. Los residuos son
     la separación del punto mirado respecto a la recta, descompuesta en el plano perpendicular al eje:
     a lo largo del eje óptico (la parte de él perpendicular al eje de la pala) y de lado.
+
+    `fit_mask` (un booleano por foto): la recta se ajusta solo con las fotos marcadas (p. ej. las que
+    están en la tira, sin las excluidas), pero α, φ, `s_m` y los residuos se dan para todas, contra
+    esa recta. Sin él (o todo True), con todas.
 
     Una foto cuya cámara mira a lo largo de la pala no tiene dirección en la foto: α y φ quedan en
     None (conserva `s_m`); toda su separación es lateral (`side_residual_m` = distancia a la recta,
@@ -276,7 +280,14 @@ def photo_axes(shots: list[Shot], root_to_tip: bool) -> list[PhotoAxis]:
     if float(np.median(dists)) <= 0:
         raise NoGeometry("distancia a la pala no válida")
     looks = look_points(shots)
-    point, axis = _oriented_line(looks, root_to_tip)
+    if fit_mask is None:
+        fitted = looks
+    else:
+        mask = np.asarray(fit_mask, dtype=bool)
+        if mask.shape != (len(shots),):
+            raise ValueError("fit_mask debe tener un valor por foto")
+        fitted = looks[mask]
+    point, axis = _oriented_line(fitted, root_to_tip)
     out = []
     for look, yaw, pitch, shot in zip(looks, yaws, pitches, shots):
         rel = look - point

@@ -36,6 +36,7 @@ from nexus_desktop.nexus.projects import (CLOSED_TEXT, DELETING_TEXT, NOT_ALLOWE
                                           InspectionDeleting, InspectionError, InspectionIncomplete,
                                           InspectionLocked, UploadNotAllowed)
 from nexus_desktop.nexus.uploader import PhotoInfo, StripInput, UploadPlan, UploadReport, upload_inspection
+from nexus_desktop.singlestop.model import METHOD_SINGLE_STOP
 from nexus_desktop.storage import pending, project_cache, ready
 from nexus_desktop.storage.local_index import LocalIndex
 from nexus_desktop.ui.screens.base import Screen
@@ -167,12 +168,19 @@ def usable_calibration(calibration: dict | None) -> dict | None:
     return calibration
 
 
-def _photo_axis(photo, section) -> dict | None:
-    """Datos del eje de la pala de una foto Single Stop; None si no hay ninguno (Standard)."""
-    axis = {"axis_image_deg": photo.axis_image_deg, "axis_view_deg": photo.axis_view_deg,
-            "focal_px": photo.focal_px, "radius_confidence": section.radius_confidence,
-            "axis_confidence": photo.axis_confidence}
-    return axis if any(v is not None for v in axis.values()) else None
+def _photo_axis(photo, section, method: str | None) -> dict | None:
+    """Datos del eje de la pala de una foto Single Stop; None en Standard (no se envía nada nuevo).
+
+    En Single Stop toda foto de pala lleva las dos confianzas: sin dato (archivo de la 0.3.0, cara
+    sin eje) van «low», y una foto fuera de la tira (sin `center_row_px`) lleva el radio del vuelo,
+    así que su `radius_confidence` es «low» aunque la cara esté anclada."""
+    if method != METHOD_SINGLE_STOP:
+        return None
+    placed = photo.center_row_px is not None
+    return {"axis_image_deg": photo.axis_image_deg, "axis_view_deg": photo.axis_view_deg,
+            "focal_px": photo.focal_px,
+            "radius_confidence": (section.radius_confidence or "low") if placed else "low",
+            "axis_confidence": photo.axis_confidence or "low"}
 
 
 def build_upload_plan(state) -> UploadPlan:
@@ -189,7 +197,7 @@ def build_upload_plan(state) -> UploadPlan:
         direction = section.direction if section.direction in DIRECTIONS else None
         for photo in section.photos:
             estimated = photo.gsd_mm_px if photo.gsd_estimated else None
-            photo_info[photo.path] = PhotoInfo(photo.radius_m, direction, estimated, _photo_axis(photo, section))
+            photo_info[photo.path] = PhotoInfo(photo.radius_m, direction, estimated, _photo_axis(photo, section, state.method))
     return UploadPlan(folder=state.wtg, project=state.project, asset=state.asset,
                       blade_length_m=state.blade_length_m, strips=strips, photo_info=photo_info,
                       method=state.method)

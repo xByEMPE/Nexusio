@@ -440,11 +440,16 @@ def _face(blade: str, face: str, shots: list[Shot], exif: dict[Path, dict | None
     if root_px < tip_px:
         warn(ROOT_ABOVE.format(code=code), 0.9)
 
-    # eje de la pala por foto (todas las de la cara, también las excluidas de la tira)
+    # eje de la pala por foto: se ajusta con las fotos de la tira (una excluida, p. ej. con la posición
+    # errónea, no lo inclina) y se mide para todas las de la cara, también las excluidas
+    in_fit = set(used)
     try:
-        axes: list[PhotoAxis] | None = photo_axes(located, root_to_tip)
-    except NoGeometry as exc:   # la tira ya está: la cara se queda sin medida sobre el plano de la pala
-        log.warning("Sin eje de la pala por foto en %s (%s)", code, exc)
+        if len(in_fit) == len(shots):   # todas en la tira: igual que sin máscara
+            axes: list[PhotoAxis] | None = photo_axes(located, root_to_tip)
+        else:
+            axes = photo_axes(located, root_to_tip, fit_mask=[i in in_fit for i in range(len(shots))])
+    except (NoGeometry, np.linalg.LinAlgError) as exc:   # la tira ya está: la cara se queda sin medida
+        log.warning("Sin eje de la pala por foto en %s (%s)", code, exc)   # sobre el plano de la pala
         axes = None
     # fila del centro de cada foto en la tira GUARDADA (mismas coordenadas que `calibration`)
     center_rows = {shots[i].path: float(y) * factor for i, (_x, y) in zip(used, strip.centers)}
@@ -460,7 +465,10 @@ def _face(blade: str, face: str, shots: list[Shot], exif: dict[Path, dict | None
     }
 
     photos = _photo_results(shots, roots, exif, widths, focal_mm, sensor_mm, blade_length_m, axes, center_rows)
-    if axes is not None:
+    if axes is None:   # sin eje, el portal mide con la fórmula de siempre: medida poco fiable
+        for photo in photos:
+            photo.axis_confidence = "low"
+    else:
         oblique = sum(1 for a in axes if not _near_perpendicular(a))
         if oblique:
             warn(OBLIQUE.format(n=oblique, noun=_photos_noun(oblique), them="ella" if oblique == 1 else "ellas"),
@@ -556,8 +564,8 @@ def reanchor(section: SectionResult, blade_length_m: float, root_row_px: float |
     """La sección con el radio anclado en la raíz y/o la punta confirmadas sobre la tira guardada.
 
     Las filas se pasan a la coordenada `s` del eje de la pala con las fotos que están en la tira
-    (`row_to_s`) y el radio de cada foto con `s_m` sale de `anchored_radii` (las demás conservan el
-    suyo). La calibración pasa a las filas confirmadas: con las dos, mm/px = longitud / distancia
+    (`row_to_s`) y el radio de cada foto de la tira con `s_m` sale de `anchored_radii` (las demás,
+    también las excluidas de la tira, conservan el del vuelo). La calibración pasa a las filas confirmadas: con las dos, mm/px = longitud / distancia
     entre ellas; con una, la otra fila y la escala salen de la relación fila ↔ s de las fotos. La
     fila deducida no se recorta a la tira (puede ser negativa o pasar de su alto): así siempre
     |punta − raíz| · mm/px = longitud (salvo el redondeo de las filas), y `anchors` lleva el mismo
@@ -593,7 +601,9 @@ def reanchor(section: SectionResult, blade_length_m: float, root_row_px: float |
             raise AnchorError(DERIVED_OUTSIDE.format(line=line, other=other))
         derived_row = float(int(round(derived)))
         root, tip = (root, derived_row) if root_row_px is not None else (derived_row, tip)
-    indices = [k for k, p in enumerate(section.photos) if p.s_m is not None]
+    # solo las fotos colocadas en la tira: una excluida conserva el radio del vuelo (su `s_m` puede
+    # ser disparatada, y el anclaje solo vale para lo que se ve en la tira)
+    indices = [k for k, p in enumerate(section.photos) if p.s_m is not None and p.center_row_px is not None]
     radii, level = anchored_radii([section.photos[k].s_m for k in indices], blade_length_m,
                                   [section.photos[k].radius_m for k in indices], s_root, s_tip)
 

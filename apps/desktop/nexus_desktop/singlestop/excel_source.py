@@ -1,6 +1,7 @@
 """Origen «carpeta con Excel» de Single Stop: fotos de la carpeta + filas del Excel de datos de inspección -> Shot."""
 from __future__ import annotations
 
+import math
 import re
 from pathlib import Path
 
@@ -76,10 +77,12 @@ def _sort_key(path: Path):
 
 
 def _num(v) -> float | None:
+    """Número de una celda; None si está vacía, no es un número o no es finito («nan», «inf»)."""
     try:
-        return None if v is None or v == "" else float(v)
+        x = None if v is None or v == "" else float(v)
     except (TypeError, ValueError):
         return None
+    return x if x is not None and math.isfinite(x) else None
 
 
 def _sample(names: list[str]) -> str:

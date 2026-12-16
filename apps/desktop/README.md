@@ -63,8 +63,9 @@ Datos locales del usuario en `%APPDATA%\NEXUS`: `config.json`, `pending.json` (i
 falla). Junto a las fotos de la carpeta WTG la app deja
 `.ingest_index.json` (ids ya creados y archivos ya subidos), la carpeta
 `<WTG>_img_stitched\` con las tiras, `<WTG>_reconstruction.json` y, al terminar el procesado,
-`<WTG>_inspeccion_lista.json` (versión 2; se sigue leyendo la 1: nombre de la turbina, longitud de pala y, por sección,
-cara, pala, tira, tamaño, calibración en píxeles de la tira original y fotos con radio, GSD y su origen);
+`<WTG>_inspeccion_lista.json` (formato 4; se siguen leyendo los formatos 1 a 3: nombre de la turbina, longitud de pala y, por sección,
+cara, pala, tira, tamaño, calibración en píxeles de la tira original y fotos con radio, GSD y su origen;
+en Single Stop, además, el eje de la pala por foto y el anclaje del radio de cada cara);
 todas las rutas son relativas a la carpeta WTG, así que sobrevive a moverla). Con él «Subir» en
 el Inicio reconstruye la subida aunque se haya cerrado la app; se valida al cargar y, si falta una
 foto o una tira o está dañado, la app lo dice en español sin borrar nada.
@@ -321,11 +322,16 @@ obtuvo su radio:
 - *Radio estimado*: no se confirmó ninguna. El radio sale del recorrido del dron. Al «Terminar», la
   app avisa de cuántas caras tienen el radio estimado; se pueden subir igual.
 
+Una foto excluida de la tira no se ancla: conserva el radio del recorrido del dron y se sube siempre
+como radio estimado (`radius_confidence = "low"`), aunque su cara tenga el radio confirmado.
+
 **Medida poco fiable.** Una cara avisa «N fotos con la cámara a más de 15° de la perpendicular a la
 pala: medidas poco fiables en ellas» cuando hay fotos tomadas de lado (por ejemplo, mientras el dron
 giraba): esas fotos se miden igual, pero se suben con la fiabilidad de su eje baja
-(`axis_confidence`). «Resolución menor de 1 px/mm en N fotos» es solo un aviso en el importador: las
-fotos se miden y se suben igual.
+(`axis_confidence`). Lo mismo las fotos sin eje (una cara en la que no se pudo calcular el eje de la
+pala, o un archivo de la 0.3.0 o anterior): el portal las mide con la fórmula de siempre y se suben
+con la fiabilidad de su eje baja. «Resolución menor de 1 px/mm en N fotos» es solo un aviso en el
+importador: las fotos se miden y se suben igual.
 
 **Cómo se colocan la raíz y la punta.** En la verificación, bajo cada cara, «Ajustar raíz y punta…»
 abre la tira en dos zonas, la de la punta y la de la raíz, a tamaño real:
@@ -341,9 +347,12 @@ otra vez siempre parte de la cara tal como se procesó.
 
 **Archivos «lista para subir».** Esta versión guarda el archivo en el formato 4. **El importador
 0.3.0 o anterior no puede abrir un archivo hecho con esta versión.** Un archivo hecho con 0.3.0 o
-anterior sí se abre, pero sus caras no traen el eje por foto: se suben con «radio estimado» y no se
-pueden ajustar («Ajustar raíz y punta…» queda desactivado). Para ajustarlas hay que volver a
-procesar la inspección.
+anterior sí se abre, pero sus caras no traen el eje por foto: se suben con «radio estimado» y la
+medida poco fiable (`radius_confidence` y `axis_confidence` en «low»), y no se pueden ajustar
+(«Ajustar raíz y punta…» queda desactivado). Para ajustarlas hay que volver a procesar la
+inspección. Al abrir cualquier archivo, si una cara dice tener más confianza en el radio de la que
+permiten sus líneas confirmadas (las dos, «confirmado»; una, «con una referencia»; ninguna,
+«estimado»), se rebaja a esa.
 
 **Comprobación con T01** (pruebas lentas de `tests/test_singlestop_t01.py`, sin confirmar raíz ni
 punta):
@@ -502,7 +511,7 @@ la respuesta íntegra para afinarla. No se ha probado contra Hermes real.
   ese plano, el ancho sale algo corto (como en Standard).
 - **Single Stop: archivos de versiones anteriores.** Un archivo «lista para subir» de la versión
   0.4.0 (formato 4) no se abre con el importador 0.3.0 o anterior. Las caras de un archivo anterior
-  se suben con «radio estimado» y no se pueden ajustar sin volver a procesar.
+  se suben con «radio estimado» y la medida poco fiable, y no se pueden ajustar sin volver a procesar.
 - **Paso entre fotos al coser sin láser.** El cosedor usa 4,5 m de distancia por defecto cuando la
   foto no tiene láser; en la punta eso da un error medio de −9,4 % en el paso entre fotos (medición puntual de la investigación). No se ha
   cambiado (mejora posible aparte: usar el GSD estimado).
@@ -516,6 +525,8 @@ la respuesta íntegra para afinarla. No se ha probado contra Hermes real.
   cierra antes de procesar, hay que volver a marcar. Lo ya subido sí se conserva (índice local) y
   la subida se reanuda sin duplicar.
 - **La app escribe dentro de la carpeta WTG**: `<WTG>_img_stitched\` (las tiras),
-  `<WTG>_reconstruction.json` (radios, GSD, calibración y cuerda), `<WTG>_inspeccion_lista.json`
-  (lo necesario para subir más tarde) y `.ingest_index.json`. Nunca
+  `<WTG>_reconstruction.json` (radios, GSD, calibración y cuerda tal como se procesaron: en Single
+  Stop no cambia al confirmar la raíz y la punta, y la app no lo vuelve a leer),
+  `<WTG>_inspeccion_lista.json` (lo necesario para subir más tarde, con el radio anclado) y
+  `.ingest_index.json`. Nunca
   borra fotos; reprocesar sobrescribe las tiras y el JSON.

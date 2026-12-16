@@ -948,12 +948,16 @@ def test_build_upload_plan_carries_method_and_axis_for_single_stop(app):
     section.radius_confidence = "medium"
     p0, p1 = section.photos[0], section.photos[1]
     p0.axis_image_deg, p0.axis_view_deg, p0.focal_px, p0.axis_confidence = 3.0, 85.0, 3600.0, "high"
+    p0.center_row_px = 450.0   # colocada en la tira (revisión final, M2: sin fila, el radio va «low»)
     plan = build_upload_plan(state)
     assert plan.method == "single_stop"
     assert plan.photo_info[p0.path].axis == {"axis_image_deg": 3.0, "axis_view_deg": 85.0, "focal_px": 3600.0,
                                              "radius_confidence": "medium", "axis_confidence": "high"}
     assert plan.photo_info[p1.path].axis["axis_image_deg"] is None  # el constructor omite lo que falta
-    assert plan.photo_info[state.sections[1].photos[0].path].axis is None  # sección sin datos
+    # sección sin datos (revisión final, I1): en Single Stop las dos confianzas van siempre, «low»
+    assert plan.photo_info[state.sections[1].photos[0].path].axis == {
+        "axis_image_deg": None, "axis_view_deg": None, "focal_px": None,
+        "radius_confidence": "low", "axis_confidence": "low"}
 
 
 def test_build_upload_plan_standard_has_method_standard_and_no_axis(app):
@@ -962,3 +966,57 @@ def test_build_upload_plan_standard_has_method_standard_and_no_axis(app):
     plan = build_upload_plan(state)
     assert plan.method == "standard"
     assert all(i.axis is None for i in plan.photo_info.values())
+
+
+# --- revisión final: en Single Stop toda foto de pala lleva las dos confianzas (I1, M2) ---------
+
+CONFIDENCE_KEYS = {"radius_confidence", "axis_confidence"}
+
+
+def test_single_stop_section_from_an_old_file_uploads_low_confidences(app):
+    from nexus_desktop.nexus.builder import build_capture
+    from nexus_desktop.singlestop.model import METHOD_SINGLE_STOP
+    state = app.state
+    state.sections = make_sections(state.wtg)       # como un archivo 0.3.0: sin eje ni confianzas
+    state.method = METHOD_SINGLE_STOP
+    assert all(s.radius_confidence is None for s in state.sections)
+    plan = build_upload_plan(state)
+    infos = list(plan.photo_info.values())
+    assert infos and all(i.axis["radius_confidence"] == "low" and i.axis["axis_confidence"] == "low"
+                         for i in infos)
+    # la captura que sale de ahí lleva las dos
+    photo, info = next(iter(plan.photo_info.items()))
+    deriv = type("D", (), {"width_px": 64, "height_px": 48})()
+    cap = build_capture(photo, "A", "LE", 0, {}, "0" * 64, "55555555-5555-4555-8555-555555555555",
+                        "orgs/x/", deriv, info.radius_m, info.direction, None, info.axis)
+    assert {k: cap["blade"][k] for k in CONFIDENCE_KEYS} == {"radius_confidence": "low", "axis_confidence": "low"}
+    assert not {"axis_image_deg", "axis_view_deg", "focal_px"} & set(cap["blade"])
+    # el manifiesto completo contra el esquema: tests/test_uploader.py (plan -> subida encadenados)
+
+
+def test_photo_outside_the_strip_uploads_low_radius_confidence_whatever_the_face(app):
+    from nexus_desktop.singlestop.model import METHOD_SINGLE_STOP
+    state = app.state
+    state.sections = make_sections(state.wtg)
+    state.method = METHOD_SINGLE_STOP
+    section = state.sections[0]
+    section.radius_confidence = "high"
+    for k, p in enumerate(section.photos):
+        p.axis_image_deg, p.axis_view_deg, p.focal_px, p.axis_confidence = 2.0, 88.0, 3600.0, "high"
+        p.s_m, p.center_row_px = 5.0 * k, 800.0 - 100.0 * k
+    section.photos[1].center_row_px = None          # excluida de la tira
+    plan = build_upload_plan(state)
+    axis = [plan.photo_info[p.path].axis for p in section.photos]
+    assert axis[1]["radius_confidence"] == "low" and axis[1]["axis_confidence"] == "high"
+    assert [a["radius_confidence"] for k, a in enumerate(axis) if k != 1] == ["high"] * (len(axis) - 1)
+
+
+def test_standard_plan_carries_no_confidence_even_with_section_values(app):
+    state = app.state
+    state.sections = make_sections(state.wtg)
+    state.sections[0].radius_confidence = "high"     # no debería pasar en Standard; aun así no se envía
+    state.sections[0].photos[0].axis_confidence = "low"
+    plan = build_upload_plan(state)
+    assert plan.method == "standard"
+    assert all(i.axis is None or not CONFIDENCE_KEYS & {k for k, v in i.axis.items() if v is not None}
+               for i in plan.photo_info.values())

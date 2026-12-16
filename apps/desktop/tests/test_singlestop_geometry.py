@@ -369,3 +369,31 @@ def test_one_photo_off_the_line_barely_moves_the_axis(kind):
         assert out.depth_residual_m == pytest.approx(5.0, abs=0.05)
         assert out.side_residual_m == pytest.approx(0.0, abs=0.05)
 
+
+
+# --- revisión final: el eje se ajusta solo con las fotos de la tira (M1) ----------------------
+
+def test_the_axis_is_fitted_only_with_the_photos_in_the_strip():
+    shots = _along(24, 80.0 / 23)                    # 24 fotos a lo largo de 80 m de pala vertical
+    shots[5].lon += 150.0 / M_PER_DEG_LON            # una foto 150 m al este (excluida de la tira)
+    fit = [i != 5 for i in range(24)]
+    axes = photo_axes(shots, True, fit_mask=fit)
+    others = [a for i, a in enumerate(axes) if i != 5]
+    assert [a.axis_image_deg for a in others] == pytest.approx([0.0] * 23, abs=1.0)
+    s = [a.s_m for a in others]
+    assert max(s) - min(s) == pytest.approx(80.0, abs=0.5)
+    # la foto excluida también lleva sus valores, medidos contra ese eje
+    assert axes[5].axis_image_deg == pytest.approx(0.0, abs=1.0)
+    assert axes[5].side_residual_m == pytest.approx(150.0, abs=0.5)
+    assert axes[5].s_m == pytest.approx(5 * 80.0 / 23, abs=0.5)
+    # sin máscara, todas cuentan (comportamiento de siempre): esa foto inclina el eje
+    plain = photo_axes(shots, True)
+    assert abs(plain[0].axis_image_deg) > 45
+    assert [(a.axis_image_deg, a.s_m) for a in photo_axes(shots, True, fit_mask=[True] * 24)] == \
+        [(a.axis_image_deg, a.s_m) for a in plain]
+
+
+def test_the_fit_mask_needs_two_photos():
+    shots = _along(6, 3.0)
+    with pytest.raises(NoGeometry):
+        photo_axes(shots, True, fit_mask=[True, False, False, False, False, False])
