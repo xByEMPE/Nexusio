@@ -113,14 +113,14 @@ describe("reportHash", () => {
     expect(reportHash(ss, "es", 0)).not.toBe(reportHash(a, "es", 0));
   });
 
-  it("la plantilla es la versión 3 y la huella cambia con la versión", () => {
-    expect(REPORT_TEMPLATE_VERSION).toBe(3);
+  it("la plantilla es la versión 4 y la huella cambia con la versión", () => {
+    expect(REPORT_TEMPLATE_VERSION).toBe(4);
     const a = makeRaw();
     const withVersion = (v: number) =>
       createHash("sha256")
         .update(canonicalJson({ v, lang: "es", raw: { ...a, translations: {} }, untranslatedCount: 0 }))
         .digest("hex");
-    expect(reportHash(a, "es", 0)).toBe(withVersion(3));
-    expect(reportHash(a, "es", 0)).not.toBe(withVersion(2));
+    expect(reportHash(a, "es", 0)).toBe(withVersion(4));
+    expect(reportHash(a, "es", 0)).not.toBe(withVersion(3));
   });
 });

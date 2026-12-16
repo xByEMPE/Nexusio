@@ -4,11 +4,15 @@ import { createLogger } from "@/lib/observability/logger";
 import { noteHash, reportHash } from "@/lib/reports/hash";
 import { buildReportModel } from "@/lib/reports/model";
 import { renderReportPdf } from "@/lib/reports/pdf/render";
-import type { RawFinding, RawMosaic, ReportFormat, ReportLanguage, ReportModel, ReportRaw } from "@/lib/reports/types";
+import type {
+  RawFinding, RawMosaic, ReportFormat, ReportLanguage, ReportModel, ReportRaw, XlsxCrops,
+} from "@/lib/reports/types";
 import { renderReportXlsx } from "@/lib/reports/xlsx";
 import { SITE } from "@/lib/seo";
 import type { Database } from "@/services/supabase/database.types";
-import { buildReportImages, mediaSource, type BuildImagesOptions, type BuiltImages } from "./build-images";
+import {
+  buildReportCrops, buildReportImages, mediaSource, type BuildImagesOptions, type BuiltCrops, type BuiltImages,
+} from "./build-images";
 import { deeplFromEnv, type Translator } from "./deepl";
 import type { ImageSource } from "./images";
 import { createLimiter, maxConcurrentFromEnv, type Limiter } from "./limiter";
@@ -100,6 +104,13 @@ export type ReportDeps = {
     mosaics?: RawMosaic[],
     opts?: BuildImagesOptions,
   ) => Promise<BuiltImages>;
+  /** Recortes de los daños para la columna «Foto» del Excel. */
+  buildCrops: (
+    model: ReportModel,
+    src: ImageSource,
+    mosaics?: RawMosaic[],
+    opts?: BuildImagesOptions,
+  ) => Promise<BuiltCrops>;
   /** Por defecto `loadReportRaw` (inyectable en pruebas). */
   loadRaw?: (db: SupabaseClient<Database>, inspectionId: string) => Promise<ReportRaw | null>;
   /** Por defecto `setTimeout` (inyectable en pruebas). */
@@ -351,9 +362,7 @@ export async function getReport(input: ReportInput, deps: ReportDeps): Promise<R
   if (hit && row) return result(hit, row.id);
 
   const generate = async (): Promise<ReportResult> => {
-    // El Excel (sin imágenes, barato) no espera detrás de un PDF largo: sin hueco del proceso, con los mismos
-    // candados en memoria (`inflight`) y en BD.
-    if (format !== "pdf") return generateLocked(() => {});
+    // PDF y Excel pasan por la misma cola: el Excel también descarga fotos y mosaicos (el recorte de cada daño).
     // Hueco del proceso ANTES de la fila, el candado y el plazo de 90 s: la espera en cola no consume el plazo
     // ni retiene el candado de BD. Se suelta cuando termina el trabajo real (no al vencer el plazo).
     const release = await limiter.acquire(queueMs);
@@ -414,7 +423,18 @@ export async function getReport(input: ReportInput, deps: ReportDeps): Promise<R
           if (expired()) throw new TimeoutError("Generación del reporte", budgetMs);
           out = await deps.render.pdf(model, images);
         } else {
-          out = await deps.render.xlsx(model);
+          const built = await deps.buildCrops(model, deps.media, raw.mosaics, { signal: budget.signal });
+          missing = built.missing;
+          if (expired()) throw new TimeoutError("Generación del reporte", budgetMs);
+          // Al Excel: el recorte de cada daño que lo tiene y null en los que fallaron («Imagen no disponible»); un
+          // daño sin foto que mostrar (sin región, mosaico DZI) no va en el mapa y su celda queda vacía.
+          const failed = new Set(built.failed);
+          const crops: XlsxCrops = {};
+          for (const [id, crop] of Object.entries(built.crops)) {
+            if (crop) crops[id] = crop;
+            else if (failed.has(id)) crops[id] = null;
+          }
+          out = await deps.render.xlsx(model, crops);
         }
         // Vencido el plazo el candado ya se liberó: no se sube nada (otro proceso puede estar generando).
         if (expired()) throw new TimeoutError("Generación del reporte", budgetMs);
@@ -543,5 +563,6 @@ export function reportDeps(service: SupabaseClient<Database>): ReportDeps {
     now: () => new Date(),
     render: { pdf: renderReportPdf, xlsx: renderReportXlsx },
     buildImages: buildReportImages,
+    buildCrops: buildReportCrops,
   };
 }

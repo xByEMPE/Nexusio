@@ -4,8 +4,8 @@ import type { Database } from "@/services/supabase/database.types";
 import { reportHash } from "@/lib/reports/hash";
 import { renderReportPdf } from "@/lib/reports/pdf/render";
 import type { ReportImages } from "@/lib/reports/pdf/types";
-import type { RawFinding, ReportModel, ReportRaw } from "@/lib/reports/types";
-import { buildReportImages, mediaSource, type BuiltImages } from "./build-images";
+import type { RawFinding, ReportModel, ReportRaw, XlsxCrops } from "@/lib/reports/types";
+import { buildReportCrops, buildReportImages, mediaSource, type BuiltCrops, type BuiltImages } from "./build-images";
 import type { Translator } from "./deepl";
 import {
   GENERATION_BUDGET_MS,
@@ -187,6 +187,8 @@ const pathOf = (hash: string, inspection = "i1", lang = "es", format = "pdf") =>
 const PDF_PATH = `${prefixOf(hashOf(raw(), "es", 0))}0000abcd.pdf`;
 const tick = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const IMAGES: BuiltImages = { cover: null, logo: Buffer.from("logo"), damages: {}, strips: {}, missing: 0 };
+const CROP = { data: Buffer.from("jpeg"), width: 480, height: 360 };
+const CROPS: BuiltCrops = { crops: { f1: CROP }, failed: [], missing: 0 };
 
 function setup(opts: { raw?: ReportRaw | null; db?: ReturnType<typeof fakeDb>; storage?: ReturnType<typeof fakeStorage>; translator?: Translator | null } = {}) {
   const db = opts.db ?? fakeDb();
@@ -200,11 +202,12 @@ function setup(opts: { raw?: ReportRaw | null; db?: ReturnType<typeof fakeDb>; s
     models.push(model);
     return Buffer.from(`PDF-${++n}`);
   });
-  const xlsx = vi.fn(async (model: ReportModel) => {
+  const xlsx = vi.fn(async (model: ReportModel, _crops?: XlsxCrops) => {
     models.push(model);
     return Buffer.from(`XLSX-${++n}`);
   });
   const buildImages = vi.fn(async (): Promise<BuiltImages> => IMAGES);
+  const buildCrops = vi.fn(async (..._args: Parameters<ReportDeps["buildCrops"]>): Promise<BuiltCrops> => CROPS);
   const sleep = vi.fn(async () => {});
   const deps: ReportDeps = {
     db: db.db,
@@ -215,6 +218,7 @@ function setup(opts: { raw?: ReportRaw | null; db?: ReturnType<typeof fakeDb>; s
     now: () => clock,
     render: { pdf: pdf as unknown as ReportDeps["render"]["pdf"], xlsx },
     buildImages,
+    buildCrops,
     // Cada inspección pedida recibe los mismos datos con su propio id.
     loadRaw: async (_db, id) => (current ? { ...structuredClone(current), inspection: { ...current.inspection, id } } : null),
     sleep,
@@ -224,7 +228,7 @@ function setup(opts: { raw?: ReportRaw | null; db?: ReturnType<typeof fakeDb>; s
     nonce: () => (++runs).toString(16).padStart(8, "0"),
   };
   return {
-    db, storage, deps, pdf, xlsx, buildImages, sleep, models,
+    db, storage, deps, pdf, xlsx, buildImages, buildCrops, sleep, models,
     setRaw: (r: ReportRaw | null) => (current = r),
     setNow: (d: Date) => (clock = d),
   };
@@ -401,15 +405,59 @@ describe("getReport", () => {
     expect(out.file.toString()).toBe("PDF-2");
   });
 
-  it("xlsx: usa renderReportXlsx sin imágenes y guarda .xlsx con su tipo", async () => {
+  it("xlsx: construye solo los recortes, se los pasa a renderReportXlsx y guarda .xlsx con su tipo", async () => {
     const s = setup();
     const out = await getReport(input({ format: "xlsx" }), s.deps);
     expect(s.xlsx).toHaveBeenCalledTimes(1);
     expect(s.pdf).not.toHaveBeenCalled();
     expect(s.buildImages).not.toHaveBeenCalled();
+    expect(s.buildCrops).toHaveBeenCalledTimes(1);
+    expect(s.buildCrops.mock.calls[0]![3]?.signal).toBeInstanceOf(AbortSignal);
+    expect(s.xlsx.mock.calls[0]![1]).toEqual({ f1: CROP });
+    expect(s.db.report()).toMatchObject({ missing_images: 0 });
     expect(out.contentType).toBe("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     expect(out.filename).toMatch(/^Reporte_PARQUEX-T01-[0-9A-F]{6}_ES\.xlsx$/);
     expect(s.storage.uploads[0]).toMatchObject({ path: pathOf(out.dataHash, "i1", "es", "xlsx") });
+  });
+
+  it("xlsx: al Excel le llegan los recortes hechos, null los que fallaron y nada de los daños sin foto", async () => {
+    const s = setup({ raw: raw({ findings: [finding({ id: "f1" }), finding({ id: "f2" }), finding({ id: "f3", region: null })] }) });
+    s.buildCrops.mockResolvedValueOnce({ crops: { f1: CROP, f2: null, f3: null }, failed: ["f2"], missing: 1 });
+    await getReport(input({ format: "xlsx" }), s.deps);
+    const crops = s.xlsx.mock.calls[0]![1]!;
+    expect(crops).toEqual({ f1: CROP, f2: null });
+    expect("f3" in crops).toBe(false);
+  });
+
+  it("xlsx: con fotos fallidas el guardado sirve antes de 15 min y se regenera después", async () => {
+    const s = setup();
+    s.buildCrops.mockResolvedValueOnce({ crops: { f1: null }, failed: ["f1"], missing: 1 });
+    await getReport(input({ format: "xlsx" }), s.deps);
+    expect(s.db.report()).toMatchObject({ missing_images: 1 });
+    s.setNow(new Date(T0.getTime() + 10 * 60_000));
+    expect((await getReport(input({ format: "xlsx" }), s.deps)).file.toString()).toBe("XLSX-1");
+    s.setNow(new Date(T0.getTime() + 16 * 60_000));
+    expect((await getReport(input({ format: "xlsx" }), s.deps)).file.toString()).toBe("XLSX-2");
+    expect(s.db.report()).toMatchObject({ missing_images: 0 });
+  });
+
+  it("xlsx: vencido el plazo durante los recortes no se renderiza ni se sube nada", async () => {
+    const s = setup();
+    const media = vi.fn((_p: string) => new Promise<Buffer | null>((r) => setTimeout(() => r(null), 300)));
+    await expect(
+      getReport(input({ format: "xlsx" }), { ...s.deps, media, buildCrops: buildReportCrops, timeouts: { generationMs: 30 } }),
+    ).rejects.toBeInstanceOf(TimeoutError);
+    await tick(20);
+    expect(s.xlsx).not.toHaveBeenCalled();
+    expect(s.storage.uploads).toHaveLength(0);
+  });
+
+  it("xlsx: una foto que no baja no impide el Excel (sale con «no disponible» y queda anotada)", async () => {
+    const s = setup();
+    const out = await getReport(input({ format: "xlsx" }), { ...s.deps, media: async () => null, buildCrops: buildReportCrops });
+    expect(out.file.toString()).toBe("XLSX-1");
+    expect(s.xlsx.mock.calls[0]![1]).toEqual({ f1: null });
+    expect(s.db.report()).toMatchObject({ missing_images: 1 });
   });
 
   it("SITE_URL con diagonales al final: el enlace nunca lleva //r/dano", async () => {
@@ -950,7 +998,7 @@ describe("getReport", () => {
       expect(out.file.toString()).toBe("PDF-1");
     });
 
-    it("el Excel no usa el hueco de generación: se genera mientras un PDF lo ocupa", async () => {
+    it("el Excel (ya con fotos) espera su turno en la cola del PDF", async () => {
       const s = setup();
       const gate = deferred();
       s.pdf.mockImplementationOnce(async () => {
@@ -959,12 +1007,20 @@ describe("getReport", () => {
       });
       const slow = getReport(input({ inspectionId: "i1" }), s.deps);
       await tick(10);
-      const x = await getReport(input({ inspectionId: "i2", format: "xlsx" }), { ...s.deps, timeouts: { queueMs: 10 } });
-      expect(x.contentType).toMatch(/spreadsheetml/);
-      expect(s.storage.uploads.map((u) => u.path)).toEqual([pathOf(x.dataHash, "i2", "es", "xlsx")]);
-      expect(s.db.tables.inspection_reports.find((r) => r.inspection_id === "i2")).toMatchObject({ generating_since: null, data_hash: x.dataHash });
+      // Con la cola ocupada y poca espera: ocupado, sin tocar nada.
+      await expect(
+        getReport(input({ inspectionId: "i2", format: "xlsx" }), { ...s.deps, timeouts: { queueMs: 10 } }),
+      ).rejects.toBeInstanceOf(ReportBusy);
+      expect(s.buildCrops).not.toHaveBeenCalled();
+      // Con espera suficiente se genera en cuanto el PDF suelta el hueco.
+      const waiting = getReport(input({ inspectionId: "i2", format: "xlsx" }), s.deps);
+      await tick(10);
+      expect(s.xlsx).not.toHaveBeenCalled();
       gate.resolve();
       expect((await slow).file.toString()).toBe("PDF-lento");
+      const x = await waiting;
+      expect(x.contentType).toMatch(/spreadsheetml/);
+      expect(s.db.tables.inspection_reports.find((r) => r.inspection_id === "i2")).toMatchObject({ generating_since: null, data_hash: x.dataHash });
     });
 
     it("un reporte guardado se entrega sin pasar por la cola", async () => {
