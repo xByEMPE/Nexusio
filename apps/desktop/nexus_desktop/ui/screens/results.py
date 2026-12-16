@@ -285,6 +285,15 @@ class FaceOptions:
 _restitched: dict[tuple[str, str], tuple[SectionResult, FaceOptions]] = {}
 
 
+def carry_options(old: SectionResult, new: SectionResult) -> None:
+    """`new` reemplaza a `old` con la misma tira (p. ej. el radio anclado en verificación): si se
+    recuerda con qué opciones se unió `old`, pasan a `new`."""
+    key = (old.blade, old.face)
+    record = _restitched.get(key)
+    if record is not None and record[0] is old:
+        _restitched[key] = (new, record[1])
+
+
 def _current_options(sections: list) -> dict[tuple[str, str], FaceOptions]:
     current = {(s.blade, s.face): s for s in sections}
     for key, (section, _options) in list(_restitched.items()):

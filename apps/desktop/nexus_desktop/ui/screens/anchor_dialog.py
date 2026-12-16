@@ -10,6 +10,12 @@ Las líneas parten de las anclas de la sección (`anchors`; sin ellas, de la cal
 no está confirmada y hay modelo, parte de la propuesta del modelo (`propose_tip_row`). Una línea
 deducida que cae fuera de la tira (con una sola referencia confirmada) no se muestra.
 
+Confirmar es un acto del técnico sobre una línea que ve: solo cuenta una línea colocada con un clic en
+esta ventana o confirmada en una sesión anterior (`anchors`). Las estimadas con el vuelo, deducidas de
+la otra o propuestas por el modelo se dibujan discontinuas; «Usar esta línea» la da por colocada, y
+solo se puede si está dentro de la imagen (no en el relleno negro) y a la vista al abrir. Colocar una
+línea nunca hace confirmable la otra (una deducida sigue deducida).
+
 Resultado (`result`, también pasado a `on_close`): `(fila_raíz | None, fila_punta | None)` en píxeles
 de la tira guardada, o None si se cancela. La ventana no comprueba que las filas cuadren con la
 longitud: eso lo hace `reanchor` al aceptar. Las imágenes Tk se sueltan al cerrar (`destroy`), en el
@@ -37,12 +43,16 @@ log = logging.getLogger(__name__)
 
 TITLE = "Raíz y punta de la pala"
 INTRO = ("Pala {blade}, cara {face} (longitud {length} m). Haz clic en cada imagen para colocar la "
-         "línea: la punta donde termina la pala y la raíz donde empieza. Con las dos confirmadas el "
-         "radio queda confirmado; con una, anclado en esa.")
+         "línea: la punta donde termina la pala y la raíz donde empieza. Una línea discontinua es solo "
+         "una propuesta: colócala con un clic o, si es buena, pulsa «Usar esta línea». Con las dos "
+         "confirmadas el radio queda confirmado; con una, anclado en esa.")
 CONFIRM_BOTH = "Confirmar raíz y punta"
 CONFIRM_ROOT = "Confirmar solo la raíz"
 CONFIRM_TIP = "Confirmar solo la punta"
 CANCEL = "Cancelar"
+USE_LINE = "Usar esta línea"
+CONFIRMABLE = ("placed", "confirmed")   # orígenes que el técnico ha visto y aceptado
+DASH = (6, 4)                           # línea sin aceptar: estimada, deducida o del modelo
 LINE_NAMES = {"tip": "Punta", "root": "Raíz"}
 NOT_PLACED = "Sin colocar: haz clic en la imagen."
 ORIGINS = {"confirmed": "confirmada", "estimated": "estimada con el vuelo", "derived": "deducida de la otra línea",
@@ -101,7 +111,10 @@ class AnchorDialog(tk.Toplevel):
         self.zones: dict[str, tuple[int, int]] = {}
         self._images: dict[str, ImageTk.PhotoImage] = {}
         self._widths: dict[str, int] = {}
+        self._view_top: dict[str, float] = {}   # primera fila de la zona a la vista al abrir
+        self.use_buttons: dict[str, ttk.Button] = {}
         self.origins: dict[str, str] = {}
+        self.content: tuple[int, int] | None = None
 
         root, tip, root_ok, tip_ok = _start_rows(section)
         if root is not None and tip is not None:
@@ -152,7 +165,7 @@ class AnchorDialog(tk.Toplevel):
         panels.pack(fill="both", expand=True, pady=(16, 0))
         if self.readable:
             half = max(MIN_ZONE_PX, ZONE_PHOTOS * photo_height_px(section)) / 2
-            content = content_rows(strip)
+            content = self.content = content_rows(strip)
             for col, line in enumerate(("tip", "root")):
                 self.zones[line] = self._zone(line, half, content)
                 self._build_panel(panels, col, line, strip, content)
@@ -207,6 +220,8 @@ class AnchorDialog(tk.Toplevel):
                   font=font(11, "bold")).pack(side="left")
         self.row_labels[line] = ttk.Label(head, text="", style="Panel.Muted.TLabel")
         self.row_labels[line].pack(side="left", padx=(8, 0))
+        self.use_buttons[line] = ttk.Button(head, text=USE_LINE, command=lambda l=line: self.use_line(l))
+        self.use_buttons[line].pack(side="right")
 
         top, bottom = self.zones[line]
         crop = strip[top:bottom, :, :3]
@@ -237,8 +252,11 @@ class AnchorDialog(tk.Toplevel):
         if content is not None:
             focus = min(max(focus, content[0]), content[1])
         center = focus - top
+        view_top = 0.0
         if image.height > CANVAS_H:
-            canvas.yview_moveto(max(0.0, (center - CANVAS_H / 2) / image.height))
+            view_top = min(max(0.0, center - CANVAS_H / 2), image.height - CANVAS_H)
+            canvas.yview_moveto(view_top / image.height)
+        self._view_top[line] = view_top
         if image.width > CANVAS_W:
             canvas.xview_moveto(max(0.0, (image.width - CANVAS_W) / 2 / image.width))
 
@@ -260,6 +278,26 @@ class AnchorDialog(tk.Toplevel):
         mark = canvas_to_image(canvas.canvasx(event.x), canvas.canvasy(event.y), 1.0, 0, -top)
         self.set_row(line, min(max(mark.y, top), bottom - 1), origin="placed")
 
+    def confirmable(self, line: str) -> bool:
+        """La línea existe y el técnico la ha colocado aquí o la confirmó en una sesión anterior."""
+        return self.readable and getattr(self, f"{line}_row") is not None and self.origins[line] in CONFIRMABLE
+
+    def can_use(self, line: str) -> bool:
+        """«Usar esta línea»: línea aún sin aceptar, dentro de la imagen (no en el relleno negro) y a la
+        vista en su panel al abrir la ventana."""
+        row = getattr(self, f"{line}_row")
+        if not self.readable or row is None or self.origins[line] in CONFIRMABLE or self.content is None:
+            return False
+        if line not in self.zones or not self.content[0] <= row <= self.content[1]:
+            return False
+        y = row - self.zones[line][0]
+        return self._view_top[line] <= y <= self._view_top[line] + CANVAS_H
+
+    def use_line(self, line: str) -> None:
+        """Da por colocada la línea que se ve (estimada, deducida o propuesta por el modelo)."""
+        if self.can_use(line):
+            self.set_row(line, getattr(self, f"{line}_row"), origin="placed")
+
     def set_row(self, line: str, row: float, origin: str = "placed") -> None:
         """Coloca la línea `line` («root» o «tip») en la fila `row`, limitada a la tira."""
         row = min(max(float(row), 0.0), float(self.height_px - 1))
@@ -278,8 +316,9 @@ class AnchorDialog(tk.Toplevel):
                     continue
                 y = row - top
                 tags = ("line", f"{other}_line")
-                canvas.create_line(0, y, width, y, fill=SHADOW, width=4, tags=tags)
-                canvas.create_line(0, y, width, y, fill=LINE_COLORS[other], width=2, tags=tags)
+                dash = () if self.origins[other] in CONFIRMABLE else DASH
+                canvas.create_line(0, y, width, y, fill=SHADOW, width=4, dash=dash, tags=tags)
+                canvas.create_line(0, y, width, y, fill=LINE_COLORS[other], width=2, dash=dash, tags=tags)
 
     def _update(self) -> None:
         self._draw()
@@ -287,22 +326,21 @@ class AnchorDialog(tk.Toplevel):
             row = getattr(self, f"{line}_row")
             label.configure(text=NOT_PLACED if row is None
                             else f"fila {round(row)} · {ORIGINS[self.origins[line]]}")
-        ok_root = self.readable and self.root_row is not None
-        ok_tip = self.readable and self.tip_row is not None
+        ok_root, ok_tip = self.confirmable("root"), self.confirmable("tip")
         for button, ok in ((self.confirm_both_button, ok_root and ok_tip), (self.confirm_root_button, ok_root),
                            (self.confirm_tip_button, ok_tip)):
             button.state(["!disabled"] if ok else ["disabled"])
+        for line, button in self.use_buttons.items():
+            button.state(["!disabled"] if self.can_use(line) else ["disabled"])
 
     # --- cerrar ---
 
     def _confirm(self, which: str) -> None:
         """«both», «root» o «tip»: devuelve las filas confirmadas (la otra, None)."""
-        root = self.root_row if which in ("both", "root") else None
-        tip = self.tip_row if which in ("both", "tip") else None
-        if not self.readable or (which in ("both", "root") and root is None) or \
-                (which in ("both", "tip") and tip is None):
+        wants_root, wants_tip = which in ("both", "root"), which in ("both", "tip")
+        if (wants_root and not self.confirmable("root")) or (wants_tip and not self.confirmable("tip")):
             return
-        self._close((root, tip))
+        self._close((self.root_row if wants_root else None, self.tip_row if wants_tip else None))
 
     def _cancel(self) -> None:
         self._close(None)

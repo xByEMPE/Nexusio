@@ -32,11 +32,10 @@ from nexus_desktop.singlestop.anchor import AnchorError
 from nexus_desktop.singlestop.model import METHOD_SINGLE_STOP
 from nexus_desktop.singlestop.reconstruct import reanchor
 from nexus_desktop.storage import ready
-from nexus_desktop.ui.screens import results as results_module
 from nexus_desktop.ui.screens.anchor_dialog import AnchorDialog, length_text
 from nexus_desktop.ui.screens.processing import load_segmenter
 from nexus_desktop.ui.screens.results import (ESTIMATED_LEGEND, ESTIMATED_MARK, StripGridScreen, _with_section,
-                                              decimal)
+                                              carry_options, decimal)
 from nexus_desktop.ui import theme
 from nexus_desktop.ui.theme import TOKENS
 
@@ -57,6 +56,8 @@ RADIUS_CONFIDENCE = {"high": "Radio confirmado", "medium": "Radio con una refere
 ESTIMATED_RADIUS = "Radio estimado"
 ESTIMATED_FACES = "{n} caras con radio estimado"
 ESTIMATED_FACE = "1 cara con radio estimado"
+NO_FLIGHT_DATA = "Sin datos del vuelo por foto en este archivo: no se pueden ajustar la raíz y la punta."
+NO_BLADE_LENGTH = "Sin longitud de pala: no se pueden ajustar la raíz y la punta."
 
 # Sección anclada en verificación -> sección tal como se procesó, por (pala, cara). Vale solo mientras
 # la anclada siga en `state.sections` (así sobrevive a ir a resultados y volver).
@@ -223,6 +224,10 @@ class VerificationScreen(StripGridScreen):
             text += "\nSin calibración (falta la punta o la raíz)"
         if self.single_stop:
             text += "\n" + RADIUS_CONFIDENCE.get(section.radius_confidence, ESTIMATED_RADIUS)
+            if not can_anchor(section):   # por qué el botón de ajustar está desactivado
+                text += "\n" + NO_FLIGHT_DATA
+            elif not self.app.state.blade_length_m:
+                text += "\n" + NO_BLADE_LENGTH
         return text
 
     # --- dibujo sobre la tira ---
@@ -330,15 +335,13 @@ class VerificationScreen(StripGridScreen):
             section = reanchor(original, state.blade_length_m, *result)
         except AnchorError as exc:
             log.info("Raíz y punta rechazadas en %s/%s: %s", key[0], key[1], exc)
-            self.anchor_label.configure(text=ANCHOR_MISMATCH.format(length=length_text(state.blade_length_m)),
-                                        foreground=TOKENS["critical"])
+            text = ANCHOR_MISMATCH.format(length=length_text(state.blade_length_m))
+            self.anchor_label.configure(text=f"{text}\n{exc}" if str(exc) else text, foreground=TOKENS["critical"])
             return
         state.sections[:] = _with_section(state.sections, section)
         self.sections[key] = section
         _processed[key] = (section, original)
-        restitched = results_module._restitched.get(key)
-        if restitched is not None and restitched[0] is current:  # resultados recuerda con qué se unió
-            results_module._restitched[key] = (section, restitched[1])
+        carry_options(current, section)   # resultados recuerda con qué opciones se unió la cara
         self.anchor_label.configure(text="", foreground=TOKENS["text_muted"])
         if key[0] == self.blade:
             self._blade_changed()

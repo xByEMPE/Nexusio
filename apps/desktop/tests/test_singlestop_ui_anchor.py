@@ -105,8 +105,60 @@ def test_confirming_only_the_root_or_the_tip(app, tmp_path):
     dialog.confirm_root_button.invoke()
     assert closed == [(2200.0, None)]
     dialog, closed = open_dialog(app, section)
+    click(dialog, "tip", 900)
     dialog.confirm_tip_button.invoke()
-    assert closed == [(None, section.anchors["tip_row_px"])]
+    assert closed == [(None, 900.0)]
+
+
+def test_opening_and_pressing_nothing_confirms_nothing(app, tmp_path):
+    """Líneas estimadas con el vuelo: nadie las ha mirado, así que no se pueden confirmar."""
+    single_stop_state(app, tmp_path)
+    section = section_of(app)
+    dialog, closed = open_dialog(app, section)
+    assert dialog.root_row is not None and dialog.tip_row is not None
+    for button in (dialog.confirm_both_button, dialog.confirm_root_button, dialog.confirm_tip_button):
+        assert button.instate(["disabled"])
+        button.invoke()
+    assert closed == [] and dialog.winfo_exists()
+    for line in ("root", "tip"):   # dibujadas discontinuas
+        assert all(dialog.canvases[line].itemcget(i, "dash") for i in dialog.canvases[line].find_withtag(f"{line}_line"))
+    dialog.cancel_button.invoke()
+
+
+def test_placing_only_the_root_keeps_both_disabled(app, tmp_path):
+    single_stop_state(app, tmp_path)
+    dialog, closed = open_dialog(app, section_of(app))
+    click(dialog, "root", 2200)
+    assert dialog.confirm_root_button.instate(["!disabled"])
+    assert dialog.confirm_both_button.instate(["disabled"]) and dialog.confirm_tip_button.instate(["disabled"])
+    canvas = dialog.canvases["root"]
+    assert not any(canvas.itemcget(i, "dash") for i in canvas.find_withtag("root_line"))   # colocada: continua
+    dialog.cancel_button.invoke()
+
+
+def test_line_in_the_padding_cannot_be_used_as_is(app, tmp_path):
+    single_stop_state(app, tmp_path)
+    section = section_of(app)
+    first, _last = content_rows(load_image(section.strip_path))
+    assert section.anchors["tip_row_px"] < first   # la punta estimada cae en el relleno negro
+    dialog, _closed = open_dialog(app, section)
+    assert dialog.use_buttons["tip"].cget("text") == "Usar esta línea"
+    assert dialog.use_buttons["tip"].instate(["disabled"])
+    dialog.use_buttons["tip"].invoke()
+    assert dialog.origins["tip"] == "estimated" and dialog.confirm_tip_button.instate(["disabled"])
+    dialog.cancel_button.invoke()
+
+
+def test_previously_confirmed_anchors_can_be_confirmed_without_a_click(app, tmp_path):
+    single_stop_state(app, tmp_path)
+    section = section_of(app)
+    anchors = dict(section.anchors, root_row_px=2250.0, tip_row_px=60.0, root_confirmed=True, tip_confirmed=True)
+    dialog, closed = open_dialog(app, replace(section, anchors=anchors))
+    for button in (dialog.confirm_both_button, dialog.confirm_root_button, dialog.confirm_tip_button):
+        assert button.instate(["!disabled"])
+    assert dialog.use_buttons["root"].instate(["disabled"])   # ya aceptadas
+    dialog.confirm_both_button.invoke()
+    assert closed == [(2250.0, 60.0)]
 
 
 def test_cancel_or_closing_the_window_returns_none(app, tmp_path):
@@ -152,12 +204,21 @@ def test_derived_line_outside_the_strip_is_not_shown(app, tmp_path):
 def test_derived_line_inside_the_strip_is_shown_as_derived(app, tmp_path):
     single_stop_state(app, tmp_path)
     section = section_of(app)
-    anchors = dict(section.anchors, tip_row_px=100.0, root_confirmed=True)
-    dialog, _closed = open_dialog(app, replace(section, anchors=anchors))
-    assert dialog.tip_row == 100.0 and dialog.canvases["tip"].find_withtag("tip_line")
-    assert dialog.row_labels["tip"].cget("text") == "fila 100 · deducida de la otra línea"
+    anchors = dict(section.anchors, tip_row_px=900.0, root_confirmed=True)
+    dialog, closed = open_dialog(app, replace(section, anchors=anchors))
+    canvas = dialog.canvases["tip"]
+    assert dialog.tip_row == 900.0 and canvas.find_withtag("tip_line")
+    assert all(canvas.itemcget(i, "dash") for i in canvas.find_withtag("tip_line"))
+    assert dialog.row_labels["tip"].cget("text") == "fila 900 · deducida de la otra línea"
     assert dialog.row_labels["root"].cget("text").endswith("· confirmada")
-    dialog.cancel_button.invoke()
+    # la raíz confirmada no hace confirmable la punta deducida
+    assert dialog.confirm_root_button.instate(["!disabled"]) and dialog.confirm_both_button.instate(["disabled"])
+    assert dialog.use_buttons["tip"].instate(["!disabled"])
+    dialog.use_buttons["tip"].invoke()
+    assert dialog.origins["tip"] == "placed" and dialog.confirm_both_button.instate(["!disabled"])
+    assert not any(canvas.itemcget(i, "dash") for i in canvas.find_withtag("tip_line"))
+    dialog.confirm_both_button.invoke()
+    assert closed == [(section.anchors["root_row_px"], 900.0)]
 
 
 class TipSegmenter:
@@ -177,6 +238,9 @@ def test_unconfirmed_tip_starts_from_the_model_proposal(app, tmp_path):
     dialog, closed = open_dialog(app, section, segmenter=TipSegmenter())
     assert dialog.tip_row == proposed and dialog.root_row == section.anchors["root_row_px"]
     assert "propuesta por el modelo" in dialog.row_labels["tip"].cget("text")
+    assert dialog.confirm_tip_button.instate(["disabled"])   # propuesta: aún no aceptada
+    dialog.use_buttons["tip"].invoke()
+    assert dialog.confirm_tip_button.instate(["!disabled"]) and dialog.confirm_both_button.instate(["disabled"])
     dialog.confirm_tip_button.invoke()
     assert closed == [(None, proposed)]
     confirmed = dict(section.anchors, tip_confirmed=True)  # confirmada: la propuesta no la cambia
@@ -236,6 +300,9 @@ def test_confirming_root_and_tip_anchors_the_radius_and_is_saved(app, tmp_path, 
     before = section_of(app)
     screen = show_verification(app)
     dialog = adjust(app, screen)
+    assert dialog.confirm_both_button.instate(["disabled"])   # sin mirar las líneas no se confirma
+    click(dialog, "root", 2250)
+    click(dialog, "tip", 60)
     dialog.confirm_both_button.invoke()
     app.tasks.pump()
     after = section_of(app)
@@ -321,8 +388,9 @@ def test_inverted_rows_show_the_message_and_change_nothing(app, tmp_path):
     dialog.set_row("tip", 2200.0)
     dialog.confirm_both_button.invoke()
     assert section_of(app) is before and screen.sections[("A", "LE")] is before
-    assert screen.anchor_label.cget("text") == (
-        "La raíz y la punta no cuadran con la longitud de pala (82 m). Revísalas.")
+    first, reason = screen.anchor_label.cget("text").split("\n")
+    assert first == "La raíz y la punta no cuadran con la longitud de pala (82 m). Revísalas."
+    assert reason == "La punta debe quedar más allá de la raíz."   # el motivo concreto de reanchor
     assert str(screen.anchor_label.cget("foreground")) == TOKENS["critical"]
     assert "Radio estimado" in screen.info_labels["LE"].cget("text")
 
@@ -335,7 +403,10 @@ def test_section_without_flight_axis_cannot_be_adjusted(app, tmp_path):
                                     photos=[replace(p, s_m=None, center_row_px=None) for p in old.photos])
     screen = show_verification(app)
     assert screen.anchor_buttons["LE"].instate(["disabled"])
-    assert "Radio estimado" in screen.info_labels["LE"].cget("text")
+    info = screen.info_labels["LE"].cget("text")
+    assert "Radio estimado" in info
+    assert "Sin datos del vuelo por foto en este archivo: no se pueden ajustar la raíz y la punta." in info
+    assert "Sin datos del vuelo" not in screen.info_labels["PS"].cget("text")
     screen.continue_button.invoke()
     assert screen.finish_warning_label.cget("text") == "2 caras con radio estimado"
 
@@ -370,9 +441,46 @@ def test_results_still_remember_how_an_anchored_face_was_stitched(app, tmp_path)
     single_stop_state(app, tmp_path)
     results_module._restitched[("A", "LE")] = (section_of(app), FaceOptions(fine=False))
     screen = show_verification(app)
-    adjust(app, screen).confirm_both_button.invoke()
+    dialog = adjust(app, screen)
+    click(dialog, "root", 2250)
+    click(dialog, "tip", 60)
+    dialog.confirm_both_button.invoke()
     remembered, options = results_module._restitched[("A", "LE")]
     assert remembered is section_of(app) and options == FaceOptions(fine=False)
     results = app.show(ResultsScreen, blade="A")
     app.tasks.pump()
     assert results.fine_buttons["LE"].cget("text") == "Unir con ajuste fino"
+
+
+def test_without_blade_length_the_face_says_why_it_cannot_be_adjusted(app, tmp_path):
+    single_stop_state(app, tmp_path)
+    app.state.blade_length_m = None
+    screen = show_verification(app)
+    assert screen.anchor_buttons["LE"].instate(["disabled"])
+    assert "Sin longitud de pala: no se pueden ajustar la raíz y la punta." in screen.info_labels["LE"].cget("text")
+
+
+def test_dialog_with_the_root_at_the_top_of_the_strip(app, tmp_path):
+    """Tira con la raíz arriba (punta abajo): cada zona en su extremo y el clic de la raíz da su fila."""
+    from PIL import Image
+
+    single_stop_state(app, tmp_path)
+    section = section_of(app)
+    h = section.height_px
+    flipped = tmp_path / "volteada.jpg"
+    Image.open(section.strip_path).transpose(Image.FLIP_TOP_BOTTOM).save(flipped, "JPEG")
+    anchors = {"root_row_px": float(h - 1 - section.anchors["root_row_px"]),
+               "tip_row_px": float(h - 1 - section.anchors["tip_row_px"]),
+               "root_confirmed": False, "tip_confirmed": False}
+    calibration = dict(section.calibration, root_row_px=int(anchors["root_row_px"]),
+                       tip_row_px=int(anchors["tip_row_px"]), root_at_top=True)
+    flipped_section = replace(section, strip_path=flipped, anchors=anchors, calibration=calibration)
+    dialog, closed = open_dialog(app, flipped_section)
+    assert not dialog.tip_at_top
+    root_top, root_bottom = dialog.zones["root"]
+    tip_top, tip_bottom = dialog.zones["tip"]
+    assert root_top == 0 and root_bottom < h / 2 and tip_bottom == h and tip_top > h / 2
+    click(dialog, "root", 50)
+    assert dialog.root_row == 50.0 and dialog.origins["root"] == "placed"
+    dialog.confirm_root_button.invoke()
+    assert closed == [(50.0, None)]
