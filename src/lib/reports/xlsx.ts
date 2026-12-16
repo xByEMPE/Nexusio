@@ -1,7 +1,7 @@
 import ExcelJS from "exceljs";
 import { fill, REPORT_TEXT, SEVERITY_COLORS, SEVERITY_DARK_TEXT, type ReportText } from "./i18n";
 import { bladeLabel, droneName, orDash, radiusRange, turbineModel, unassignedCount, userText } from "./pdf/format";
-import type { DamageEntry, ReportModel } from "./types";
+import type { DamageEntry, ReportModel, XlsxCrops } from "./types";
 
 /**
  * Protección contra inyección de fórmulas: todo texto que empiece con `=`, `+`, `-`, `@`, tabulador o CR
@@ -56,7 +56,36 @@ function buildSummary(ws: ExcelJS.Worksheet, model: ReportModel, t: ReportText) 
   ws.getColumn(2).alignment = { horizontal: "left", vertical: "top" };
 }
 
-function buildDamages(ws: ExcelJS.Worksheet, model: ReportModel, t: ReportText) {
+/** Columna «Foto»: ancho en caracteres y su equivalente aproximado en px (7 px por carácter + 5 de relleno). */
+const PHOTO_COL = 10;
+const PHOTO_COL_WIDTH = 32;
+const PHOTO_COL_PX = PHOTO_COL_WIDTH * 7 + 5;
+/** Alto de una fila con foto, en puntos (1 pt = 4/3 px). */
+const PHOTO_ROW_PT = 120;
+const PHOTO_ROW_PX = (PHOTO_ROW_PT * 4) / 3;
+/** Caja en la que se ajusta el recorte sin deformarlo. */
+const PHOTO_BOX = { width: 220, height: 150 };
+/** exceljs convierte la parte decimal de un ancla con 10 000 EMU por unidad de ancho/alto; un px son 9525 EMU. */
+const anchorFraction = (px: number, size: number) => Math.min(0.99, Math.max(0, (px * 9525) / (size * 10000)));
+
+/** Incrusta el recorte centrado en la celda «Foto» de la fila; anclado a la celda (se mueve al ordenar o filtrar). */
+function placePhoto(wb: ExcelJS.Workbook, ws: ExcelJS.Worksheet, rowNumber: number, crop: NonNullable<XlsxCrops[string]>) {
+  const k = Math.min(PHOTO_BOX.width / crop.width, PHOTO_BOX.height / crop.height);
+  const width = Math.round(crop.width * k);
+  const height = Math.round(crop.height * k);
+  const id = wb.addImage({ buffer: crop.data as unknown as ExcelJS.Buffer, extension: "jpeg" });
+  ws.getRow(rowNumber).height = PHOTO_ROW_PT;
+  ws.addImage(id, {
+    tl: {
+      col: PHOTO_COL - 1 + anchorFraction((PHOTO_COL_PX - width) / 2, PHOTO_COL_WIDTH),
+      row: rowNumber - 1 + anchorFraction((PHOTO_ROW_PX - height) / 2, PHOTO_ROW_PT),
+    },
+    ext: { width, height },
+    editAs: "oneCell",
+  });
+}
+
+function buildDamages(wb: ExcelJS.Workbook, ws: ExcelJS.Worksheet, model: ReportModel, t: ReportText, crops: XlsxCrops) {
   const x = t.xlsx;
   // «Radio inicio–fin»: columna al final, solo en Single Stop y si algún daño lo trae; sin ella el Excel es el de
   // siempre (Standard no la muestra aunque los daños tengan inicio y fin guardados).
@@ -73,6 +102,7 @@ function buildDamages(ws: ExcelJS.Worksheet, model: ReportModel, t: ReportText) 
     { header: cellText(x.longitudinalMm), width: 18 },
     { header: cellText(x.transverseMm), width: 17 },
     { header: cellText(t.labels.comment), width: 70 },
+    { header: cellText(x.photo), width: PHOTO_COL_WIDTH },
     { header: cellText(x.image), width: 22 },
     ...(withRange ? [{ header: cellText(x.radiusRange), width: 20 }] : []),
   ];
@@ -81,6 +111,8 @@ function buildDamages(ws: ExcelJS.Worksheet, model: ReportModel, t: ReportText) 
 
   for (const section of model.blades) {
     for (const d of section.damages) {
+      // undefined: el daño no lleva foto (sin fuente) → celda vacía; null: debía salir y falló.
+      const crop = crops[d.findingId];
       const row = ws.addRow([
         cellText(d.blade === null ? t.labels.noBlade : d.blade),
         d.number,
@@ -91,6 +123,8 @@ function buildDamages(ws: ExcelJS.Worksheet, model: ReportModel, t: ReportText) 
         d.lengthMm,
         d.widthMm,
         commentText(d, t) === "" ? null : cellText(commentText(d, t)),
+        // Foto: la imagen va flotando sobre la celda; el texto solo sale si el recorte debía salir y falló.
+        crop === null ? cellText(t.labels.imageNotAvailable) : null,
         { text: t.labels.viewFullImage, hyperlink: d.link },
         ...(withRange
           ? [(() => {
@@ -105,20 +139,26 @@ function buildDamages(ws: ExcelJS.Worksheet, model: ReportModel, t: ReportText) 
       sev.fill = { type: "pattern", pattern: "solid", fgColor: { argb: argb(SEVERITY_COLORS[d.severity]) } };
       sev.font = { bold: true, color: { argb: onSeverityArgb(d.severity) } };
       sev.alignment = { horizontal: "center", vertical: "top" };
-      row.getCell(10).font = { color: { argb: "FF0563C1" }, underline: true };
-      for (const c of withRange ? [1, 2, 3, 4, 6, 7, 8, 10, 11] : [1, 2, 3, 4, 6, 7, 8, 10]) row.getCell(c).alignment = { vertical: "top", ...row.getCell(c).alignment };
+      row.getCell(11).font = { color: { argb: "FF0563C1" }, underline: true };
+      if (crop === null) row.getCell(PHOTO_COL).font = { italic: true, color: { argb: "FF6B7280" } };
+      for (const c of withRange ? [1, 2, 3, 4, 6, 7, 8, 10, 11, 12] : [1, 2, 3, 4, 6, 7, 8, 10, 11]) row.getCell(c).alignment = { vertical: "top", ...row.getCell(c).alignment };
+      if (crop) placePhoto(wb, ws, row.number, crop);
     }
   }
-  ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: withRange ? 11 : 10 } };
+  ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: withRange ? 12 : 11 } };
 }
 
-export async function renderReportXlsx(model: ReportModel): Promise<Buffer> {
+/**
+ * Excel del reporte. `crops`: recorte de cada daño para la columna «Foto» (por id de daño). Un id ausente deja la
+ * celda vacía; con null, «Imagen no disponible».
+ */
+export async function renderReportXlsx(model: ReportModel, crops: XlsxCrops = {}): Promise<Buffer> {
   const t = REPORT_TEXT[model.lang];
   const wb = new ExcelJS.Workbook();
   wb.creator = "NEXUS";
   wb.title = t.documentTitle;
   wb.created = new Date();
   buildSummary(wb.addWorksheet(t.xlsx.summarySheet), model, t);
-  buildDamages(wb.addWorksheet(t.xlsx.damagesSheet), model, t);
+  buildDamages(wb, wb.addWorksheet(t.xlsx.damagesSheet), model, t, crops);
   return Buffer.from(await wb.xlsx.writeBuffer());
 }

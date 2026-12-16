@@ -1,7 +1,8 @@
 import ExcelJS from "exceljs";
+import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import { buildReportModel } from "./model";
-import type { BladeId, RawFinding, ReportLanguage, ReportRaw } from "./types";
+import type { BladeId, RawFinding, ReportLanguage, ReportRaw, XlsxCrops } from "./types";
 import { renderReportXlsx } from "./xlsx";
 
 function finding(id: string, blade: BladeId | null, over: Partial<RawFinding> = {}): RawFinding {
@@ -28,11 +29,11 @@ function raw(findings: RawFinding[], parkName = "Parque Prueba", method?: Report
   };
 }
 
-async function render(r: ReportRaw, lang: ReportLanguage = "es") {
+async function render(r: ReportRaw, lang: ReportLanguage = "es", crops?: XlsxCrops) {
   const model = buildReportModel(r, {
     lang, siteUrl: "https://nexus.test", generatedAt: new Date("2026-12-14T18:00:00Z"), reportCode: "PRUEBA-45-123456",
   });
-  const buf = await renderReportXlsx(model);
+  const buf = await renderReportXlsx(model, crops);
   expect(Buffer.isBuffer(buf)).toBe(true);
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(buf as unknown as ArrayBuffer);
@@ -58,13 +59,13 @@ describe("renderReportXlsx", () => {
   it("encabezados exactos, congelados y con filtro", async () => {
     const es = (await render(raw(three()), "es")).getWorksheet("Daños")!;
     expect(es.getRow(1).values).toEqual([
-      undefined, "Pala", "Nº", "Sección", "Tipo", "Categoría", "Radio (m)", "Longitudinal (mm)", "Transversal (mm)", "Comentario", "Imagen",
+      undefined, "Pala", "Nº", "Sección", "Tipo", "Categoría", "Radio (m)", "Longitudinal (mm)", "Transversal (mm)", "Comentario", "Foto", "Imagen",
     ]);
     expect(es.views[0]).toMatchObject({ state: "frozen", ySplit: 1 });
     expect(es.autoFilter).toBeTruthy();
     const en = (await render(raw(three()), "en")).getWorksheet("Damages")!;
     expect(en.getRow(1).values).toEqual([
-      undefined, "Blade", "No.", "Section", "Type", "Category", "Radius (m)", "Longitudinal (mm)", "Transverse (mm)", "Comment", "Image",
+      undefined, "Blade", "No.", "Section", "Type", "Category", "Radius (m)", "Longitudinal (mm)", "Transverse (mm)", "Comment", "Photo", "Image",
     ]);
   });
 
@@ -89,26 +90,27 @@ describe("renderReportXlsx", () => {
 
   it("sin daños con inicio y fin: el Excel no cambia (sin columna extra)", async () => {
     const ws = (await render(raw(three()))).getWorksheet("Daños")!;
-    expect(ws.getRow(1).cellCount).toBe(10);
-    expect(ws.columnCount).toBe(10);
+    expect(ws.getRow(1).cellCount).toBe(11);
+    expect(ws.columnCount).toBe(11);
   });
 
   it("Single Stop con inicio y fin: columna «Radio inicio–fin» con un decimal solo en los daños que lo traen", async () => {
     const list = [finding("f1", "A", { radiusStartM: 12.34, radiusEndM: 15.8 }), finding("f2", "A", { severity: 2 })];
     const es = (await render(raw(list, "Parque Prueba", "single_stop"), "es")).getWorksheet("Daños")!;
-    expect(es.getCell(1, 11).value).toBe("Radio inicio–fin (m)");
-    expect(es.getRow(2).getCell(11).value).toBe("12.3–15.8");
-    expect(es.getRow(3).getCell(11).value).toBeNull();
-    expect(es.getRow(2).getCell(10).value).toMatchObject({ hyperlink: "https://nexus.test/r/dano/f1" });
+    expect(es.getCell(1, 12).value).toBe("Radio inicio–fin (m)");
+    expect(es.getRow(2).getCell(12).value).toBe("12.3–15.8");
+    expect(es.getRow(3).getCell(12).value).toBeNull();
+    expect(es.getRow(2).getCell(11).value).toMatchObject({ hyperlink: "https://nexus.test/r/dano/f1" });
+    expect(es.autoFilter).toBe("A1:L1");
     const en = (await render(raw(list, "Parque Prueba", "single_stop"), "en")).getWorksheet("Damages")!;
-    expect(en.getCell(1, 11).value).toBe("Radius start–end (m)");
+    expect(en.getCell(1, 12).value).toBe("Radius start–end (m)");
     // Solo uno de los dos: no hay línea.
     const half = (await render(raw([finding("f1", "A", { radiusStartM: 3, radiusEndM: null })], "Parque Prueba", "single_stop")))
       .getWorksheet("Daños")!;
-    expect(half.columnCount).toBe(10);
+    expect(half.columnCount).toBe(11);
   });
 
-  it("Standard o sin método, aunque los daños traigan inicio y fin: 10 columnas, igual que sin ellos", async () => {
+  it("Standard o sin método, aunque los daños traigan inicio y fin: 11 columnas, igual que sin ellos", async () => {
     const ranged = [finding("f1", "A", { radiusStartM: 12.34, radiusEndM: 15.8 }), finding("f2", "B", { radiusStartM: 3, radiusEndM: 4 })];
     const plain = [finding("f1", "A"), finding("f2", "B")];
     const cells = (ws: ExcelJS.Worksheet) => {
@@ -119,9 +121,9 @@ describe("renderReportXlsx", () => {
     const expected = cells((await render(raw(plain))).getWorksheet("Daños")!);
     for (const method of ["standard", null, undefined] as const) {
       const ws = (await render(raw(ranged, "Parque Prueba", method))).getWorksheet("Daños")!;
-      expect(ws.columnCount).toBe(10);
-      expect(ws.getRow(1).cellCount).toBe(10);
-      expect(ws.autoFilter).toBe("A1:J1");
+      expect(ws.columnCount).toBe(11);
+      expect(ws.getRow(1).cellCount).toBe(11);
+      expect(ws.autoFilter).toBe("A1:K1");
       expect(cells(ws)).toEqual(expected);
     }
   });
@@ -147,13 +149,75 @@ describe("renderReportXlsx", () => {
     expect(cats.map((l) => /\d/.exec(l)![0])).toEqual(["5", "4", "3", "2", "1"]);
   });
 
-  it("hipervínculo en la columna Imagen", async () => {
+  it("hipervínculo en la columna Imagen (la 11, después de la foto), azul y subrayado", async () => {
     const wsEs = (await render(raw(three()))).getWorksheet("Daños")!;
-    expect(wsEs.getRow(2).getCell(10).value).toMatchObject({
-      text: "Ver imagen completa", hyperlink: "https://nexus.test/r/dano/f1",
-    });
+    const link = wsEs.getRow(2).getCell(11);
+    expect(link.value).toMatchObject({ text: "Ver imagen completa", hyperlink: "https://nexus.test/r/dano/f1" });
+    expect(link.font).toMatchObject({ underline: true, color: { argb: "FF0563C1" } });
     const wsEn = (await render(raw(three()), "en")).getWorksheet("Damages")!;
-    expect(wsEn.getRow(2).getCell(10).value).toMatchObject({ text: "View full image" });
+    expect(wsEn.getRow(2).getCell(11).value).toMatchObject({ text: "View full image" });
+  });
+
+  describe("columna Foto", () => {
+    const jpeg = (w: number, h: number) =>
+      sharp({ create: { width: w, height: h, channels: 3, background: { r: 90, g: 90, b: 90 } } }).jpeg().toBuffer();
+    const crop = async (w: number, h: number) => ({ data: await jpeg(w, h), width: w, height: h });
+    const images = (ws: ExcelJS.Worksheet) =>
+      ws.getImages().map((i) => {
+        const r = i.range as unknown as { tl: { nativeCol: number; nativeRow: number }; ext: { width: number; height: number }; editAs?: string };
+        return { col: r.tl.nativeCol, row: r.tl.nativeRow, width: r.ext.width, height: r.ext.height, editAs: r.editAs };
+      });
+
+    it("sin recortes: celdas vacías, sin imágenes y filas de alto normal", async () => {
+      const ws = (await render(raw(three()))).getWorksheet("Daños")!;
+      expect(ws.getImages()).toEqual([]);
+      expect(ws.getRow(2).getCell(10).value).toBeNull();
+      expect(ws.getRow(2).height ?? 15).toBeLessThan(30);
+    });
+
+    it("el recorte queda incrustado en la celda Foto de la fila de su daño, anclado a la celda", async () => {
+      // f3 (pala B) es la fila 4; f1 la fila 2.
+      const ws = (await render(raw(three()), "es", { f3: await crop(480, 360), f1: await crop(480, 480) })).getWorksheet("Daños")!;
+      const imgs = images(ws).sort((a, b) => a.row - b.row);
+      expect(imgs.map((i) => [i.col, i.row])).toEqual([[9, 1], [9, 3]]);
+      expect(imgs.every((i) => i.editAs === "oneCell")).toBe(true);
+      expect(ws.getRow(2).height).toBe(120);
+      expect(ws.getRow(4).height).toBe(120);
+      expect(ws.getRow(3).height ?? 15).toBeLessThan(30);
+      expect(ws.getRow(2).getCell(10).value).toBeNull();
+      // El enlace sigue en su sitio.
+      expect(ws.getRow(4).getCell(11).value).toMatchObject({ hyperlink: "https://nexus.test/r/dano/f3" });
+    });
+
+    it("la imagen conserva su proporción dentro de 220 x 150 px", async () => {
+      for (const [w, h] of [[480, 96], [96, 480], [480, 480], [480, 360], [100, 80]] as const) {
+        const ws = (await render(raw([finding("f1", "A")]), "es", { f1: await crop(w, h) })).getWorksheet("Daños")!;
+        const [img] = images(ws);
+        expect(img!.width).toBeLessThanOrEqual(220);
+        expect(img!.height).toBeLessThanOrEqual(150);
+        expect(Math.abs(img!.width / img!.height - w / h)).toBeLessThan(0.05);
+        // Llena la caja en al menos un sentido (también se amplía una miniatura pequeña).
+        expect(img!.width >= 219 || img!.height >= 149).toBe(true);
+      }
+    });
+
+    it("recorte que debía salir y falló (null): «Imagen no disponible», sin imagen", async () => {
+      const es = (await render(raw(three()), "es", { f1: null })).getWorksheet("Daños")!;
+      expect(es.getImages()).toEqual([]);
+      expect(es.getRow(2).getCell(10).value).toBe("Imagen no disponible");
+      expect(es.getRow(3).getCell(10).value).toBeNull();
+      const en = (await render(raw(three()), "en", { f1: null })).getWorksheet("Damages")!;
+      expect(en.getRow(2).getCell(10).value).toBe("Image not available");
+    });
+
+    it("el archivo con fotos se vuelve a abrir y guarda el JPEG tal cual", async () => {
+      const c = await crop(480, 360);
+      const wb = await render(raw([finding("f1", "A")]), "es", { f1: c });
+      const id = wb.getWorksheet("Daños")!.getImages()[0]!.imageId;
+      const media = wb.getImage(Number(id));
+      expect(media.extension).toBe("jpeg");
+      expect(Buffer.from(media.buffer as unknown as ArrayBuffer).equals(c.data)).toBe(true);
+    });
   });
 
   it("comentario con fórmula peligrosa queda como texto literal", async () => {

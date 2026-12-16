@@ -106,6 +106,12 @@ export type DamageEntry = {
   finding: RawFinding;
 };
 
+/**
+ * Recortes de los daños para la columna «Foto» del Excel, por id de daño: el JPEG con su tamaño en px. null = el
+ * recorte debía salir y falló («Imagen no disponible»); id ausente = el daño no lleva foto (celda vacía).
+ */
+export type XlsxCrops = Record<string, { data: Buffer; width: number; height: number } | null>;
+
 export type BladeSection = {
   blade: BladeId | null;
   damages: DamageEntry[];
