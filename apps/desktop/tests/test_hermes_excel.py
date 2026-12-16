@@ -423,12 +423,12 @@ def test_single_stop_rows_use_flight_pitch_and_yaw_over_exif(tmp_path):
     assert rows[0][9] == -170.0  # roll del EXIF
 
 
-def test_single_stop_rows_fall_back_to_exif_pitch_yaw_and_zero_roll(tmp_path):
+def test_single_stop_rows_fall_back_to_exif_pitch_yaw_and_empty_roll(tmp_path):
     shots = [ss_shot(tmp_path, pitch=None, yaw=None)]
     exif = {shots[0].path: {"GPSLatitude": 3.0, "GPSLongitude": 4.0, "GPSAltitude": 9.0,
                             "GimbalPitchDegree": -30, "GimbalYawDegree": 90}}
     rows, _ = xl.build_rows_single_stop(ss_inspection(tmp_path, shots), exif, "T01")
-    assert rows[0][8] == -30 and rows[0][10] == 90 and rows[0][9] == 0
+    assert rows[0][8] == -30 and rows[0][10] == 90 and rows[0][9] is None  # sin alabeo: celda vacía, no 0
 
 
 def test_single_stop_rows_use_exif_gps_when_present(tmp_path):
@@ -503,12 +503,12 @@ def test_standard_shield_is_unchanged(tmp_path):
     assert 4.0 <= rows[0][12] <= 5.0 and subs
 
 
-def test_single_stop_missing_pitch_and_yaw_write_zero_and_warn(tmp_path):
+def test_single_stop_missing_pitch_and_yaw_leave_empty_cells_and_warn(tmp_path):
     shots = [ss_shot(tmp_path, pitch=None, yaw=None)]
     for exif in ({shots[0].path: None}, {shots[0].path: {"GPSLatitude": 3.0, "GPSLongitude": 4.0, "GPSAltitude": 9.0}}):
         rows, warnings = xl.build_rows_single_stop(ss_inspection(tmp_path, shots), exif, "T01")
-        assert rows[0][8] == 0 and rows[0][10] == 0
-        assert any("Sin inclinación de cámara" in w and shots[0].path.name in w for w in warnings)
+        assert rows[0][8] is None and rows[0][10] is None
+        assert any("Sin inclinación de cámara (celda vacía)" in w and shots[0].path.name in w for w in warnings)
         assert any("Sin rumbo" in w and shots[0].path.name in w for w in warnings)
 
 
@@ -536,9 +536,9 @@ def test_single_stop_non_finite_or_none_angles_do_not_hide_exif_alias_keys(tmp_p
         assert not any("Sin inclinación de cámara" in w or "Sin rumbo" in w for w in warnings)
 
 
-def test_single_stop_nan_angles_without_exif_write_zero_and_warn(tmp_path):
+def test_single_stop_nan_angles_without_exif_leave_empty_cells_and_warn(tmp_path):
     shots = [ss_shot(tmp_path, pitch=float("nan"), yaw=float("nan"))]
     rows, warnings = xl.build_rows_single_stop(ss_inspection(tmp_path, shots), {shots[0].path: None}, "T01")
-    assert rows[0][8] == 0 and rows[0][10] == 0
+    assert rows[0][8] is None and rows[0][10] is None
     assert any("Sin inclinación de cámara" in w and shots[0].path.name in w for w in warnings)
     assert any("Sin rumbo" in w and shots[0].path.name in w for w in warnings)

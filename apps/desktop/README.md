@@ -220,7 +220,10 @@ método.
   las fotos se ordenan por la hora de captura (con fracciones de segundo si las hay; empates y fotos
   sin hora, por el nombre). La turbina se llama como la carpeta. Leer unas 300 fotos tarda unos
   segundos («Leyendo la carpeta…»). Las fotos sin metadatos legibles, sin GPS, sin rumbo o
-  inclinación o sin distancia se cargan igual y se avisan (cuántas y hasta tres nombres). Una foto sin
+  inclinación o sin distancia se cargan igual y se avisan (cuántas y hasta tres nombres); un ángulo que
+  falta queda vacío (nunca 0) y la reconstrucción lo interpola con las fotos vecinas. Una foto sin GPS
+  tampoco usa su altitud, y si en una cara las altitudes vienen de referencias distintas (GPS y
+  relativa al despegue) se queda la mayoritaria y las otras fotos se cargan sin altitud, con aviso. Una foto sin
   distancia del láser se sitúa con la de sus vecinas, pero en ella no se pueden medir tamaños (salvo
   que traiga otra escala que la app sepa usar: distancia de enfoque, o la altura con la cámara
   mirando al suelo), y una cara sin distancia en más de la mitad de sus fotos no se puede unir. La
@@ -230,9 +233,14 @@ método.
   exiftool…». Como en la carpeta con Excel, no hay metros a la raíz: se estiman con el recorrido del
   dron.
 
-  **Qué fotos sirven.** Las que traen en sus metadatos (XMP de DJI) la orientación de la cámara
-  (`GimbalPitchDegree`, `GimbalYawDegree`, `GimbalRollDegree`) y la distancia del láser
-  (`LRFTargetDistance`), además del GPS, como las del Matrice 4E. El ejemplo T01 que acompaña a las
+  **Qué fotos sirven.** Las que traen en sus metadatos (XMP de DJI) la orientación de la cámara y la
+  distancia del láser, además del GPS, como las del Matrice 4E. Etiquetas que se aceptan (la primera
+  que traiga la foto): inclinación `GimbalPitchDegree` o `CameraPitch`; rumbo `GimbalYawDegree` o, si
+  falta, `FlightYawDegree` (el rumbo del dron, no el de la cámara: solo se usa cuando la foto no trae
+  el del gimbal); alabeo `GimbalRollDegree` o `CameraRoll`; distancia `LRFTargetDistance` o
+  `MeasuredDistanceToBlade`; posición `GPSLatitude`/`GPSLongitude`; altitud `GPSAltitude` o, si
+  falta, `RelativeAltitude`; hora `SubSecDateTimeOriginal`, `DateTimeOriginal` (+
+  `SubSecTimeOriginal`), `CreateDate` (+ `SubSecTimeDigitized`) o `UTCAtExposure`. El ejemplo T01 que acompaña a las
   pruebas (Zenmuse P1, fotos renombradas) **no** sirve: 283 de sus 288 fotos no traen la orientación
   y ninguna la distancia (el P1 no tiene láser; el `GimbalDegree` de sus notas del fabricante no se
   usa, porque no se sabe qué mide), así que se rechaza como carpeta de fotos y necesita su Excel.
@@ -244,7 +252,11 @@ método.
   importador va en orden de captura). Se avisa de las filas sin foto y de las fotos sin fila. El
   Excel no trae los metros a la raíz: se calculan con el recorrido del dron, anclado a la longitud
   de pala que escribe el técnico (la primera y la última foto de la cara marcan raíz y punta), y
-  cada cara lo avisa («Posición en la pala estimada con el recorrido del dron»).
+  cada cara lo avisa («Posición en la pala estimada con el recorrido del dron»). Mientras la carpeta
+  tenga ese Excel manda él: una foto añadida a la carpeta después de procesarla no se recoge (sale
+  como «foto sin fila en el Excel» y se omite). Para que entre, borra el Excel del importador
+  (`<WTG>_inspection_data.xlsx`) y vuelve a abrir la carpeta, que se leerá de nuevo desde las fotos,
+  o vuelve a importarla.
 - *Nexus App*: botón «Importar de Nexus App…». Se eligen las carpetas de fotos de la tarjeta (una
   por vuelo), los archivos de resultado de la app (JSON; los que están junto a las fotos se añaden
   solos) y la «Carpeta de destino en la PC». La app **copia** las fotos, sin tocarlas, a
@@ -301,7 +313,8 @@ genera en Single Stop al terminar el procesamiento, en la carpeta de fotos y en 
 (`<WTG>_inspection_data.xlsx`, misma hoja y mismas columnas que en Standard, una fila por foto en
 orden de captura), con dos diferencias: `MeasuredDistanceToBlade` lleva la distancia real (en
 Single Stop se vuela a 9–12 m, así que **no** se sustituyen las distancias mayores a 7 m) y, si
-falta la medida, se usa la del plan de vuelo con aviso. Si la carpeta ya tiene un Excel de la
+falta la medida, se usa la del plan de vuelo con aviso. Un ángulo (Pitch, Roll, Yaw) que falta deja la celda vacía, no 0;
+la subida desde Ajustes avanzados lo sigue enviando como 0, sin escribirlo en el archivo. Si la carpeta ya tiene un Excel de la
 inspección (origen «carpeta con Excel») se usa y se conserva tal cual: no se escribe otro.
 
 **Lo que se vio con el ejemplo real** (T01: 288 fotos de 45 MP, 12 caras, pala de 82 m; prueba

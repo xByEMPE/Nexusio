@@ -44,7 +44,7 @@ from nexus_desktop.domain.exif import num, read_exif_batch
 from nexus_desktop.domain.wtg_folder import BLADES, FACES, WtgFolder
 from nexus_desktop.hermes import telemetry as tel
 from nexus_desktop.hermes.telemetry import Telemetry
-from nexus_desktop.singlestop.model import DIST_PLANNED, SOURCE_EXCEL, SingleStopInspection
+from nexus_desktop.singlestop.model import DIST_PLANNED, SOURCE_EXCEL, SOURCE_PHOTOS, SingleStopInspection
 
 log = logging.getLogger(__name__)
 
@@ -193,10 +193,14 @@ def generate(wtg: WtgFolder, exiftool: Path, turbine: str, inspection_id: str | 
 
 
 def _single_stop_meta(shot, meta: dict | None) -> dict:
-    """EXIF de la foto con los datos del vuelo encima: pitch/yaw del `Shot` mandan; el GPS del `Shot`
+    """EXIF de la foto con los datos del vuelo encima: pitch/yaw/roll del `Shot` mandan; el GPS del `Shot`
     solo entra si el EXIF no trae uno válido. Así `tel.from_exif` formatea igual que en Standard."""
     merged = dict(meta or {})
     pitch, yaw, lat, lon, alt = (num(v) for v in (shot.pitch_deg, shot.yaw_deg, shot.lat, shot.lon, shot.alt_m))
+    roll = num(shot.roll_deg)
+    if roll is not None:
+        merged["GimbalRollDegree"] = roll
+        merged.pop("CameraRoll", None)
     if pitch is not None:
         merged["GimbalPitchDegree"] = pitch
         merged.pop("CameraPitch", None)
@@ -221,9 +225,13 @@ def _has_angle(shot_value, meta: dict | None, keys: tuple[str, ...]) -> bool:
 def build_rows_single_stop(inspection: SingleStopInspection, exif: dict, turbine: str,
                            inspection_id: str | int = "") -> tuple[list[Row], list[str]]:
     """(filas, avisos agregados) de una inspección Single Stop. `exif`: {shot.path: metadatos|None}.
-    A diferencia de `build_rows`, la distancia es la del `Shot` tal cual (sin blindado: se vuela a 9-12 m)."""
+    A diferencia de `build_rows`, la distancia es la del `Shot` tal cual (sin blindado: se vuela a 9-12 m) y
+    un ángulo que falta deja la celda vacía (no 0: al volver a abrir la carpeta por este Excel tiene que seguir
+    faltando). En la carpeta de fotos el GPS y la altitud son los del `Shot`: ya salen de esa misma foto, con
+    sus reglas (sin GPS no hay altitud; una sola referencia de altitud por cara)."""
     rows: list[Row] = []
-    no_exif, no_gps, no_alt, no_dist, planned, clipped, no_pitch, no_yaw = [], [], [], [], [], [], [], []
+    no_exif, no_gps, no_alt, no_dist, planned, clipped = [], [], [], [], [], []
+    no_pitch, no_roll, no_yaw = [], [], []
     ident = "" if inspection_id in (None, "") else str(inspection_id)
     for blade in BLADES:
         for face in FACES:
@@ -234,16 +242,23 @@ def build_rows_single_stop(inspection: SingleStopInspection, exif: dict, turbine
                     no_exif.append(name)
                 merged = _single_stop_meta(shot, meta)
                 t = tel.from_exif(merged, check_hermes_exif=False) if merged else Telemetry()
-                if t.lat is None:
+                lat, lon, alt = t.lat, t.lon, t.alt
+                if inspection.source == SOURCE_PHOTOS:
+                    lat, lon, alt = (num(v) for v in (shot.lat, shot.lon, shot.alt_m))
+                    if lat is None or lon is None:
+                        lat = lon = None
+                if lat is None:
                     no_gps.append(name)
-                if t.alt is None:
+                if alt is None:
                     no_alt.append(name)
                 if any("recortad" in w for w in t.warnings):
                     clipped.append(name)
-                if not _has_angle(shot.pitch_deg, meta, ("GimbalPitchDegree", "CameraPitch")):
-                    no_pitch.append(name)
-                if not _has_angle(shot.yaw_deg, meta, ("GimbalYawDegree", "FlightYawDegree")):
-                    no_yaw.append(name)
+                has_pitch = _has_angle(shot.pitch_deg, meta, ("GimbalPitchDegree", "CameraPitch"))
+                has_roll = _has_angle(shot.roll_deg, meta, ("GimbalRollDegree", "CameraRoll"))
+                has_yaw = _has_angle(shot.yaw_deg, meta, ("GimbalYawDegree", "FlightYawDegree"))
+                for ok, missing in ((has_pitch, no_pitch), (has_roll, no_roll), (has_yaw, no_yaw)):
+                    if not ok:
+                        missing.append(name)
                 dist = _num(shot.distance_m)
                 if dist is not None and not math.isfinite(dist):
                     dist = None
@@ -252,7 +267,8 @@ def build_rows_single_stop(inspection: SingleStopInspection, exif: dict, turbine
                 elif shot.distance_kind == DIST_PLANNED:
                     planned.append(name)
                 rows.append((ident, turbine, blade, SIDE_NAMES[face], f"{blade}/{SIDE_NAMES[face]}/{name}",
-                             t.lat, t.lon, t.alt, t.pitch, t.roll, t.yaw, SIDE_DIRECTION[face], dist))
+                             lat, lon, alt, t.pitch if has_pitch else None, t.roll if has_roll else None,
+                             t.yaw if has_yaw else None, SIDE_DIRECTION[face], dist))
     warnings = []
     for label, names in (("Sin EXIF legible (se usan los datos del vuelo)", no_exif),
                          ("GPS no válido (celdas vacías)", no_gps),
@@ -260,8 +276,9 @@ def build_rows_single_stop(inspection: SingleStopInspection, exif: dict, turbine
                          ("Sin distancia a la pala (celda vacía)", no_dist),
                          ("Distancia tomada del plan de vuelo", planned),
                          ("Pitch/roll fuera de ±180 recortados", clipped),
-                         ("Sin inclinación de cámara (se escribió 0)", no_pitch),
-                         ("Sin rumbo (se escribió 0)", no_yaw)):
+                         ("Sin inclinación de cámara (celda vacía)", no_pitch),
+                         ("Sin alabeo de cámara (celda vacía)", no_roll),
+                         ("Sin rumbo (celda vacía)", no_yaw)):
         if names:
             warnings.append(_summarize(label, names))
     return rows, warnings
@@ -381,8 +398,14 @@ def read_rows(path: Path) -> list[Row]:
 
 
 def _row_telemetry(r: Row) -> Telemetry:
-    meta = {"GPSLatitude": r[5], "GPSLongitude": r[6], "GPSAltitude": r[7], "GimbalPitchDegree": r[8],
-            "GimbalRollDegree": r[9], "GimbalYawDegree": r[10], "LRFTargetDistance": r[12]}
+    """Telemetría de una fila. Una fila con GPS y un ángulo vacío (el Excel de Single Stop deja vacío el
+    ángulo que falta) se lee con 0, como cuando ese Excel escribía 0; solo en memoria, el archivo no se toca.
+    (Las filas de Standard con ángulos vacíos no traen GPS: siguen igual.)"""
+    angles = (r[8], r[9], r[10])
+    if r[5] is not None and r[6] is not None:
+        angles = tuple(0 if a is None else a for a in angles)
+    meta = {"GPSLatitude": r[5], "GPSLongitude": r[6], "GPSAltitude": r[7], "GimbalPitchDegree": angles[0],
+            "GimbalRollDegree": angles[1], "GimbalYawDegree": angles[2], "LRFTargetDistance": r[12]}
     return tel.from_exif({k: v for k, v in meta.items() if v is not None} or None, check_hermes_exif=False)
 
 

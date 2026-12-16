@@ -78,13 +78,16 @@ def test_shots_come_from_the_photo_metadata(tmp_path):
 
 
 def test_values_are_read_and_formatted_like_the_excel_writer(tmp_path):
-    m = meta(pitch=None, yaw=-10.0, roll=200.0, alt=None, CameraPitch=-95.0, RelativeAltitude=33.3)
-    folder, reader = photo_folder(tmp_path, {("A", "LE", "a.JPG"): m})
-    (s,) = load_photo_folder(folder, EXIFTOOL, reader).shots
-    t = tel.from_exif(m, check_hermes_exif=False)
-    assert (s.lat, s.lon, s.alt_m, s.pitch_deg, s.roll_deg, s.yaw_deg, s.distance_m) == \
-        (t.lat, t.lon, t.alt, t.pitch, t.roll, t.yaw, t.distance_raw)
-    assert (s.yaw_deg, s.roll_deg, s.alt_m, s.pitch_deg) == (350.0, 180.0, 33.3, -95.0)
+    folder, reader = photo_folder(tmp_path, {
+        ("A", "LE", "a.JPG"): meta(pitch="-12.30", yaw="-148.60", roll="+0.50", alt=612.5, dist=10.37),
+        ("A", "LE", "b.JPG"): meta(pitch=None, yaw=None, roll=200.0, CameraPitch=-95.0, FlightYawDegree=40.0,
+                                   time="2026:09:08 08:00:01"),
+    })
+    a, b = load_photo_folder(folder, EXIFTOOL, reader).face("A", "LE")
+    assert (a.pitch_deg, a.yaw_deg, a.roll_deg, a.alt_m, a.distance_m) == (-12.3, 211.4, 0.5, 612.5, 10.37)
+    assert (a.lat, a.lon) == (40.0, -3.0)
+    # alias de la cámara y rumbo del dron (solo sin rumbo del gimbal); alabeo recortado a ±180
+    assert (b.pitch_deg, b.yaw_deg, b.roll_deg) == (-95.0, 40.0, 180.0)
 
 
 def test_missing_or_zero_distance_and_missing_angles_are_none(tmp_path):
@@ -140,7 +143,7 @@ def test_photos_without_metadata_or_gps_are_kept_and_warned(tmp_path):
     nometa = insp.face("A", "TE")
     assert all(s.lat is None and s.pitch_deg is None and s.distance_m is None and s.alt_m is None for s in nometa)
     no_gps = insp.face("A", "PS")
-    assert all(s.lat is None and s.lon is None for s in no_gps) and no_gps[0].alt_m == 100.0
+    assert all(s.lat is None and s.lon is None and s.alt_m is None for s in no_gps)  # sin GPS, sin altitud
     meta_warn = [w for w in insp.warnings if "sin metadatos legibles" in w]
     gps_warn = [w for w in insp.warnings if "sin posición GPS" in w]
     assert len(meta_warn) == 1 and meta_warn[0].startswith("4 foto(s)") and meta_warn[0].count("nometa") == 3
@@ -351,3 +354,93 @@ def test_field_photos_with_xmp_load_end_to_end(tmp_path):
         assert s.distance_m == pytest.approx(10.37 + 0.01 * i) and s.distance_kind == DIST_MEASURED
         assert s.lat == pytest.approx(40.1 + 1e-5 * i) and s.alt_m == pytest.approx(612.5 + 0.4 * i)
         assert s.root_m is None
+
+
+# --- reabrir con el Excel escrito: los datos que faltan siguen faltando --------------------------
+
+def _reopen(folder, reader):
+    photos = load_photo_folder(folder, EXIFTOOL, reader)
+    res = xl.generate_single_stop(photos, EXIFTOOL, photos.turbine, reader=reader)
+    excel = load_inspection(folder, exiftool=EXIFTOOL,
+                            exif_reader=lambda *_a, **_k: pytest.fail("con Excel no se lee EXIF"))
+    return photos, excel, xl.read_rows(res.path)
+
+
+def _same_inputs(photos, excel):
+    assert excel.source == SOURCE_EXCEL and excel.faces() == photos.faces()
+    for blade, face in photos.faces():
+        assert excel.face(blade, face) == photos.face(blade, face), (blade, face)   # Shot completos
+
+
+def test_reopen_keeps_missing_pitch_yaw_and_roll_empty(tmp_path):
+    metas = tilted_face("A", "LE", n=4)
+    names = sorted(metas)
+    metas[names[0]] = {k: v for k, v in metas[names[0]].items() if k != "GimbalPitchDegree"}
+    metas[names[1]] = {k: v for k, v in metas[names[1]].items() if k != "GimbalYawDegree"}
+    metas[names[2]] = {k: v for k, v in metas[names[2]].items() if k != "GimbalRollDegree"}
+    folder, reader = photo_folder(tmp_path, metas)
+    photos, excel, rows = _reopen(folder, reader)
+    _same_inputs(photos, excel)
+    first, second, third, fourth = excel.face("A", "LE")
+    assert first.pitch_deg is None and second.yaw_deg is None and third.roll_deg is None
+    assert fourth.pitch_deg == -10.0 and fourth.yaw_deg == 150.0 and fourth.roll_deg == 0.5
+    cells = {r[4].rsplit("/", 1)[-1]: r[8:11] for r in rows}
+    assert cells[names[0][2]][0] is None and cells[names[1][2]][2] is None and cells[names[2][2]][1] is None
+
+
+def test_face_without_any_angles_is_the_same_after_reopening(tmp_path):
+    metas = tilted_face("A", "TE", n=4)
+    metas.update({k: meta(pitch=None, yaw=None, roll=None, lat=40.0 + 0.0001 * i, time=f"2026:09:08 09:0{i}:00")
+                  for i, k in enumerate(("A", "LE", f"x{i}.JPG") for i in range(3))})
+    folder, reader = photo_folder(tmp_path, metas)
+    photos, excel, _rows = _reopen(folder, reader)
+    _same_inputs(photos, excel)
+    assert all(s.pitch_deg is None and s.yaw_deg is None and s.roll_deg is None for s in excel.face("A", "LE"))
+
+
+def test_empty_angle_cells_are_zero_for_the_upload_and_never_written_back(tmp_path):
+    from nexus_desktop.domain.wtg_folder import scan_wtg
+    from nexus_desktop.hermes import plan as planmod
+    metas = tilted_face("A", "LE", n=2)
+    first = sorted(metas)[0]
+    metas[first] = meta(pitch=None, yaw=None, roll=None, time="2026:09:08 07:00:00")
+    folder, reader = photo_folder(tmp_path, metas)
+    photos, _excel, rows = _reopen(folder, reader)
+    row = next(r for r in rows if r[4].endswith(first[2]))
+    assert row[8:11] == (None, None, None)
+    t = xl.image_telemetry(rows)[("A", "LE")][first[2]]
+    assert (t.pitch, t.roll, t.yaw) == (0.0, 0.0, 0.0)          # como cuando el Excel traía 0
+    assert not any("pitch" in w or "roll" in w or "yaw" in w for w in t.warnings)
+    seqs, _omitted, _notes = planmod.build_sequences_with_excel(scan_wtg(folder), EXIFTOOL, photos.turbine, 77,
+                                                                reader=reader)
+    assert seqs[0].image_telemetry(first[2]).pitch == 0.0
+    after = next(r for r in xl.read_rows(folder / xl.excel_name(photos.turbine)) if r[4].endswith(first[2]))
+    assert after[8:11] == (None, None, None) and after[0] == "77"    # solo cambió el ID
+
+
+# --- altitud: una sola referencia por cara ---------------------------------------------------------
+
+def test_photo_without_gps_has_no_altitude(tmp_path):
+    metas = tilted_face("A", "LE", n=3)
+    metas[("A", "LE", "nogps.JPG")] = meta(lat=None, lon=None, alt=None, RelativeAltitude="+80.10",
+                                          time="2026:09:08 08:30:00")
+    folder, reader = photo_folder(tmp_path, metas)
+    photos, excel, _rows = _reopen(folder, reader)
+    nogps = next(s for s in photos.shots if s.path.name == "nogps.JPG")
+    assert (nogps.lat, nogps.alt_m) == (None, None)
+    _same_inputs(photos, excel)
+
+
+def test_mixed_altitude_references_in_a_face_keep_the_majority(tmp_path):
+    metas = tilted_face("A", "LE", n=3)                                     # GPSAltitude ~100 m
+    metas[("A", "LE", "rel.JPG")] = meta(alt=None, RelativeAltitude="+80.10", time="2026:09:08 08:30:00")
+    metas.update({("A", "TE", f"r{i}.JPG"): meta(alt=None, RelativeAltitude=50.0 + i, lat=40.0 + 1e-4 * i,
+                                                time=f"2026:09:08 09:0{i}:00") for i in range(3)})
+    folder, reader = photo_folder(tmp_path, metas)
+    photos, excel, _rows = _reopen(folder, reader)
+    rel = next(s for s in photos.shots if s.path.name == "rel.JPG")
+    assert rel.alt_m is None and rel.lat == 40.0
+    assert [s.alt_m for s in photos.face("A", "TE")] == [50.0, 51.0, 52.0]     # todas relativas: se quedan
+    warn = [w for w in photos.warnings if "altitud" in w and "referencia" in w]
+    assert len(warn) == 1 and warn[0].startswith("1 foto(s)") and "rel.JPG" in warn[0]
+    _same_inputs(photos, excel)

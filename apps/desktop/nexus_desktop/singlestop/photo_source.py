@@ -26,7 +26,8 @@ from pathlib import Path
 from typing import Callable
 
 from nexus_desktop.domain.exif import ExifTimeout, read_exif_batch
-from nexus_desktop.domain.telemetry import PITCH_KEYS, ROLL_KEYS, YAW_KEYS, first_number, read_telemetry
+from nexus_desktop.domain.telemetry import (
+    ALT_KEYS, PITCH_KEYS, ROLL_KEYS, YAW_KEYS, first_number, read_telemetry)
 from nexus_desktop.domain.wtg_folder import BLADES, scan_wtg
 from nexus_desktop.singlestop.excel_source import (
     _STANDARD_MSG, SourceError, _is_standard, _sample, _sort_key)
@@ -85,7 +86,8 @@ def _shot(path: Path, blade: str, face: str, order: int, meta: dict | None) -> S
                     yaw_deg=None, pitch_deg=None, distance_m=None, distance_kind=None, root_m=None)
     t = read_telemetry(meta)
     dist = t.distance_raw if t.distance_raw is not None and t.distance_raw > 0 else None
-    return Shot(path=path, blade=blade, face=face, order=order, lat=t.lat, lon=t.lon, alt_m=t.alt,
+    alt = t.alt if t.lat is not None else None    # sin posición válida tampoco vale su altitud
+    return Shot(path=path, blade=blade, face=face, order=order, lat=t.lat, lon=t.lon, alt_m=alt,
                 yaw_deg=_angle(meta, t.yaw, YAW_KEYS), pitch_deg=_angle(meta, t.pitch, PITCH_KEYS),
                 distance_m=dist, distance_kind=DIST_MEASURED if dist is not None else None,
                 root_m=None, roll_deg=_angle(meta, t.roll, ROLL_KEYS))
@@ -117,6 +119,28 @@ def read_photo_shots(folder: Path, exiftool: Path | None, reader: Callable[..., 
     return shots, exif
 
 
+def _altitude_reference(meta: dict | None) -> str:
+    """«gps» si la altitud sale de GPSAltitude; «relativa» si de RelativeAltitude (sobre el despegue)."""
+    return "gps" if first_number(meta or {}, ALT_KEYS[0]) is not None else "relativa"
+
+
+def _one_altitude_reference(shots: list[Shot], exif: dict) -> list[str]:
+    """En cada cara, si las altitudes vienen de referencias distintas (GPS y relativa al despegue), deja solo
+    las de la referencia mayoritaria (empate: GPS) y quita las otras. Devuelve las fotos afectadas."""
+    dropped: list[str] = []
+    for key in dict.fromkeys((s.blade, s.face) for s in shots):
+        with_alt = [s for s in shots if (s.blade, s.face) == key and s.alt_m is not None]
+        refs = Counter(_altitude_reference(exif.get(s.path)) for s in with_alt)
+        if len(refs) < 2:
+            continue
+        keep = "gps" if refs["gps"] >= refs["relativa"] else "relativa"
+        for s in with_alt:
+            if _altitude_reference(exif.get(s.path)) != keep:
+                s.alt_m = None
+                dropped.append(s.path.name)
+    return dropped
+
+
 def _camera_model(exif: dict) -> str | None:
     """El modelo de cámara más frecuente en los metadatos («ZenmuseP1», «M4E»…), o None."""
     models = Counter(str(m.get("Model")).strip() for m in exif.values()
@@ -132,6 +156,7 @@ def load_photo_folder(folder: Path, exiftool: Path | None, reader: Callable[...,
     cámara (inclinación y rumbo: sin ella no se sabe adónde miraba cada foto) o si parece Standard."""
     folder = Path(folder)
     shots, exif = read_photo_shots(folder, exiftool, reader, cancel)
+    mixed_altitude = _one_altitude_reference(shots, exif)
     no_meta: list[str] = []
     no_gps: list[str] = []
     no_angles: list[str] = []
@@ -167,6 +192,9 @@ def load_photo_folder(folder: Path, exiftool: Path | None, reader: Callable[...,
     if no_angles:
         warnings.append(f"{len(no_angles)} foto(s) sin rumbo o inclinación de la cámara en sus metadatos "
                         f"(se interpolan con las vecinas): {_sample(no_angles)}.")
+    if mixed_altitude:
+        warnings.append(f"{len(mixed_altitude)} foto(s) con la altitud en otra referencia que el resto de su cara "
+                        f"(GPS frente a relativa al despegue): se cargan sin altitud: {_sample(mixed_altitude)}.")
     if no_dist:
         warnings.append(NO_DISTANCE.format(n=len(no_dist), sample=_sample(no_dist)))
     return SingleStopInspection(folder=folder, source=SOURCE_PHOTOS, turbine=folder.name,
