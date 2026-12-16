@@ -69,3 +69,20 @@ def test_segmenter_failure_gives_none():
             raise RuntimeError("onnx")
 
     assert propose_tip_row(strip(blade_rows=(120, 399)), Broken(), tip_at_top=True) is None
+
+
+def test_the_window_mask_is_cleaned_to_its_largest_region_before_looking_for_the_tip(monkeypatch):
+    from nexus_desktop.singlestop import tip_proposal
+
+    calls = []
+    real = tip_proposal.clean_blade_mask
+
+    def spy(mask, anchor=None):
+        calls.append(anchor)
+        return real(mask, anchor)
+
+    monkeypatch.setattr(tip_proposal, "clean_blade_mask", spy)
+    img = strip(blade_rows=(120, 399))
+    img[200:240, 90:110] = BACKGROUND   # hueco dentro de la pala: no cambia el extremo
+    assert propose_tip_row(img, ThresholdSegmenter(), tip_at_top=True) == 120
+    assert calls == [None]

@@ -2,16 +2,18 @@
 
 El modelo mira solo el extremo de punta de la tira: una ventana de todo el ancho y WINDOW_RATIO
 anchos de alto, que empieza en la primera fila con imagen (las filas negras que la reconstrucción
-añade para incluir la punta no cuentan). De la máscara se toma la mancha más grande (el ruido se
-descarta) y su fila más cercana al extremo es la punta. Si esa mancha toca el borde de la ventana
-en ese extremo, la pala sigue fuera de la imagen: la punta no se ve y no se propone nada.
+añade para incluir la punta no cuentan). De la máscara se toma la mancha más grande, con sus huecos
+rellenos (`mask_check.clean_blade_mask`; el ruido se descarta), y su fila más cercana al extremo es
+la punta. Si esa mancha toca el borde de la ventana en ese extremo, la pala sigue fuera de la
+imagen: la punta no se ve y no se propone nada.
 """
 from __future__ import annotations
 
 import logging
 
-import cv2
 import numpy as np
+
+from nexus_desktop.singlestop.mask_check import clean_blade_mask
 
 log = logging.getLogger(__name__)
 
@@ -49,12 +51,10 @@ def propose_tip_row(strip_bgr: np.ndarray, segmenter, tip_at_top: bool) -> float
         return None
     if mask.shape[:2] != window.shape[:2]:
         return None
-    count, labels, stats, _centroids = cv2.connectedComponentsWithStats((mask > 0).astype(np.uint8), connectivity=8)
-    if count <= 1:   # solo el fondo
+    rows = np.flatnonzero(clean_blade_mask(mask).any(axis=1))   # la mancha más grande, sin huecos
+    if rows.size == 0:
         return None
-    blade = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
-    y0 = int(stats[blade, cv2.CC_STAT_TOP])
-    y1 = y0 + int(stats[blade, cv2.CC_STAT_HEIGHT]) - 1
+    y0, y1 = int(rows[0]), int(rows[-1])
     if tip_at_top:
         return None if y0 == 0 else float(top + y0)
     return None if y1 == size - 1 else float(top + y1)

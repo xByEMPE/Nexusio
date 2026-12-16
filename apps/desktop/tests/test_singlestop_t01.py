@@ -13,13 +13,13 @@ y SS también con el recorrido del dron (`drone_path_m`); en los bordes de salid
 empezar el dron gira casi sin moverse y lo que miran las fotos recorre 3–4 m más que el dron.
 
 Medidas sobre el plano de la pala (eje por foto y `pixel_to_blade`), sin anclar con el técnico (radios
-de la reconstrucción): el ancho de pala frente al radio en PS y SS, con las máscaras del modelo sobre las
-fotos originales, coincide entre las palas inclinadas (A, C) y la vertical (B) y entre PS y SS de cada
-pala (diferencia relativa mediana ≤ 8 % a 20–70 m). Con todas las fotos no se cumple en T01 (B/PS, con
-el láser cerca de un borde de la pala: límite conocido del plano que mira a la cámara, marcada xfail
-estricta); sí debe cumplirse con las fotos cuyo centro cae en la mitad central de la cuerda. Y el centro
-de una foto de LE, visto desde la siguiente en el píxel que da la geometría del vuelo, tiene el mismo
-radio (menos de 0,3 m).
+de la reconstrucción): el ancho de pala frente al radio en PS y SS, con las máscaras del modelo limpias y
+comprobadas como en el producto (`mask_check`) sobre las fotos originales, coincide entre las palas
+inclinadas (A, C) y la vertical (B) y entre PS y SS de cada pala (diferencia relativa mediana ≤ 8 % a
+20–70 m). Con todas las fotos no se cumple en T01 (B/PS, con el láser cerca de un borde de la pala:
+límite conocido del plano que mira a la cámara, marcada xfail estricta); sí debe cumplirse con las fotos
+cuyo centro cae en la mitad central de la cuerda. Y el centro de una foto de LE, visto desde la
+siguiente en el píxel que da la geometría del vuelo, tiene el mismo radio (menos de 0,3 m).
 
 Requiere la carpeta de ejemplo (NEXUS_SAMPLE_SINGLE_STOP) y exiftool (NEXUS_EXIFTOOL, el
 incluido con la app, el PATH o NEXUS_EXIFTOOL_SAMPLE); si faltan, se omite. Sin el modelo de
@@ -46,9 +46,10 @@ from nexus_desktop.singlestop import reconstruct
 from nexus_desktop.singlestop.geometry import (
     camera_axes, enu, focal_px, root_distances_from_path, usable_roll, view_direction,
 )
+from nexus_desktop.singlestop.mask_check import check_blade_mask, clean_blade_mask
 from nexus_desktop.singlestop.projection import pixel_to_blade
 from nexus_desktop.singlestop.reconstruct import positioned_shots, reconstruct_single_stop
-from nexus_desktop.singlestop.stitch import MIN_RUN_PX, mask_in_photo, rotate_image
+from nexus_desktop.singlestop.stitch import mask_in_photo, rotate_image
 from nexus_desktop.vision.stitcher import resize_for_processing
 
 SAMPLE = Path(os.environ.get("NEXUS_SAMPLE_SINGLE_STOP", r"C:\Users\airsc\Documents\Inspeccion Single stop"))
@@ -186,12 +187,21 @@ def test_t01_excel_is_kept_and_no_new_one_is_written(insp):
 
 # --- medidas sobre el plano de la pala (eje por foto + proyección) ---------------------------------
 
-def blade_mask(photo, segmenter, small: np.ndarray) -> np.ndarray:
+MASK_DISCARDED = "máscara descartada"   # prefijo del motivo cuando `check_blade_mask` no da por buena la máscara
+
+
+def blade_mask(photo, segmenter, small: np.ndarray) -> np.ndarray | str:
     """Máscara 0/1 de la pala en la foto reducida sin girar, como en la reconstrucción: el modelo
-    reconoce la pala vertical, así que se aplica a la foto girada con α (punta arriba) y se devuelve."""
+    reconoce la pala vertical, así que se aplica a la foto girada con α (punta arriba), se limpia con el
+    centro de la foto como ancla (`clean_blade_mask`), se comprueba (`check_blade_mask`) y se devuelve;
+    o el motivo del descarte."""
     turned, valid = rotate_image(small, photo.axis_image_deg)
     predicted = np.where(valid > 0, segmenter.predict(turned), 0).astype(np.uint8)
-    return (mask_in_photo(predicted, photo.axis_image_deg, small.shape) > 0).astype(np.uint8)
+    cleaned = clean_blade_mask(predicted, ((turned.shape[1] - 1) / 2.0, (turned.shape[0] - 1) / 2.0))
+    check = check_blade_mask(cleaned, valid)
+    if not check.ok:
+        return f"{MASK_DISCARDED} ({check.reason})"
+    return (mask_in_photo(cleaned, photo.axis_image_deg, small.shape) > 0).astype(np.uint8)
 
 
 @dataclass
@@ -211,10 +221,10 @@ def blade_run_px(mask: np.ndarray, width: int, height: int, alpha_deg: float) ->
     """(t₋, t₊): extremos de la pala en px de la foto ORIGINAL sobre la perpendicular al eje que pasa por
     el centro (dirección `(cos α, sin α)`, x derecha, y abajo; t₋ < 0 < t₊), o el motivo para no usarla.
 
-    Regla de la máscara (fijada antes de ver resultados): sobre esa recta, dentro de la foto, la pala debe
-    cruzar en un solo tramo de píxeles y ninguno de sus extremos puede tocar el borde de la foto. Los tramos
-    de menos de MIN_RUN_PX píxeles de la foto reducida (el mismo mínimo que la unión) son ruido y no
-    cuentan. Además el tramo debe contener el centro de la foto (el láser mide la pala).
+    La máscara ya pasó la limpieza y la comprobación del producto (`blade_mask`). Para medir un ancho
+    quedan dos condiciones: sobre esa recta, dentro de la foto, el tramo de pala debe contener el centro
+    de la foto (el láser mide la pala) y ninguno de sus extremos puede tocar el borde de la foto (ese
+    borde de la pala no se ve).
     """
     scale = mask.shape[1] / width                       # foto reducida / original
     alpha = np.radians(alpha_deg)
@@ -226,21 +236,13 @@ def blade_run_px(mask: np.ndarray, width: int, height: int, alpha_deg: float) ->
     ts, xs, ys = ts[inside], xs[inside], ys[inside]
     blade = mask[(ys * mask.shape[0] / height).astype(int), (xs * scale).astype(int)] > 0
     edges = np.flatnonzero(np.diff(np.concatenate([[0], blade.astype(np.int8), [0]])))
-    runs = [(a, b - 1) for a, b in zip(edges[::2], edges[1::2]) if (b - a) * scale >= MIN_RUN_PX]
-    if not runs:
-        return "sin pala en la perpendicular"
-    if len(runs) > 1:
-        return "varios tramos"
-    first, last = runs[0]
-    if first == 0 or last == len(ts) - 1:
-        return "pala hasta el borde"
-    t_minus, t_plus = float(ts[first]) - 0.5, float(ts[last]) + 0.5
-    if not t_minus < 0 < t_plus:
-        return "centro sin pala"
-    return t_minus, t_plus
-
-
-MASK_RULE_REASONS = ("sin pala en la perpendicular", "varios tramos", "pala hasta el borde")
+    for first, last in zip(edges[::2], edges[1::2] - 1):
+        t_minus, t_plus = float(ts[first]) - 0.5, float(ts[last]) + 0.5
+        if t_minus < 0 < t_plus:
+            if first == 0 or last == len(ts) - 1:
+                return "pala hasta el borde"
+            return t_minus, t_plus
+    return "centro sin pala"
 
 
 def photo_width(photo, segmenter) -> WidthSample | str:
@@ -254,7 +256,10 @@ def photo_width(photo, segmenter) -> WidthSample | str:
     height, width = img.shape[:2]
     small = resize_for_processing(img)
     del img
-    run = blade_run_px(blade_mask(photo, segmenter, small), width, height, photo.axis_image_deg)
+    mask = blade_mask(photo, segmenter, small)
+    if isinstance(mask, str):
+        return mask
+    run = blade_run_px(mask, width, height, photo.axis_image_deg)
     if isinstance(run, str):
         return run
     t_minus, t_plus = run
@@ -343,8 +348,9 @@ def compare_width_profiles(title: str, profiles: dict, counts: dict, insufficien
         report.append(f"  {name}: {median:.1%}   [" + ", ".join(f"{v:.1%}" for v in rel) + "]")
         if median > WIDTH_MAX_MEDIAN_REL:
             failures.append(f"{name}: {median:.1%} con {len(rel)} radios")
-    lost = {f"{k[0]}/{k[1]}": sum(v for r, v in counts[k][1].items() if r in MASK_RULE_REASONS) for k in profiles}
-    report.append(f"Fotos descartadas por la regla de la máscara: {lost}")
+    lost = {f"{k[0]}/{k[1]}": sum(v for r, v in counts[k][1].items() if r.startswith(MASK_DISCARDED))
+            for k in profiles}
+    report.append(f"Fotos con la máscara descartada por check_blade_mask: {lost}")
     return report, failures
 
 

@@ -7,8 +7,10 @@ Por cara (fotos en `order`, sin las excluidas):
 2. La posición de cada foto en la tira sale de la geometría del vuelo (`geometry.photo_layout`,
    con la focal en píxeles de la foto REDUCIDA); cada foto se gira lo que pide el eje de la pala
    visto con su propia cámara (punta arriba). La máscara del modelo se calcula sobre la foto ya
-   girada (reconoce la pala vertical) y `stitch.stitch_face` une como Standard: foto entera,
-   alineación lateral con la pala, fusión con rampas.
+   girada (reconoce la pala vertical), se limpia y se comprueba con la geometría
+   (`mask_check`: una región por el centro, vertical); la que no cumple se descarta y esa foto se
+   une solo con su posición. `stitch.stitch_face` une como Standard: foto entera, alineación
+   lateral con la pala, fusión con rampas.
 3. La calibración sale de los metros a la raíz de cada foto (`geometry.fit_calibration`); si la
    raíz o la punta caen fuera de la tira se añaden filas negras hasta incluirlas.
 4. La tira se guarda como en Standard (`strip_path`, `clamp_strip`, `write_jpeg`).
@@ -64,6 +66,7 @@ from nexus_desktop.singlestop.geometry import (
     shot_gsd_mm_px,
     turning_photos,
 )
+from nexus_desktop.singlestop.mask_check import check_blade_mask, clean_blade_mask
 from nexus_desktop.singlestop.model import (
     DIST_PLANNED, METHOD_SINGLE_STOP, SOURCE_EXCEL, Shot, SingleStopInspection,
 )
@@ -114,6 +117,9 @@ OBLIQUE = "{n} {noun} con la cámara a más de 15° de la perpendicular a la pal
 LOW_RESOLUTION = "Resolución menor de 1 px/mm en {n} {noun}"
 LENGTH_PREFIX = "Longitud medida con el vuelo:"
 LENGTH_MISMATCH = LENGTH_PREFIX + " {measured} m frente a {length} m ({pct} %)"
+MASKS_DISCARDED = "{code}: en {n} {noun} no se reconoció bien la pala; se unen solo con su posición."
+ALL_MASKS_DISCARDED = ("{code}: en las {n} fotos no se reconoció bien la pala; se unen solo con su posición, "
+                       "sin ajuste fino.")
 ANCHOR_OUTSIDE = "La línea de la {line} queda fuera de la tira."
 DERIVED_OUTSIDE = ("Con la línea de la {line} ahí, la {other} quedaría muy fuera de la tira: revisa que la "
                    "línea marcada sea la de la {line}.")
@@ -387,7 +393,16 @@ def _face(blade: str, face: str, shots: list[Shot], exif: dict[Path, dict | None
             progress(f"  {face}: pala en la foto {n + 1} de {len(images)}", 0.8 + 0.05 * n / len(images))
             turned, valid = rotate_image(small, angle)
             predicted = np.where(valid > 0, segmenter.predict(turned), 0).astype(np.uint8)
-            masks.append(mask_in_photo(predicted, angle, small.shape))
+            # la pala pasa por el centro (el láser) y en la foto girada es vertical: si no, sin máscara
+            cleaned = clean_blade_mask(predicted, ((turned.shape[1] - 1) / 2.0, (turned.shape[0] - 1) / 2.0))
+            check = check_blade_mask(cleaned, valid)
+            masks.append(mask_in_photo(cleaned, angle, small.shape) if check.ok else None)
+        discarded = sum(1 for m in masks if m is None)
+        if discarded == len(masks):   # ninguna sirve: como sin modelo
+            warn(ALL_MASKS_DISCARDED.format(code=code, n=discarded), 0.85)
+            masks = None
+        elif discarded:
+            warn(MASKS_DISCARDED.format(code=code, n=discarded, noun=_photos_noun(discarded)), 0.85)
     progress(f"  {face}: uniendo {len(images)} fotos…", 0.85)
     strip = stitch_face(images, offsets, layout.angle_deg, masks, fine=fine, photo_angles=layout.photo_angles)
     for message in strip.warnings:
