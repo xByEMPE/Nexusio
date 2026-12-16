@@ -288,6 +288,65 @@ bordes de ataque los 82 m con un 2 % de tolerancia):
 - Las coordenadas del Excel de ejemplo están desplazadas respecto al EXIF (anonimizadas, hasta
   unos 730 km): se usan las del GPS de las fotos y se avisa una vez.
 
+### Radio y medidas sobre la pala (desde la versión 0.4.0)
+
+En Single Stop la pala sale inclinada en las fotos (en las palas que apuntan hacia abajo, casi
+horizontal en LE/TE y casi invertida en PS/SS). Las fotos **no se giran**: el portal calcula el radio
+y las medidas de un daño sobre el plano de la pala a partir de unos datos que envía la app.
+
+**Qué se envía por foto.** Además del radio y el GSD de siempre, cada foto Single Stop lleva:
+- la dirección de la pala en la foto, de la raíz a la punta (`axis_image_deg`; 0° = hacia arriba);
+- el ángulo entre la cámara y la pala (`axis_view_deg`; 90° = la cámara mira la pala de frente);
+- la focal en píxeles de la foto original (`focal_px`);
+- la fiabilidad de su eje (`axis_confidence`) y la del radio de su cara (`radius_confidence`).
+
+La inspección se marca con el método (`standard` o `single_stop`). En Standard no se envía nada
+nuevo y el portal mide como siempre. Los tres datos del eje van juntos o no van: una foto sin ellos
+se mide en el portal con la fórmula de siempre.
+
+**Radio confirmado, con una referencia o estimado.** Cada cara muestra en la verificación cómo se
+obtuvo su radio:
+- *Radio confirmado*: el técnico confirmó la raíz y la punta sobre la tira. El radio de cada foto se
+  ancla en las dos y no depende de la escala del GPS.
+- *Radio con una referencia*: solo se confirmó una de las dos. El radio se ancla en esa y la escala
+  sale de la geometría del vuelo.
+- *Radio estimado*: no se confirmó ninguna. El radio sale del recorrido del dron. Al «Terminar», la
+  app avisa de cuántas caras tienen el radio estimado; se pueden subir igual.
+
+**Medida poco fiable.** Una cara avisa «N fotos con la cámara a más de 15° de la perpendicular a la
+pala: medidas poco fiables en ellas» cuando hay fotos tomadas de lado (por ejemplo, mientras el dron
+giraba), y «Resolución menor de 1 px/mm en N fotos». Esas fotos se miden igual, pero el portal las
+marca como de fiabilidad baja.
+
+**Cómo se colocan la raíz y la punta.** En la verificación, bajo cada cara, «Ajustar raíz y punta…»
+abre la tira en dos zonas, la de la punta y la de la raíz, a tamaño real:
+1. Haz clic donde termina la pala (la punta) y donde empieza (la raíz). La línea queda colocada.
+2. Una línea **discontinua** es solo una propuesta: la estimada con el vuelo, la deducida de la otra
+   línea o la punta que propone el modelo de segmentación. Si está bien, pulsa «Usar esta línea»; si
+   no, haz clic en el sitio correcto.
+3. Pulsa «Confirmar raíz y punta», «Confirmar solo la raíz» o «Confirmar solo la punta».
+
+Si las dos líneas no cuadran con la longitud de pala (por ejemplo, invertidas, o con una sola línea
+la otra quedaría muy fuera de la tira), la app lo rechaza con un mensaje y no cambia nada. Ajustar
+otra vez siempre parte de la cara tal como se procesó.
+
+**Archivos «lista para subir».** Esta versión guarda el archivo en el formato 4. **El importador
+0.3.0 o anterior no puede abrir un archivo hecho con esta versión.** Un archivo hecho con 0.3.0 o
+anterior sí se abre, pero sus caras no traen el eje por foto: se suben con «radio estimado» y no se
+pueden ajustar («Ajustar raíz y punta…» queda desactivado). Para ajustarlas hay que volver a
+procesar la inspección.
+
+**Comprobación con T01** (pruebas lentas de `tests/test_singlestop_t01.py`, sin confirmar raíz ni
+punta):
+- Un mismo punto visto en dos fotos consecutivas de LE da el mismo radio, con 5 cm de diferencia como
+  mucho.
+- El ancho de la pala frente al radio coincide entre palas (A/SS frente a B/SS: 5,9 %) cuando el
+  láser da en el centro de la pala. En B/PS, donde el láser da cerca de un borde de la pala, el ancho
+  sale un 11,7 % más estrecho que en B/SS (ver «Límites conocidos»).
+- El modelo de segmentación marca a veces el suelo o la torre como pala cuando se fotografía la pala
+  desde arriba (A/PS, C/SS); esas fotos no sirven para esta comprobación, pero no afectan a las medidas
+  del portal.
+
 ## Ajustes avanzados: Hermes
 
 Módulo opcional para subir las secuencias de una turbina a Hermes (SGRE, API Data Import v2).
@@ -424,6 +483,16 @@ la respuesta íntegra para afinarla. No se ha probado contra Hermes real.
   `confidence = "low"`; en el portal el visor lo muestra como «escala estimada». En la
   verificación se ve como «≈1,12» (medido: «1,12»; sin escala: «—») y cada sección indica cuántas
   fotos tienen escala estimada o ninguna. Las mediciones sobre una foto estimada son aproximadas.
+- **Single Stop: las medidas son exactas cerca del centro de la foto.** La escala de cada foto sale
+  de la distancia que mide el láser en su centro, y el portal mide sobre un plano que pasa por ese
+  punto y mira a la cámara, no sobre la superficie real de la pala. Cerca del centro de la foto las
+  medidas son exactas. En las fotos donde el centro cae cerca de un borde de la pala, los anchos
+  pueden salir desviados en torno a un 10–15 % (medido en T01, cara de presión de la pala B: 11,7 %).
+  **Para la medida que importa, centra el daño en la foto.** Si la superficie está girada respecto a
+  ese plano, el ancho sale algo corto (como en Standard).
+- **Single Stop: archivos de versiones anteriores.** Un archivo «lista para subir» de la versión
+  0.4.0 (formato 4) no se abre con el importador 0.3.0 o anterior. Las caras de un archivo anterior
+  se suben con «radio estimado» y no se pueden ajustar sin volver a procesar.
 - **Paso entre fotos al coser sin láser.** El cosedor usa 4,5 m de distancia por defecto cuando la
   foto no tiene láser; en la punta eso da un error medio de −9,4 % en el paso entre fotos (medición puntual de la investigación). No se ha
   cambiado (mejora posible aparte: usar el GSD estimado).

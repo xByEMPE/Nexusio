@@ -22,7 +22,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 APP_NAME = "nexus-desktop"
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 DEFAULT_SUPABASE_URL = "http://127.0.0.1:54321"  # Supabase local (desarrollo)
 USER_CONFIG_FILE = "config.json"
