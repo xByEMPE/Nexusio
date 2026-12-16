@@ -94,23 +94,38 @@ def _sample(names: list[str]) -> str:
     return ", ".join(names[:3]) + ("…" if len(names) > 3 else "")
 
 
+def _face_path(shots: list[Shot], blade: str, face: str):
+    """(coordenadas ENU, recorrido 3D) de una cara con >= 3 fotos ubicables; None si no se puede."""
+    face_shots = sorted((s for s in shots if s.blade == blade and s.face == face), key=lambda s: s.order)
+    if len(face_shots) < MIN_FACE_PHOTOS:
+        return None
+    try:
+        c = enu(face_shots)
+    except NoGeometry:
+        return None
+    return c, float(np.linalg.norm(np.diff(c, axis=0), axis=1).sum())
+
+
 def _is_standard(shots: list[Shot]) -> bool:
     """Las tres palas verticales (mayoría de caras con >= 3 fotos, cambio de altitud > 90 % del recorrido)."""
     for blade in BLADES:
         votes = []
         for face in sorted({s.face for s in shots if s.blade == blade}):
-            face_shots = sorted((s for s in shots if s.blade == blade and s.face == face), key=lambda s: s.order)
-            if len(face_shots) < MIN_FACE_PHOTOS:
+            fp = _face_path(shots, blade, face)
+            if fp is None:
                 continue
-            try:
-                c = enu(face_shots)
-            except NoGeometry:
-                continue
-            path = float(np.linalg.norm(np.diff(c, axis=0), axis=1).sum())
+            c, path = fp
             votes.append(path > 0 and abs(c[-1, 2] - c[0, 2]) > VERTICAL_RATIO * path)
         if not votes or sum(votes) * 2 <= len(votes):
             return False
     return True
+
+
+def has_geometry(shots: list[Shot]) -> bool:
+    """¿Hay al menos una cara con >= 3 fotos ubicables y algún desplazamiento? Sin eso `_is_standard` no
+    distingue nada (p. ej. un Excel sin GPS o con la misma posición en todas las filas)."""
+    return any((fp := _face_path(shots, blade, face)) is not None and fp[1] > 0
+               for blade, face in {(s.blade, s.face) for s in shots})
 
 
 def load_excel_folder(folder: Path) -> SingleStopInspection:
@@ -123,7 +138,20 @@ def load_excel_folder(folder: Path) -> SingleStopInspection:
         raise SourceError("Hay más de un Excel de inspección en la carpeta: "
                           + ", ".join(p.name for p in excels) + ". Deja solo uno.")
     rows = read_rows(excels[0])
+    shots, warnings = excel_shots(folder, rows)
 
+    if _is_standard(shots):
+        raise SourceError(_STANDARD_MSG)
+
+    turbine = next((str(r[1]).strip() for r in rows if r[1] not in (None, "") and str(r[1]).strip()), folder.name)
+    return SingleStopInspection(folder=folder, source=SOURCE_EXCEL, turbine=turbine,
+                                blade_length_m=None, shots=shots, warnings=warnings)
+
+
+def excel_shots(folder: Path, rows: list[tuple]) -> tuple[list[Shot], list[str]]:
+    """(Shot de cada foto de la carpeta con su fila del Excel, avisos). Sin decidir el método: eso lo hace
+    quien llama (`load_excel_folder` rechaza lo que parece Standard). SourceError si ninguna foto casa."""
+    folder = Path(folder)
     by_name: dict[str, list[tuple]] = {}
     for r in rows:
         by_name.setdefault(Path(str(r[4]).replace("\\", "/")).name.lower(), []).append(r)
@@ -164,10 +192,4 @@ def load_excel_folder(folder: Path) -> SingleStopInspection:
     no_photo = [Path(str(r[4]).replace("\\", "/")).name for r in rows if id(r) not in used]
     if no_photo:
         warnings.append(f"{len(no_photo)} fila(s) del Excel sin foto en la carpeta: {_sample(no_photo)}.")
-
-    if _is_standard(shots):
-        raise SourceError(_STANDARD_MSG)
-
-    turbine = next((str(r[1]).strip() for r in rows if r[1] not in (None, "") and str(r[1]).strip()), folder.name)
-    return SingleStopInspection(folder=folder, source=SOURCE_EXCEL, turbine=turbine,
-                                blade_length_m=None, shots=shots, warnings=warnings)
+    return shots, warnings

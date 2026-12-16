@@ -7,7 +7,8 @@ cámara y distancia del láser (módulo puro).
 - Cabeceo/alabeo/guiñada: GimbalPitch/Roll/YawDegree (o CameraPitch/Roll, FlightYawDegree). Pitch y
   roll se limitan a ±180; yaw se normaliza a [0, 360). Si faltan quedan en 0 con una advertencia.
 - Distancia: LRFTargetDistance (o MeasuredDistanceToBlade), tal como viene (`distance_raw`); válida
-  si 0 < d <= 7 m (`distance_ok`). Aquí nunca se inventa.
+  si 0 < d <= 7 m (`distance_ok`), o hasta el máximo que se pida (`max_distance`: 30 m en la subida de
+  Single Stop). Aquí nunca se inventa.
 
 La usan el Excel de la inspección (Standard y Single Stop) y el origen «carpeta de fotos» de Single
 Stop, para que los dos lean y formateen igual los mismos metadatos.
@@ -39,14 +40,15 @@ class Telemetry:
     distance_raw: float | None = None   # tal como viene del EXIF (puede estar fuera de rango)
     errors: list[str] = field(default_factory=list)    # impiden enviar la secuencia
     warnings: list[str] = field(default_factory=list)  # se envía, pero el usuario debe saberlo
+    distance_max: float = DISTANCE_MAX_M  # tope de la distancia válida (inclusivo)
 
     @property
     def distance_ok(self) -> bool:
-        return in_range(self.distance_raw)
+        return in_range(self.distance_raw, self.distance_max)
 
 
-def in_range(distance: float | None) -> bool:
-    return distance is not None and math.isfinite(distance) and DISTANCE_MIN_M < distance <= DISTANCE_MAX_M
+def in_range(distance: float | None, max_m: float = DISTANCE_MAX_M) -> bool:
+    return distance is not None and math.isfinite(distance) and DISTANCE_MIN_M < distance <= max_m
 
 
 def first_number(meta: dict, *keys: str) -> float | None:
@@ -63,9 +65,10 @@ def _valid_position(lat: float | None, lon: float | None) -> bool:
             and -90 <= lat <= 90 and -180 <= lon <= 180)
 
 
-def read_telemetry(meta: dict | None) -> Telemetry:
-    """Telemetría de una imagen. `meta` None/vacío (exiftool no pudo leerla) => error."""
-    t = Telemetry()
+def read_telemetry(meta: dict | None, max_distance: float = DISTANCE_MAX_M) -> Telemetry:
+    """Telemetría de una imagen. `meta` None/vacío (exiftool no pudo leerla) => error.
+    `max_distance`: tope de la distancia válida (7 m; 30 m en la subida de Single Stop)."""
+    t = Telemetry(distance_max=max_distance)
     if not meta:
         t.errors.append("No se pudo leer el EXIF de la primera imagen (exiftool no devolvió metadatos).")
         return t
@@ -101,9 +104,9 @@ def read_telemetry(meta: dict | None) -> Telemetry:
 
     status = meta.get("LRFStatus")
     t.distance_raw = first_number(meta, *DISTANCE_KEYS)
-    if not in_range(t.distance_raw):
+    if not in_range(t.distance_raw, max_distance):
         why = f" (estado del láser: {status})" if status not in (None, "", "Normal") else ""
         shown = "sin dato" if t.distance_raw is None else f"{t.distance_raw:g} m"
         t.warnings.append(f"Distancia al aguijón {shown} no válida (debe ser mayor a 0 y hasta "
-                          f"{DISTANCE_MAX_M:g} m){why}.")
+                          f"{max_distance:g} m){why}.")
     return t

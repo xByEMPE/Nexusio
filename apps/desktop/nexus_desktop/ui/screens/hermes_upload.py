@@ -6,6 +6,9 @@ Decisiones:
 - La distancia al aguijón no válida (ausente, 0 o mayor a 7 m; un valor real > 0 y <= 7 se respeta) bloquea la secuencia en la vista previa; se puede
   corregir a mano o, de forma explícita (casilla desmarcada por defecto), sustituir por 4.5 m, y
   la sustitución queda en el registro con el valor original.
+- Single Stop (método detectado con `plan.detect_method` y mostrado bajo la carpeta): sus distancias reales
+  valen hasta 30 m, se envían tal cual y nunca se reescriben en el Excel; no hay sustitución, solo la
+  corrección manual. Sin Excel se escribe el Excel Single Stop (nunca el de Standard).
 - La turbina solo se marca «complete» si TODO subió bien (ver hermes/uploader.py).
 """
 from __future__ import annotations
@@ -22,6 +25,8 @@ from nexus_desktop.hermes import prefs
 from nexus_desktop.hermes.client import HermesApiError
 from nexus_desktop.hermes.telemetry import DEFAULT_DISTANCE_M
 from nexus_desktop.hermes.uploader import HermesUploader, UploadReport, UploadState
+from nexus_desktop.singlestop.excel_source import SourceError
+from nexus_desktop.singlestop.model import METHOD_SINGLE_STOP, METHOD_STANDARD
 from nexus_desktop.ui.screens.base import Screen
 from nexus_desktop.ui.theme import TOKENS, font
 from nexus_desktop.ui.widgets import LogPanel
@@ -53,6 +58,7 @@ class HermesUploadScreen(Screen):
         self._rows: dict[str, tuple[str, str]] = {}
         self._suggested = ""
         self.last_report: UploadReport | None = None
+        self.method = METHOD_STANDARD  # de la carpeta elegida (`plan.detect_method`)
 
         head = ttk.Frame(self)
         head.pack(fill="x")
@@ -90,6 +96,8 @@ class HermesUploadScreen(Screen):
         self.preview_button.grid(row=1, column=2, sticky="e", pady=(8, 0))
         self.form_status = ttk.Label(form, text="", style="Panel.Muted.TLabel", wraplength=700, justify="left")
         self.form_status.grid(row=2, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        self.method_label = ttk.Label(form, text="", style="Panel.Muted.TLabel")
+        self.method_label.grid(row=3, column=0, columnspan=3, sticky="w", pady=(4, 0))
         for entry in (self.id_entry, self.turbine_entry):
             entry.bind("<Return>", lambda _e: self.preview())
 
@@ -207,12 +215,23 @@ class HermesUploadScreen(Screen):
 
     def _load_folder(self, path: Path) -> None:
         self.folder_label.configure(text=str(path))
+        self.method_label.configure(text="")
         self._status("Leyendo la carpeta…")
-        self.run_async(lambda: scan_wtg(path), self._folder_read, lambda e: self._status(
+        state = self.app.state
+        # Si la carpeta es la que acaba de procesar la app, su método manda sobre la detección.
+        app_method = state.method if state.wtg is not None and Path(state.wtg.path) == Path(path) else None
+
+        def work():
+            wtg = scan_wtg(path)
+            return wtg, planmod.detect_method(path, app_method, exiftool=resolve_exiftool())
+
+        self.run_async(work, lambda r: self._folder_read(*r), lambda e: self._status(
             f"No se pudo leer la carpeta: {e}", error=True))
 
-    def _folder_read(self, wtg) -> None:
+    def _folder_read(self, wtg, detected: tuple[str, str] | None = None) -> None:
         self.wtg = wtg
+        self.method, why = detected or (METHOD_STANDARD, planmod.WHY_DEFAULT)
+        self.method_label.configure(text=f"Método: {planmod.METHOD_NAMES[self.method]} ({why})")
         self.plan = None
         self.state = UploadState()
         self._fill_tree()
@@ -253,7 +272,7 @@ class HermesUploadScreen(Screen):
             self._status(EXIFTOOL_MISSING, error=True)
             return
         inspection, turbine = inputs
-        wtg = self.wtg
+        wtg, method = self.wtg, self.method
         self._status("Leyendo la telemetría de las primeras fotos…")
         self.preview_button.state(["disabled"])
 
@@ -266,7 +285,7 @@ class HermesUploadScreen(Screen):
                 prefs.save_inspection_id(wtg.path, inspection)  # el Importador lo usará en el Excel
             except OSError:
                 pass
-            self.plan = planmod.UploadPlan(inspection, turbine, seqs, omitted)
+            self.plan = planmod.UploadPlan(inspection, turbine, seqs, omitted, method=method)
             self.state = UploadState()
             self._fill_tree()
             blocked = sum(1 for s in seqs if s.blocked)
@@ -284,10 +303,19 @@ class HermesUploadScreen(Screen):
                 if messagebox.askretrycancel("Excel no actualizado", str(exc) + "\n\n¿Reintentar?", parent=self):
                     self.preview()
                 return
+            if isinstance(exc, SourceError):  # Single Stop: la inspección no se pudo leer (no se escribe nada)
+                self.app.hermes_log().add("error", str(exc))
+                self._status(str(exc), error=True)
+                self._set_enabled()
+                return
             self.app.hermes_log().add("error", "No se pudo leer el EXIF para la vista previa.", exc)
             self._status(f"No se pudo leer la telemetría: {exc}", error=True)
             self._set_enabled()
 
+        if method == METHOD_SINGLE_STOP:
+            self.run_async(lambda: planmod.build_sequences_single_stop(wtg, exiftool, turbine, inspection),
+                           done, failed)
+            return
         self.run_async(lambda: planmod.build_sequences_with_excel(wtg, exiftool, turbine, inspection), done, failed)
 
     def _fill_tree(self) -> None:
@@ -341,6 +369,8 @@ class HermesUploadScreen(Screen):
         if seq.distance_override is not None:
             self.distance_entry.insert(0, f"{seq.distance_override:g}")
         self.substitute_check.state(["selected" if seq.substitute_default else "!selected"])
+        if seq.single_stop:  # Single Stop nunca sustituye: solo la corrección manual
+            self.substitute_check.state(["disabled", "!selected"])
 
     def _set_substitute_enabled(self, on: bool) -> None:
         flag = ["!disabled"] if on else ["disabled"]
@@ -356,7 +386,7 @@ class HermesUploadScreen(Screen):
             seq.distance_override = None
         else:
             try:
-                seq.distance_override = planmod.parse_distance(text)
+                seq.distance_override = planmod.parse_distance(text, seq.distance_max)
             except ValueError as exc:
                 self._status(str(exc), error=True)
                 return
@@ -459,6 +489,9 @@ class HermesUploadScreen(Screen):
         if fixes and not target.is_file():
             self.app.hermes_log().add("warning", "No hay Excel en la carpeta: las distancias corregidas se envían "
                                                  "a Hermes pero no quedan registradas en un Excel.")
+        elif fixes and plan.method == METHOD_SINGLE_STOP:  # las distancias reales (hasta 30 m) no se tocan
+            update_workbook(target, distance_fixes=fixes, valid_max_m=planmod.distance_max(METHOD_SINGLE_STOP))
+            self.app.hermes_log().add("info", f"Excel actualizado con las distancias corregidas de {len(fixes)} secuencia(s).")
         elif fixes:
             update_workbook(target, distance_fixes=fixes)
             self.app.hermes_log().add("info", f"Excel actualizado con las distancias corregidas de {len(fixes)} secuencia(s).")

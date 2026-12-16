@@ -20,7 +20,9 @@ from nexus_desktop.domain.exif import num
 from nexus_desktop.domain.telemetry import (  # noqa: F401  (se reexportan)
     DISTANCE_MAX_M, DISTANCE_MIN_M, Telemetry, in_range, read_telemetry)
 
-DEFAULT_DISTANCE_M = 4.5  # solo si el usuario pide expresamente sustituir
+DEFAULT_DISTANCE_M = 4.5  # solo si el usuario pide expresamente sustituir (nunca en Single Stop)
+# Single Stop fotografía desde más lejos (9-12 m reales): en su subida vale 0 < d <= 30 m y nada se sustituye.
+SINGLE_STOP_DISTANCE_MAX_M = 30.0
 HERMES_EXIF_FIELDS = ("Date", "FNumber", "FocalLengthIn35mmFormat")
 
 
@@ -36,10 +38,12 @@ def missing_hermes_exif(meta: dict) -> list[str]:
     return missing
 
 
-def from_exif(meta: dict | None, check_hermes_exif: bool = True) -> Telemetry:
+def from_exif(meta: dict | None, check_hermes_exif: bool = True,
+              max_distance: float = DISTANCE_MAX_M) -> Telemetry:
     """Telemetría de una imagen. `meta` None/vacío (exiftool no pudo leerla) => error.
-    La lectura es `domain.telemetry.read_telemetry`; aquí solo se añade la comprobación de Hermes."""
-    t = read_telemetry(meta)
+    La lectura es `domain.telemetry.read_telemetry`; aquí solo se añade la comprobación de Hermes.
+    `max_distance`: tope de la distancia válida (7 m; `SINGLE_STOP_DISTANCE_MAX_M` en Single Stop)."""
+    t = read_telemetry(meta, max_distance)
     if not meta:
         return t
     missing = missing_hermes_exif(meta) if check_hermes_exif else []

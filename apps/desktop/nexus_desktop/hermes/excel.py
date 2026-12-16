@@ -335,12 +335,15 @@ def generate_safe(wtg: WtgFolder, exiftool: Path, turbine: str, inspection_id: s
 
 
 def update_workbook(path: Path, inspection_id: str | int | None = None,
-                    distance_fixes: dict[tuple[str, str], float] | None = None) -> int:
+                    distance_fixes: dict[tuple[str, str], float] | None = None,
+                    valid_max_m: float = SHIELD_MAX_M) -> int:
     """Actualiza EN SITIO el Excel existente (escritura atómica) y devuelve el número de filas de datos.
 
     - `inspection_id`: pone ese valor (como texto) en la columna InspectionId de TODAS las filas.
     - `distance_fixes`: {(pala, lado «LE»…): metros}; en las filas de esa secuencia cuya distancia no es
       válida (vacía, 0 o > 7) pone el valor corregido (así el Excel coincide con lo enviado a la API).
+      `valid_max_m`: tope de la distancia válida; en Single Stop 30 m, así sus distancias reales de 9-12 m
+      nunca se reescriben.
     El resto de columnas y celdas no se tocan (no se vuelve a sortear nada).
     Lanza ExcelWriteError si no se puede escribir (archivo abierto en Excel, etc.) y ValueError si el
     archivo no tiene las cabeceras esperadas."""
@@ -365,7 +368,7 @@ def update_workbook(path: Path, inspection_id: str | int | None = None,
                 face = SIDE_CODES.get(row[3].value)
                 fix = distance_fixes.get((row[2].value, face))
                 cur = row[12].value
-                if fix is not None and not (isinstance(cur, (int, float)) and 0 < cur <= SHIELD_MAX_M):
+                if fix is not None and not (isinstance(cur, (int, float)) and 0 < cur <= valid_max_m):
                     row[12].value = fix
         fd, tmp = tempfile.mkstemp(prefix=".xlsx_", suffix=".tmp", dir=path.parent)
         os.close(fd)
@@ -397,7 +400,7 @@ def read_rows(path: Path) -> list[Row]:
         wb.close()
 
 
-def _row_telemetry(r: Row) -> Telemetry:
+def _row_telemetry(r: Row, max_distance: float = tel.DISTANCE_MAX_M) -> Telemetry:
     """Telemetría de una fila. Una fila con GPS y un ángulo vacío (el Excel de Single Stop deja vacío el
     ángulo que falta) se lee con 0, como cuando ese Excel escribía 0; solo en memoria, el archivo no se toca.
     (Las filas de Standard con ángulos vacíos no traen GPS: siguen igual.)"""
@@ -406,20 +409,24 @@ def _row_telemetry(r: Row) -> Telemetry:
         angles = tuple(0 if a is None else a for a in angles)
     meta = {"GPSLatitude": r[5], "GPSLongitude": r[6], "GPSAltitude": r[7], "GimbalPitchDegree": angles[0],
             "GimbalRollDegree": angles[1], "GimbalYawDegree": angles[2], "LRFTargetDistance": r[12]}
-    return tel.from_exif({k: v for k, v in meta.items() if v is not None} or None, check_hermes_exif=False)
+    return tel.from_exif({k: v for k, v in meta.items() if v is not None} or None, check_hermes_exif=False,
+                         max_distance=max_distance)
 
 
-def image_telemetry(rows: list[Row]) -> dict[tuple[str, str], dict[str, Telemetry]]:
-    """{(pala, lado): {nombre de imagen: telemetría}} desde las filas del Excel."""
+def image_telemetry(rows: list[Row], max_distance: float = tel.DISTANCE_MAX_M
+                    ) -> dict[tuple[str, str], dict[str, Telemetry]]:
+    """{(pala, lado): {nombre de imagen: telemetría}} desde las filas del Excel (`max_distance`: tope de
+    la distancia válida, 30 m en Single Stop)."""
     out: dict[tuple[str, str], dict[str, Telemetry]] = {}
     for r in rows:
         face = SIDE_CODES.get(r[3])
         if face is not None:
-            out.setdefault((r[2], face), {})[Path(str(r[4])).name] = _row_telemetry(r)
+            out.setdefault((r[2], face), {})[Path(str(r[4])).name] = _row_telemetry(r, max_distance)
     return out
 
 
-def sequence_telemetry(rows: list[Row], wtg: WtgFolder) -> dict[tuple[str, str], Telemetry]:
+def sequence_telemetry(rows: list[Row], wtg: WtgFolder,
+                       max_distance: float = tel.DISTANCE_MAX_M) -> dict[tuple[str, str], Telemetry]:
     """Telemetría por secuencia desde las filas del Excel: la fila de la primera imagen de la
     secuencia (como el legado; si no está, la primera fila del lado). Mismos criterios de validación."""
     first_row: dict[tuple[str, str], Row] = {}
@@ -438,7 +445,7 @@ def sequence_telemetry(rows: list[Row], wtg: WtgFolder) -> dict[tuple[str, str],
                 continue
             r = by_name.get((blade, face, imgs[0].name)) or first_row.get((blade, face))
             if r is None:
-                out[(blade, face)] = Telemetry(errors=["La secuencia no está en el Excel."])
+                out[(blade, face)] = Telemetry(errors=["La secuencia no está en el Excel."], distance_max=max_distance)
                 continue
-            out[(blade, face)] = _row_telemetry(r)
+            out[(blade, face)] = _row_telemetry(r, max_distance)
     return out

@@ -4,9 +4,13 @@ Un plan es una lista de secuencias (pala × lado) con sus imágenes y la telemet
 tomada de CADA imagen (la tabla muestra la de la primera). Las secuencias con datos que Hermes
 rechazaría (GPS inválido, distancia ausente, 0 o mayor a 7 m…) quedan BLOQUEADAS con su motivo, hasta que
 el usuario corrija la distancia a mano o elija explícitamente sustituirla por 4.5 m.
+
+Single Stop (método detectado con `detect_method`) fotografía a 9-12 m: sus distancias valen si
+0 < d <= 30 m, se envían tal cual y nunca se sustituyen; solo la corrección manual cubre las que faltan.
 """
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,6 +21,12 @@ from nexus_desktop.domain.wtg_folder import BLADES, FACES, WtgFolder
 from nexus_desktop.hermes import excel as xl
 from nexus_desktop.hermes import telemetry as tel
 from nexus_desktop.hermes.telemetry import Telemetry
+from nexus_desktop.singlestop.excel_source import (
+    SourceError, _is_standard, excel_shots, find_excel, has_geometry, read_rows)
+from nexus_desktop.singlestop.model import METHOD_SINGLE_STOP, METHOD_STANDARD
+from nexus_desktop.singlestop.organize import SIDECAR, load_inspection
+from nexus_desktop.singlestop.photo_source import read_photo_shots
+from nexus_desktop.storage import ready
 
 SIDE_NAMES = {"LE": "LeadingEdge", "TE": "TrailingEdge", "PS": "PressureSide", "SS": "SuctionSide"}
 _TURBINE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -52,15 +62,101 @@ def suggest_turbine_name(folder_name: str) -> str:
     return cleaned[:64]
 
 
-def parse_distance(text: str) -> float:
-    """Distancia manual en metros (acepta coma decimal). ValueError si no es número o no cumple 0 < d <= 7."""
+def parse_distance(text: str, max_m: float = tel.DISTANCE_MAX_M) -> float:
+    """Distancia manual en metros (acepta coma decimal). ValueError si no es número o no cumple 0 < d <= max_m
+    (7 m; 30 m en Single Stop)."""
     try:
         value = float((text or "").strip().replace(",", "."))
     except ValueError:
         raise ValueError("Escribe la distancia como un número en metros, p. ej. 4.5.") from None
-    if not tel.in_range(value):
-        raise ValueError(f"La distancia debe ser mayor a 0 y hasta {tel.DISTANCE_MAX_M:g} m.")
+    if not tel.in_range(value, max_m):
+        raise ValueError(f"La distancia debe ser mayor a 0 y hasta {max_m:g} m.")
     return value
+
+
+def distance_max(method: str) -> float:
+    """Tope de la distancia válida según el método: 7 m (Standard) o 30 m (Single Stop)."""
+    return tel.SINGLE_STOP_DISTANCE_MAX_M if method == METHOD_SINGLE_STOP else tel.DISTANCE_MAX_M
+
+
+# --- método de la carpeta -------------------------------------------------------------------
+
+METHOD_NAMES = {METHOD_STANDARD: "Standard", METHOD_SINGLE_STOP: "Single Stop"}
+WHY_APP = "del procesamiento de esta carpeta"
+WHY_READY = "según el archivo «lista para subir» de la carpeta"
+WHY_SIDECAR = "según el archivo de Nexus App de la carpeta"
+WHY_SUMMARY = "según el resumen de la reconstrucción"
+WHY_EXCEL = "según la geometría del Excel de la inspección"
+WHY_PHOTOS = "según la geometría de las fotos"
+WHY_DEFAULT = "no se pudo detectar: se usa Standard"
+
+
+def _read_json(path: Path | None) -> dict | None:
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8")) if path is not None else None
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _ready_method(folder: Path) -> str | None:
+    """Método del archivo «lista para subir» (los anteriores a Single Stop no lo traen: Standard)."""
+    data = _read_json(ready.find_file(folder))
+    method = data.get("method", METHOD_STANDARD) if data is not None else None
+    return method if method in METHOD_NAMES else None
+
+
+def _summary_method(folder: Path) -> str | None:
+    """Método del resumen `{turbina}_reconstruction.json` si lo registra (solo el de Single Stop lo hace)."""
+    exact = folder / f"{folder.name.replace(' ', '')}_reconstruction.json"
+    try:
+        found = [exact] if exact.is_file() else sorted(p for p in folder.glob("*_reconstruction.json") if p.is_file())
+    except OSError:
+        return None
+    data = _read_json(found[0]) if len(found) == 1 else None
+    method = data.get("method") if data is not None else None
+    return method if method in METHOD_NAMES else None
+
+
+def _geometry_method(shots) -> str | None:
+    if not shots or not has_geometry(shots):
+        return None
+    return METHOD_STANDARD if _is_standard(shots) else METHOD_SINGLE_STOP
+
+
+def detect_method(folder: Path, app_method: str | None = None, exiftool: Path | None = None,
+                  reader: Callable[..., dict] | None = None) -> tuple[str, str]:
+    """(método, de dónde sale) de la carpeta que se va a subir, en este orden:
+    1. `app_method`: el del procesamiento que acaba de hacer la app con esta carpeta.
+    2. El archivo «lista para subir» (`storage/ready.py`, guarda el método).
+    3. `_single_stop.json` (importación de Nexus App: siempre Single Stop) o el resumen
+       `{turbina}_reconstruction.json` si registra el método.
+    4. La regla geométrica de la importación (`_is_standard`) sobre las filas del Excel de la inspección o,
+       sin Excel, sobre los metadatos de las fotos (`exiftool`, `reader`).
+    5. Nada que mirar: Standard (como antes). Nunca lanza."""
+    if app_method in METHOD_NAMES:
+        return app_method, WHY_APP
+    folder = Path(folder)
+    method = _ready_method(folder)
+    if method:
+        return method, WHY_READY
+    if (folder / SIDECAR).is_file():
+        return METHOD_SINGLE_STOP, WHY_SIDECAR
+    method = _summary_method(folder)
+    if method:
+        return method, WHY_SUMMARY
+    try:
+        excel = find_excel(folder)
+        if excel is not None:
+            method = _geometry_method(excel_shots(folder, read_rows(excel))[0])
+            return (method, WHY_EXCEL) if method else (METHOD_STANDARD, WHY_DEFAULT)
+        if exiftool is not None:
+            method = _geometry_method(read_photo_shots(folder, exiftool, reader or read_exif_batch)[0])
+            if method:
+                return method, WHY_PHOTOS
+    except Exception:  # cualquier cosa ilegible: sin datos para decidir
+        pass
+    return METHOD_STANDARD, WHY_DEFAULT
 
 
 @dataclass
@@ -73,6 +169,7 @@ class SequencePlan:
     distance_override: float | None = None   # corrección manual (ya validada)
     substitute_default: bool = False         # «sustituir por 4.5 m» (explícito, desmarcado por defecto)
     by_image: dict[str, Telemetry] = field(default_factory=dict)  # telemetría por nombre de imagen
+    method: str = METHOD_STANDARD            # Single Stop: distancias hasta 30 m y sin sustitución
 
     @property
     def key(self) -> tuple[str, str]:
@@ -86,13 +183,24 @@ class SequencePlan:
     def label(self) -> str:
         return f"Pala {self.blade} · {self.face}"
 
+    @property
+    def single_stop(self) -> bool:
+        return self.method == METHOD_SINGLE_STOP
+
+    @property
+    def distance_max(self) -> float:
+        return distance_max(self.method)
+
+    def _distance_ok(self, t: Telemetry) -> bool:
+        return tel.in_range(t.distance_raw, self.distance_max)
+
     def effective_distance(self) -> tuple[float | None, str]:
         """(distancia que se enviaría, origen: «exif», «manual» o «sustituida»)."""
         if self.distance_override is not None:
             return self.distance_override, "manual"
-        if self.telemetry.distance_ok:
+        if self._distance_ok(self.telemetry):
             return self.telemetry.distance_raw, "exif"
-        if self.substitute_default:
+        if self.substitute_default and not self.single_stop:
             return tel.DEFAULT_DISTANCE_M, "sustituida"
         return None, "falta"
 
@@ -104,11 +212,11 @@ class SequencePlan:
         """Distancia que el usuario decidió para las imágenes sin distancia válida (None: no decidió)."""
         if self.distance_override is not None:
             return self.distance_override
-        return tel.DEFAULT_DISTANCE_M if self.substitute_default else None
+        return tel.DEFAULT_DISTANCE_M if self.substitute_default and not self.single_stop else None
 
     @property
     def needs_distance(self) -> bool:
-        return any((t := self.image_telemetry(p.name)) is not None and not t.distance_ok for p in self.images)
+        return any((t := self.image_telemetry(p.name)) is not None and not self._distance_ok(t) for p in self.images)
 
     def block_reason(self) -> str | None:
         """Por qué no se puede subir esta secuencia (None si se puede)."""
@@ -125,11 +233,14 @@ class SequencePlan:
         if self.effective_distance()[0] is None:
             raw = self.telemetry.distance_raw
             shown = "sin dato" if raw is None else f"{raw:g} m"
+            fix = "Corrígela a mano (Single Stop no sustituye)." if self.single_stop else \
+                "Corrígela o marca «sustituir por 4.5 m»."
             reasons.append(f"Distancia al aguijón {shown}: no válida (debe ser mayor a 0 y hasta "
-                           f"{tel.DISTANCE_MAX_M:g} m). Corrígela o marca «sustituir por 4.5 m».")
+                           f"{self.distance_max:g} m). {fix}")
         elif self.needs_distance and self.fix_value() is None:
-            reasons.append(f"Hay imágenes sin distancia válida (mayor a 0 y hasta {tel.DISTANCE_MAX_M:g} m). "
-                           "Escribe una distancia o marca «sustituir por 4.5 m».")
+            fix = "Escribe una distancia (Single Stop no sustituye)." if self.single_stop else \
+                "Escribe una distancia o marca «sustituir por 4.5 m»."
+            reasons.append(f"Hay imágenes sin distancia válida (mayor a 0 y hasta {self.distance_max:g} m). {fix}")
         return " ".join(reasons) or None
 
     @property
@@ -144,7 +255,7 @@ class SequencePlan:
         images = []
         for order, path in enumerate(self.images, start=1):
             t = self.image_telemetry(path.name)
-            distance = t.distance_raw if t.distance_ok else self.fix_value()
+            distance = t.distance_raw if self._distance_ok(t) else self.fix_value()
             images.append({"imageFileName": path.name, "order": order,
                            "droneStandardModel": tel.drone_standard_model(t, distance)})
         return {"bladeSide": self.side, "sequenceDirection": xl.SIDE_DIRECTION[self.face], "images": images}
@@ -156,6 +267,7 @@ class UploadPlan:
     turbine: str
     sequences: list[SequencePlan] = field(default_factory=list)
     omitted: list[str] = field(default_factory=list)  # secuencias sin fotos en la carpeta («A/LE»…)
+    method: str = METHOD_STANDARD
 
     def get(self, key: tuple[str, str]) -> SequencePlan | None:
         return next((s for s in self.sequences if s.key == key), None)
@@ -227,4 +339,54 @@ def build_sequences_with_excel(wtg: WtgFolder, exiftool: Path, turbine: str, ins
         for s in seqs:
             s.substituted_count = counts.get(s.key, 0)
     notes.append(("info", "Telemetría tomada del Excel de Hermes (cada imagen)."))
+    return seqs, list(wtg.missing), notes
+
+
+OTHER_EXCEL = ("La carpeta ya tiene el Excel de la inspección «{found}», pero con la turbina «{turbine}» se "
+               "esperaba «{expected}». Escribe el nombre de turbina de ese Excel.")
+
+
+def build_sequences_single_stop(wtg: WtgFolder, exiftool: Path, turbine: str, inspection_id: int,
+                                reader: Callable[..., dict] | None = None):
+    """Como `build_sequences_with_excel`, para una carpeta Single Stop:
+
+    - Si el Excel `{turbina}_inspection_data.xlsx` existe: solo se actualiza su InspectionId (sus distancias
+      reales de 9-12 m no se tocan) y es la fuente de la telemetría.
+    - Si no existe (o no es legible): se escribe el Excel Single Stop (`generate_single_stop` sobre la
+      inspección de `load_inspection`: distancias reales, celdas vacías para los ángulos que faltan), NUNCA
+      el de Standard con valores aleatorios. Si la inspección no se puede leer (p. ej. fotos sin
+      orientación) se lanza `SourceError` con el motivo, sin escribir nada.
+    - Distancia válida: 0 < d <= 30 m; no hay sustitución (solo la corrección manual).
+    Devuelve (secuencias, omitidas, notas [(nivel, texto)])."""
+    reader = reader or read_exif_batch
+    max_m = tel.SINGLE_STOP_DISTANCE_MAX_M
+    target = Path(wtg.path) / xl.excel_name(turbine)
+    notes: list[tuple[str, str]] = []
+    rows = None
+    if target.is_file():
+        try:
+            count = xl.update_workbook(target, inspection_id=inspection_id)
+            rows = xl.read_rows(target)
+            notes.append(("success", f"Excel actualizado con InspectionId {inspection_id} ({count} filas)."))
+        except xl.ExcelWriteError:
+            raise
+        except Exception as exc:
+            notes.append(("warning", f"El Excel existente no se pudo leer ({type(exc).__name__}); se genera de nuevo."))
+    if rows is None:
+        inspection = load_inspection(wtg.path, exiftool=exiftool, exif_reader=reader)
+        result = xl.generate_single_stop(inspection, exiftool, turbine, inspection_id, reader=reader)
+        if result is None:  # origen Excel: hay otro Excel de inspección con otro nombre
+            found = find_excel(wtg.path)
+            raise SourceError(OTHER_EXCEL.format(found=found.name if found else "?", turbine=turbine,
+                                                 expected=target.name))
+        rows = result.rows
+        notes += xl.result_notes(result)
+        notes.append(("success", f"Excel Single Stop generado con InspectionId {inspection_id} ({len(rows)} filas)."))
+    by_seq = xl.sequence_telemetry(rows, wtg, max_distance=max_m)
+    by_image = xl.image_telemetry(rows, max_distance=max_m)
+    seqs = [SequencePlan(b, f, list(wtg.blades[b][f]), by_seq[(b, f)], by_image=by_image.get((b, f), {}),
+                         method=METHOD_SINGLE_STOP)
+            for b in BLADES for f in FACES if wtg.blades.get(b, {}).get(f)]
+    notes.append(("info", f"Single Stop: distancias reales de hasta {max_m:g} m, sin sustitución. Telemetría "
+                          "tomada del Excel de Hermes (cada imagen)."))
     return seqs, list(wtg.missing), notes

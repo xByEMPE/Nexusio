@@ -314,7 +314,8 @@ genera en Single Stop al terminar el procesamiento, en la carpeta de fotos y en 
 orden de captura), con dos diferencias: `MeasuredDistanceToBlade` lleva la distancia real (en
 Single Stop se vuela a 9–12 m, así que **no** se sustituyen las distancias mayores a 7 m) y, si
 falta la medida, se usa la del plan de vuelo con aviso. Un ángulo (Pitch, Roll, Yaw) que falta deja la celda vacía, no 0;
-la subida desde Ajustes avanzados lo sigue enviando como 0, sin escribirlo en el archivo. Si la carpeta ya tiene un Excel de la
+la subida desde Ajustes avanzados lo sigue enviando como 0, sin escribirlo en el archivo (y envía las
+distancias reales tal cual: ver «Carpetas Single Stop» en Ajustes avanzados). Si la carpeta ya tiene un Excel de la
 inspección (origen «carpeta con Excel») se usa y se conserva tal cual: no se escribe otro.
 
 **Lo que se vio con el ejemplo real** (T01: 288 fotos de 45 MP, 12 caras, pala de 82 m; prueba
@@ -439,6 +440,31 @@ verificación de acceso.
 - El primer envío de metadatos sirve de sonda: si la turbina o la inspección están mal, falla ahí
   con «La turbina "X" no existe en la inspección N según Hermes (HTTP …)», antes de subir imágenes.
 - Reintentos con retroceso (2 s, 4 s) solo para 5xx, 408, 429, timeout y red; nunca para 4xx.
+
+**Carpetas Single Stop**
+- Hermes acepta las distancias reales de Single Stop (se vuela a 9–12 m). En una carpeta Single Stop
+  la distancia vale si es un número finito con 0 < d <= 30 m: se envía tal cual, no bloquea la
+  secuencia y **nunca** se reescribe en el Excel. Falta, 0, no finita o mayor a 30 m: la secuencia
+  queda bloqueada y se corrige a mano (hasta 30 m); la corrección se escribe en el Excel como en
+  Standard, solo en las celdas no válidas. **No hay sustitución** (la casilla «Sustituir por 4.5 m»
+  queda desactivada) ni valores aleatorios, ni en el archivo ni en lo enviado.
+- Sin Excel en la carpeta, la vista previa escribe el Excel **Single Stop** (distancias reales,
+  celdas vacías para los ángulos que faltan), nunca el de Standard. Si la inspección no se puede leer
+  (p. ej. fotos sin orientación) se muestra el motivo y no se escribe nada.
+- Un ángulo vacío en el Excel Single Stop se envía como 0 y la celda sigue vacía. El InspectionId se
+  sincroniza igual que en Standard.
+- El método sale, en este orden, de (la pantalla lo muestra bajo la carpeta, p. ej.
+  «Método: Single Stop (según el archivo «lista para subir» de la carpeta)»):
+  1. el procesamiento que la app acaba de hacer con esa misma carpeta;
+  2. el archivo «lista para subir» (`{WTG}_inspeccion_lista.json`, guarda el método);
+  3. `_single_stop.json` (importación de Nexus App) o el resumen `{WTG}_reconstruction.json` si
+     registra el método (solo el de Single Stop lo hace);
+  4. la regla geométrica de la importación sobre las filas del Excel de la inspección o, sin Excel,
+     sobre los metadatos de las fotos: si las tres palas se fotografiaron en vertical es Standard, si
+     no, Single Stop (una carpeta Standard con una sola pala y sin los archivos anteriores se toma
+     por Single Stop);
+  5. si no hay con qué decidir (sin Excel ni metadatos legibles, o sin posiciones distintas): Standard.
+- Las carpetas Standard siguen exactamente igual (7 m, blindado, «Sustituir por 4.5 m»).
 
 **Excel de datos de inspección (`{WTG}_inspection_data.xlsx`)**
 - Antes el Importador NO lo generaba. Ahora se crea automáticamente al terminar el procesamiento de
