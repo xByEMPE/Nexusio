@@ -1,5 +1,6 @@
--- Revierte 20261221000100_single_stop_medidas.sql: restaura textual ingest_manifest_core (20261217000300) y
--- guard_finding_update (20261111000400), y quita las columnas (los datos Single Stop se pierden).
+-- Revierte 20261221000100_single_stop_medidas.sql: restaura textual ingest_manifest_core (20261217000300),
+-- guard_finding_update (20261111000400) y el trigger blade_captures_audit (20261111000500), y quita las columnas
+-- (los datos Single Stop se pierden).
 
 create or replace function private.ingest_manifest_core(p_manifest jsonb) returns jsonb
 language plpgsql volatile security invoker set search_path = '' as $$
@@ -394,6 +395,10 @@ begin
   end if;
   return new;
 end $$;
+
+drop trigger blade_captures_audit on public.blade_captures;
+create trigger blade_captures_audit after insert or update or delete on public.blade_captures
+  for each row execute function private.audit_change('radius_center_m', 'face');
 
 alter table public.findings drop column radius_start_m, drop column radius_end_m;
 alter table public.blade_captures

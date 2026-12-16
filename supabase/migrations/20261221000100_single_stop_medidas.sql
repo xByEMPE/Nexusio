@@ -1,17 +1,21 @@
 -- Single Stop: radio y medidas fieles a la pala. Columnas nuevas (todas null por defecto: Standard no cambia),
--- ingesta que las lee y guard_finding_update que marca como corregidos los radios editados a mano.
+-- ingesta que las lee, guard_finding_update que marca como corregidos los radios editados a mano y auditoría de
+-- blade_captures que vigila también eje y focal.
 
 alter table public.inspections add column method text check (method in ('standard', 'single_stop'));
 alter table public.blade_captures
   add column axis_image_deg numeric check (axis_image_deg > -180 and axis_image_deg <= 180),
   add column axis_view_deg numeric check (axis_view_deg > 0 and axis_view_deg < 180),
-  add column focal_px numeric check (focal_px > 0),
+  -- En numeric, NaN e Infinity son mayores que cualquier finito: la cota superior los rechaza. Los rangos de los
+  -- ángulos ya los rechazan (NaN e Infinity no son <= 180 ni < 180; -Infinity no es > -180 ni > 0).
+  add column focal_px numeric check (focal_px > 0 and focal_px < 1000000),
   add column radius_confidence public.confidence_level,
   add column axis_confidence public.confidence_level;
 alter table public.findings add column radius_start_m numeric, add column radius_end_m numeric;
 
 -- private.ingest_manifest_core (antes: 20261217000300). Únicos cambios: lee inspection.method y, en blade_captures,
--- axis_image_deg, axis_view_deg, focal_px, radius_confidence y axis_confidence.
+-- axis_image_deg, axis_view_deg, focal_px, radius_confidence y axis_confidence. Un manifiesto sin la clave
+-- inspection.method (importador anterior, que no conoce estos datos) no borra los ya guardados de una foto existente.
 create or replace function private.ingest_manifest_core(p_manifest jsonb) returns jsonb
 language plpgsql volatile security invoker set search_path = '' as $$
 declare
@@ -33,6 +37,7 @@ declare
   v_n_ins bigint;
   v_n_upd bigint;
   v_skipped jsonb;
+  v_has_method boolean;
 begin
   perform set_config('nexus.ingest', 'on', true);
 
@@ -46,6 +51,7 @@ begin
   v_project := (p_manifest ->> 'project_id')::uuid;
   v_insp := p_manifest -> 'inspection';
   v_insp_id := (v_insp ->> 'id')::uuid;
+  v_has_method := coalesce(v_insp ? 'method', false);
   v_caps := case when jsonb_typeof(p_manifest -> 'captures') = 'array' then p_manifest -> 'captures' else '[]'::jsonb end;
   v_mosaics := case when jsonb_typeof(p_manifest -> 'mosaics') = 'array' then p_manifest -> 'mosaics' else '[]'::jsonb end;
   v_finds := case when jsonb_typeof(p_manifest -> 'findings') = 'array' then p_manifest -> 'findings' else '[]'::jsonb end;
@@ -285,9 +291,11 @@ begin
     on conflict (capture_id) do update set
       blade = excluded.blade, face = excluded.face, radius_center_m = excluded.radius_center_m,
       sequence_direction = excluded.sequence_direction, chord_length_mm = excluded.chord_length_mm,
-      axis_image_deg = excluded.axis_image_deg, axis_view_deg = excluded.axis_view_deg,
-      focal_px = excluded.focal_px, radius_confidence = excluded.radius_confidence,
-      axis_confidence = excluded.axis_confidence
+      axis_image_deg = case when v_has_method then excluded.axis_image_deg else b.axis_image_deg end,
+      axis_view_deg = case when v_has_method then excluded.axis_view_deg else b.axis_view_deg end,
+      focal_px = case when v_has_method then excluded.focal_px else b.focal_px end,
+      radius_confidence = case when v_has_method then excluded.radius_confidence else b.radius_confidence end,
+      axis_confidence = case when v_has_method then excluded.axis_confidence else b.axis_confidence end
     returning (xmax = 0) as is_new
   )
   select count(*) filter (where is_new), count(*) filter (where not is_new) into v_n_ins, v_n_upd from up;
@@ -415,3 +423,10 @@ begin
   end if;
   return new;
 end $$;
+
+
+-- Auditoría de blade_captures (antes: 20261111000500): misma función y mismo momento; vigila también eje y focal.
+drop trigger blade_captures_audit on public.blade_captures;
+create trigger blade_captures_audit after insert or update or delete on public.blade_captures
+  for each row execute function private.audit_change('radius_center_m', 'face', 'axis_image_deg', 'axis_view_deg',
+    'focal_px');
