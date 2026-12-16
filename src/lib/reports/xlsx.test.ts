@@ -164,8 +164,14 @@ describe("renderReportXlsx", () => {
     const crop = async (w: number, h: number) => ({ data: await jpeg(w, h), width: w, height: h });
     const images = (ws: ExcelJS.Worksheet) =>
       ws.getImages().map((i) => {
-        const r = i.range as unknown as { tl: { nativeCol: number; nativeRow: number }; ext: { width: number; height: number }; editAs?: string };
-        return { col: r.tl.nativeCol, row: r.tl.nativeRow, width: r.ext.width, height: r.ext.height, editAs: r.editAs };
+        type A = { nativeCol: number; nativeRow: number; nativeColOff: number; nativeRowOff: number };
+        const r = i.range as unknown as { tl: A; br: A; editAs?: string };
+        // Ancla de dos esquinas dentro de la misma celda: el tamaño sale de la distancia entre ellas (9525 EMU = 1 px).
+        return {
+          col: r.tl.nativeCol, row: r.tl.nativeRow, endCol: r.br.nativeCol, endRow: r.br.nativeRow, editAs: r.editAs,
+          left: r.tl.nativeColOff / 9525, top: r.tl.nativeRowOff / 9525,
+          width: (r.br.nativeColOff - r.tl.nativeColOff) / 9525, height: (r.br.nativeRowOff - r.tl.nativeRowOff) / 9525,
+        };
       });
 
     it("sin recortes: celdas vacías, sin imágenes y filas de alto normal", async () => {
@@ -180,30 +186,39 @@ describe("renderReportXlsx", () => {
       const ws = (await render(raw(three()), "es", { f3: await crop(480, 360), f1: await crop(480, 480) })).getWorksheet("Daños")!;
       const imgs = images(ws).sort((a, b) => a.row - b.row);
       expect(imgs.map((i) => [i.col, i.row])).toEqual([[9, 1], [9, 3]]);
-      expect(imgs.every((i) => i.editAs === "oneCell")).toBe(true);
-      expect(ws.getRow(2).height).toBe(120);
-      expect(ws.getRow(4).height).toBe(120);
-      expect(ws.getRow(3).height ?? 15).toBeLessThan(30);
+      // «Mover y cambiar tamaño con las celdas»: solo así Excel oculta la foto al filtrar su fila.
+      expect(imgs.every((i) => i.editAs === "twoCell")).toBe(true);
+      // Empieza y termina dentro de su propia celda, centrada (celda de 224 x 160 px).
+      expect(imgs.map((i) => [i.endCol, i.endRow])).toEqual([[9, 1], [9, 3]]);
+      for (const i of imgs) {
+        expect(i.left).toBeCloseTo((224 - i.width) / 2, 0);
+        expect(i.top).toBeCloseTo((160 - i.height) / 2, 0);
+      }
+      // Todas las filas con el mismo alto, tengan foto o no: Excel no mueve el alto de fila al ordenar, y una foto
+      // que cayera en una fila baja quedaría aplastada.
+      for (const r of [2, 3, 4, 5]) expect(ws.getRow(r).height).toBe(120);
       expect(ws.getRow(2).getCell(10).value).toBeNull();
       // El enlace sigue en su sitio.
       expect(ws.getRow(4).getCell(11).value).toMatchObject({ hyperlink: "https://nexus.test/r/dano/f3" });
     });
 
-    it("la imagen conserva su proporción dentro de 220 x 150 px", async () => {
+    it("la imagen conserva su proporción dentro de 216 x 150 px", async () => {
       for (const [w, h] of [[480, 96], [96, 480], [480, 480], [480, 360], [100, 80]] as const) {
         const ws = (await render(raw([finding("f1", "A")]), "es", { f1: await crop(w, h) })).getWorksheet("Daños")!;
         const [img] = images(ws);
-        expect(img!.width).toBeLessThanOrEqual(220);
-        expect(img!.height).toBeLessThanOrEqual(150);
+        expect(img!.width).toBeLessThanOrEqual(216.5);
+        expect(img!.height).toBeLessThanOrEqual(150.5);
         expect(Math.abs(img!.width / img!.height - w / h)).toBeLessThan(0.05);
         // Llena la caja en al menos un sentido (también se amplía una miniatura pequeña).
-        expect(img!.width >= 219 || img!.height >= 149).toBe(true);
+        expect(img!.width >= 215 || img!.height >= 149).toBe(true);
       }
     });
 
     it("recorte que debía salir y falló (null): «Imagen no disponible», sin imagen", async () => {
       const es = (await render(raw(three()), "es", { f1: null })).getWorksheet("Daños")!;
       expect(es.getImages()).toEqual([]);
+      // Sin ninguna foto en la hoja las filas quedan con su alto normal.
+      expect(es.getRow(2).height ?? 15).toBeLessThan(30);
       expect(es.getRow(2).getCell(10).value).toBe("Imagen no disponible");
       expect(es.getRow(3).getCell(10).value).toBeNull();
       const en = (await render(raw(three()), "en", { f1: null })).getWorksheet("Damages")!;

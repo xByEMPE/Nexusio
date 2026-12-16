@@ -56,33 +56,42 @@ function buildSummary(ws: ExcelJS.Worksheet, model: ReportModel, t: ReportText) 
   ws.getColumn(2).alignment = { horizontal: "left", vertical: "top" };
 }
 
-/** Columna «Foto»: ancho en caracteres y su equivalente aproximado en px (7 px por carácter + 5 de relleno). */
+/** Columna «Foto»: ancho en caracteres y su equivalente en px (7 px por carácter; el ancho ya incluye el relleno). */
 const PHOTO_COL = 10;
 const PHOTO_COL_WIDTH = 32;
-const PHOTO_COL_PX = PHOTO_COL_WIDTH * 7 + 5;
+const PHOTO_COL_PX = PHOTO_COL_WIDTH * 7;
 /** Alto de una fila con foto, en puntos (1 pt = 4/3 px). */
 const PHOTO_ROW_PT = 120;
 const PHOTO_ROW_PX = (PHOTO_ROW_PT * 4) / 3;
 /** Caja en la que se ajusta el recorte sin deformarlo. */
-const PHOTO_BOX = { width: 220, height: 150 };
-/** exceljs convierte la parte decimal de un ancla con 10 000 EMU por unidad de ancho/alto; un px son 9525 EMU. */
-const anchorFraction = (px: number, size: number) => Math.min(0.99, Math.max(0, (px * 9525) / (size * 10000)));
+const PHOTO_BOX = { width: 216, height: 150 };
+/** Unidades de dibujo de Excel (EMU) por px. */
+const EMU_PER_PX = 9525;
 
-/** Incrusta el recorte centrado en la celda «Foto» de la fila; anclado a la celda (se mueve al ordenar o filtrar). */
+/**
+ * Incrusta el recorte centrado en la celda «Foto» de la fila, anclado por sus dos esquinas dentro de la celda
+ * («mover y cambiar tamaño con las celdas»): así Excel lo mueve al ordenar y lo oculta al filtrar su fila. Con el
+ * ancla de una sola esquina las fotos de las filas ocultas se amontonan sobre las visibles.
+ */
 function placePhoto(wb: ExcelJS.Workbook, ws: ExcelJS.Worksheet, rowNumber: number, crop: NonNullable<XlsxCrops[string]>) {
   const k = Math.min(PHOTO_BOX.width / crop.width, PHOTO_BOX.height / crop.height);
   const width = Math.round(crop.width * k);
   const height = Math.round(crop.height * k);
   const id = wb.addImage({ buffer: crop.data as unknown as ExcelJS.Buffer, extension: "jpeg" });
-  ws.getRow(rowNumber).height = PHOTO_ROW_PT;
-  ws.addImage(id, {
-    tl: {
-      col: PHOTO_COL - 1 + anchorFraction((PHOTO_COL_PX - width) / 2, PHOTO_COL_WIDTH),
-      row: rowNumber - 1 + anchorFraction((PHOTO_ROW_PX - height) / 2, PHOTO_ROW_PT),
-    },
-    ext: { width, height },
-    editAs: "oneCell",
+  const left = (PHOTO_COL_PX - width) / 2;
+  const top = (PHOTO_ROW_PX - height) / 2;
+  // Ancla «nativa» de exceljs: celda (base 0) y desplazamiento dentro de ella en EMU, sin pasar por sus fracciones.
+  const at = (x: number, y: number) => ({
+    nativeCol: PHOTO_COL - 1,
+    nativeColOff: Math.round(x * EMU_PER_PX),
+    nativeRow: rowNumber - 1,
+    nativeRowOff: Math.round(y * EMU_PER_PX),
   });
+  ws.addImage(id, {
+    tl: at(left, top),
+    br: at(left + width, top + height),
+    editAs: "twoCell",
+  } as unknown as ExcelJS.ImageRange);
 }
 
 function buildDamages(wb: ExcelJS.Workbook, ws: ExcelJS.Worksheet, model: ReportModel, t: ReportText, crops: XlsxCrops) {
@@ -108,6 +117,9 @@ function buildDamages(wb: ExcelJS.Workbook, ws: ExcelJS.Worksheet, model: Report
   ];
   ws.getRow(1).font = { bold: true };
   ws.views = [{ state: "frozen", ySplit: 1 }];
+  // Con alguna foto en la hoja, TODAS las filas llevan el alto de foto: Excel no mueve el alto de fila al ordenar,
+  // y una foto que cayera en una fila baja quedaría aplastada.
+  const tall = Object.values(crops).some((c) => c !== null);
 
   for (const section of model.blades) {
     for (const d of section.damages) {
@@ -142,6 +154,7 @@ function buildDamages(wb: ExcelJS.Workbook, ws: ExcelJS.Worksheet, model: Report
       row.getCell(11).font = { color: { argb: "FF0563C1" }, underline: true };
       if (crop === null) row.getCell(PHOTO_COL).font = { italic: true, color: { argb: "FF6B7280" } };
       for (const c of withRange ? [1, 2, 3, 4, 6, 7, 8, 10, 11, 12] : [1, 2, 3, 4, 6, 7, 8, 10, 11]) row.getCell(c).alignment = { vertical: "top", ...row.getCell(c).alignment };
+      if (tall) row.height = PHOTO_ROW_PT;
       if (crop) placePhoto(wb, ws, row.number, crop);
     }
   }
