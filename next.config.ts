@@ -24,8 +24,9 @@ function agentLinkHeader(markdownPath: string): string {
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
-  // Paquetes con binarios/nativos: no se empaquetan, se cargan desde node_modules.
-  serverExternalPackages: ["sharp", "@react-pdf/renderer"],
+  // Paquetes con binarios/nativos: no se empaquetan, se cargan desde node_modules. exceljs también: su
+  // dependencia unzipper (>= 0.12) referencia @aws-sdk/client-s3, opcional y no instalado, y webpack no lo resuelve.
+  serverExternalPackages: ["sharp", "@react-pdf/renderer", "exceljs"],
   // Archivos leídos con fs en tiempo de ejecución por la ruta del reporte (no los detecta el trazado).
   // Las claves son globs de picomatch sobre la ruta: los corchetes del segmento dinámico van escapados.
   outputFileTracingIncludes: {
