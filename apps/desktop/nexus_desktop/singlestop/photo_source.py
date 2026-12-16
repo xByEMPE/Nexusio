@@ -8,6 +8,11 @@ la pala (la real, sin sustituir: en Single Stop se vuela a 9–12 m; None si no 
 que la foto no trae queda en None (no en 0). Sin metros a la raíz (`root_m` None), como en la carpeta
 con Excel: la posición en la pala se estima con el recorrido del dron.
 
+Solo sirven fotos que traigan GPS y la orientación de la cámara (XMP de DJI, como las del Matrice 4E):
+si ninguna trae GPS o menos de la mitad trae inclinación y rumbo, la carpeta se rechaza. Otras etiquetas
+(p. ej. `GimbalDegree` de las notas del fabricante del Zenmuse P1) no se leen: su significado no está
+comprobado.
+
 Dentro de cada cara las fotos se ordenan por la hora de captura (con fracciones de segundo si las
 hay); los empates y las fotos sin hora, por `_sort_key` (número `image<N>` y nombre).
 """
@@ -15,6 +20,7 @@ from __future__ import annotations
 
 import re
 import threading
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -30,6 +36,15 @@ EXIFTOOL_MISSING = ("No se encontró exiftool, necesario para leer la posición 
                     "foto. Indica su ruta en la variable NEXUS_EXIFTOOL o agrégalo al PATH.")
 NO_BLADE_PHOTOS = ("No se encontraron fotos de palas en la carpeta (carpetas A, B y C con LeadingEdge, "
                    "TrailingEdge, PressureSide y SuctionSide).")
+NO_ORIENTATION = ("Las fotos de esta carpeta no sirven para reconstruir Single Stop solas: {n} de {total} fotos "
+                  "no traen la orientación de la cámara (inclinación y rumbo) en sus metadatos{camera}. "
+                  "Impórtala con «Importar de Nexus App…» o pon en la carpeta el Excel de datos de inspección.")
+# Lo que hace la reconstrucción con una foto sin distancia: la interpola con las vecinas para situarla (una
+# cara sin distancia en más de la mitad de las fotos no se une) y su GSD sale solo del EXIF (`compute_gsd`).
+NO_DISTANCE = ("{n} foto(s) sin distancia del láser a la pala en sus metadatos: se sitúan con la de las fotos "
+               "vecinas (una cara en la que falta en más de la mitad de las fotos no se podrá unir) y en ellas "
+               "no se podrán medir tamaños, salvo que la propia foto traiga otra escala que la app sepa usar "
+               "(distancia de enfoque, o la altura con la cámara mirando al suelo): {sample}.")
 NO_GPS = ("Ninguna foto de la carpeta tiene posición GPS en sus metadatos: sin ella no se puede reconstruir "
           "la inspección Single Stop solo con la carpeta. Impórtala con «Importar de Nexus App…».")
 _TIME = re.compile(r"(\d{4}):(\d{2}):(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?")
@@ -76,9 +91,10 @@ def _shot(path: Path, blade: str, face: str, order: int, meta: dict | None) -> S
                 root_m=None, roll_deg=_angle(meta, t.roll, ROLL_KEYS))
 
 
-def load_photo_folder(folder: Path, exiftool: Path | None, reader: Callable[..., dict] = read_exif_batch,
-                      cancel: threading.Event | None = None) -> SingleStopInspection:
-    """Inspección Single Stop con los metadatos de las fotos. `reader` como `read_exif_batch`."""
+def read_photo_shots(folder: Path, exiftool: Path | None, reader: Callable[..., dict] = read_exif_batch,
+                     cancel: threading.Event | None = None) -> tuple[list[Shot], dict]:
+    """(fotos de pala ordenadas por cara, metadatos {ruta: dict|None}) sin comprobar si sirven para
+    reconstruir: eso lo hace `load_photo_folder`. Errores: sin fotos de pala o sin exiftool."""
     folder = Path(folder)
     wtg = scan_wtg(folder)
     faces = [(blade, face, paths) for blade in BLADES for face, paths in wtg.blades.get(blade, {}).items()
@@ -93,30 +109,52 @@ def load_photo_folder(folder: Path, exiftool: Path | None, reader: Callable[...,
         raise SourceError(EXIFTOOL_MISSING) from None
     except ExifTimeout as e:
         raise SourceError(str(e)) from None
-
     shots: list[Shot] = []
+    for blade, face, paths in faces:
+        times = {p: capture_time(exif.get(p)) for p in paths}
+        ordered = sorted(paths, key=lambda p: (times[p] is None, times[p] or 0.0, _sort_key(p)))
+        shots += [_shot(p, blade, face, order, exif.get(p)) for order, p in enumerate(ordered)]
+    return shots, exif
+
+
+def _camera_model(exif: dict) -> str | None:
+    """El modelo de cámara más frecuente en los metadatos («ZenmuseP1», «M4E»…), o None."""
+    models = Counter(str(m.get("Model")).strip() for m in exif.values()
+                     if isinstance(m, dict) and str(m.get("Model") or "").strip())
+    return models.most_common(1)[0][0] if models else None
+
+
+def load_photo_folder(folder: Path, exiftool: Path | None, reader: Callable[..., dict] = read_exif_batch,
+                      cancel: threading.Event | None = None) -> SingleStopInspection:
+    """Inspección Single Stop con los metadatos de las fotos. `reader` como `read_exif_batch`.
+
+    Se rechaza (SourceError) si ninguna foto trae GPS, si menos de la mitad trae la orientación de la
+    cámara (inclinación y rumbo: sin ella no se sabe adónde miraba cada foto) o si parece Standard."""
+    folder = Path(folder)
+    shots, exif = read_photo_shots(folder, exiftool, reader, cancel)
     no_meta: list[str] = []
     no_gps: list[str] = []
     no_angles: list[str] = []
     no_dist: list[str] = []
-    for blade, face, paths in faces:
-        times = {p: capture_time(exif.get(p)) for p in paths}
-        ordered = sorted(paths, key=lambda p: (times[p] is None, times[p] or 0.0, _sort_key(p)))
-        for order, p in enumerate(ordered):
-            shot = _shot(p, blade, face, order, exif.get(p))
-            shots.append(shot)
-            if not exif.get(p):
-                no_meta.append(p.name)
-                continue
-            if shot.lat is None:
-                no_gps.append(p.name)
-            if shot.yaw_deg is None or shot.pitch_deg is None:
-                no_angles.append(p.name)
-            if shot.distance_m is None:
-                no_dist.append(p.name)
+    for shot in shots:
+        name = shot.path.name
+        if not exif.get(shot.path):
+            no_meta.append(name)
+            continue
+        if shot.lat is None:
+            no_gps.append(name)
+        if shot.yaw_deg is None or shot.pitch_deg is None:
+            no_angles.append(name)
+        if shot.distance_m is None:
+            no_dist.append(name)
 
     if all(s.lat is None for s in shots):
         raise SourceError(NO_GPS)
+    without_orientation = len(no_meta) + len(no_angles)
+    if (len(shots) - without_orientation) * 2 < len(shots):
+        model = _camera_model(exif)
+        raise SourceError(NO_ORIENTATION.format(
+            n=without_orientation, total=len(shots), camera=f" (cámara: {model})" if model else ""))
     if _is_standard(shots):
         raise SourceError(_STANDARD_MSG)
 
@@ -127,10 +165,9 @@ def load_photo_folder(folder: Path, exiftool: Path | None, reader: Callable[...,
     if no_gps:
         warnings.append(f"{len(no_gps)} foto(s) sin posición GPS en sus metadatos: {_sample(no_gps)}.")
     if no_angles:
-        warnings.append(f"{len(no_angles)} foto(s) sin rumbo o inclinación de la cámara en sus metadatos: "
-                        f"{_sample(no_angles)}.")
+        warnings.append(f"{len(no_angles)} foto(s) sin rumbo o inclinación de la cámara en sus metadatos "
+                        f"(se interpolan con las vecinas): {_sample(no_angles)}.")
     if no_dist:
-        warnings.append(f"{len(no_dist)} foto(s) sin distancia del láser a la pala en sus metadatos: "
-                        f"{_sample(no_dist)}.")
+        warnings.append(NO_DISTANCE.format(n=len(no_dist), sample=_sample(no_dist)))
     return SingleStopInspection(folder=folder, source=SOURCE_PHOTOS, turbine=folder.name,
                                 blade_length_m=None, shots=shots, warnings=warnings)

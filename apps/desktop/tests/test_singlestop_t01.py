@@ -21,7 +21,8 @@ límite conocido del plano que mira a la cámara, marcada xfail estricta); sí d
 cuyo centro cae en la mitad central de la cuerda. Y el centro de una foto de LE, visto desde la
 siguiente en el píxel que da la geometría del vuelo, tiene el mismo radio (menos de 0,3 m).
 
-Requiere la carpeta de ejemplo (NEXUS_SAMPLE_SINGLE_STOP) y exiftool (NEXUS_EXIFTOOL, el
+Requiere la carpeta de ejemplo (NEXUS_SAMPLE_SINGLE_STOP: la de la turbina o la que la contiene como
+única subcarpeta con las palas) y exiftool (NEXUS_EXIFTOOL, el
 incluido con la app, el PATH o NEXUS_EXIFTOOL_SAMPLE); si faltan, se omite. Sin el modelo de
 segmentación (NEXUS_MODEL_PATH) la reconstrucción corre sin alinear las fotos con la pala
 (`segmenter=None`) y la prueba lo avisa. La carpeta de ejemplo solo se lee: todo se escribe
@@ -39,7 +40,7 @@ import pytest
 from nexus_desktop import config
 from nexus_desktop.domain.exif import read_exif_batch
 from nexus_desktop.domain.reconstruction import load_image
-from nexus_desktop.domain.wtg_folder import BLADES, FACES
+from nexus_desktop.domain.wtg_folder import BLADES, FACES, scan_wtg
 from nexus_desktop.hermes.excel import generate_single_stop
 from nexus_desktop.singlestop.excel_source import load_excel_folder
 from nexus_desktop.singlestop import reconstruct
@@ -52,7 +53,27 @@ from nexus_desktop.singlestop.reconstruct import positioned_shots, reconstruct_s
 from nexus_desktop.singlestop.stitch import mask_in_photo, rotate_image
 from nexus_desktop.vision.stitcher import resize_for_processing
 
-SAMPLE = Path(os.environ.get("NEXUS_SAMPLE_SINGLE_STOP", r"C:\Users\airsc\Documents\Inspeccion Single stop"))
+SAMPLE_CONFIGURED = Path(os.environ.get("NEXUS_SAMPLE_SINGLE_STOP", r"C:\Users\airsc\Documents\Inspeccion Single stop"))
+
+
+def find_sample(configured: Path) -> Path | None:
+    """La carpeta de la turbina: la configurada si tiene las carpetas de pala (A, B, C); si no, su única
+    subcarpeta que las tiene (p. ej. `Inspeccion Single stop\\A25`); None si ninguna (la prueba se omite)."""
+    def has_blades(folder: Path) -> bool:
+        return bool(scan_wtg(folder).blades)
+
+    try:
+        if not configured.is_dir():
+            return None
+        if has_blades(configured):
+            return configured
+        found = [d for d in sorted(configured.iterdir()) if d.is_dir() and has_blades(d)]
+    except OSError:
+        return None
+    return found[0] if len(found) == 1 else None
+
+
+SAMPLE = find_sample(SAMPLE_CONFIGURED)
 MODEL = Path(os.environ.get(
     "NEXUS_MODEL_PATH", r"C:\Users\airsc\Documents\NEXUS\EXIF\dataset_blades\blade_unet_512.onnx"
 ))
@@ -73,7 +94,7 @@ WIDTH_MAX_GAP_M = 7.5         # (solo mitad central) dos fotos medidas que rodea
 
 pytestmark = [
     pytest.mark.slow,
-    pytest.mark.skipif(not SAMPLE.is_dir(), reason=f"no existe la carpeta de ejemplo {SAMPLE}"),
+    pytest.mark.skipif(SAMPLE is None, reason=f"no hay carpeta de ejemplo con palas A, B y C en {SAMPLE_CONFIGURED}"),
     pytest.mark.skipif(not EXIFTOOL.is_file(), reason=f"no existe exiftool {EXIFTOOL}"),
 ]
 

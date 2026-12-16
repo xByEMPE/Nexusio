@@ -9,7 +9,7 @@ from nexus_desktop.hermes import telemetry as tel
 from nexus_desktop.singlestop.excel_source import SourceError, load_excel_folder
 from nexus_desktop.singlestop.model import DIST_MEASURED, SOURCE_EXCEL, SOURCE_NEXUS, SOURCE_PHOTOS
 from nexus_desktop.singlestop.organize import load_inspection
-from nexus_desktop.singlestop.photo_source import load_photo_folder
+from nexus_desktop.singlestop.photo_source import load_photo_folder, read_photo_shots
 from tests.test_singlestop_excel_source import _tilted, _vertical, make_folder, row
 from tests.test_singlestop_nexus_source import flight_json, write
 
@@ -96,7 +96,8 @@ def test_missing_or_zero_distance_and_missing_angles_are_none(tmp_path):
     a, b = insp.face("A", "LE")
     assert (a.distance_m, a.distance_kind) == (None, None)
     assert (b.distance_m, b.distance_kind, b.pitch_deg, b.roll_deg, b.yaw_deg) == (None, None, None, None, None)
-    assert any(w.startswith("2 foto(s) sin distancia del láser") and "a.JPG" in w for w in insp.warnings)
+    dist_warn = [w for w in insp.warnings if w.startswith("2 foto(s) sin distancia del láser")]
+    assert len(dist_warn) == 1 and "a.JPG" in dist_warn[0] and "no se podrán medir tamaños" in dist_warn[0]
     assert any(w.startswith("1 foto(s) sin rumbo o inclinación") and "b.JPG" in w for w in insp.warnings)
 
 
@@ -286,3 +287,67 @@ def test_excel_origin_keeps_image_number_order(tmp_path):
     assert [s.path.name for s in insp.face("A", "LE")] == [
         "T01_A_LeadingEdge_01_image2wp4.jpg", "T01_A_LeadingEdge_01_image9wp11.jpg",
         "T01_A_LeadingEdge_01_image10wp12.jpg"]
+
+
+# --- fotos que no sirven: sin orientación de la cámara ------------------------------------------
+
+P1_META = {"Make": "DJI", "Model": "ZenmuseP1", "GimbalDegree": "-42,0,0", "FlightDegree": "1489,-5,4",
+           "GPSLatitude": 62.32, "GPSLongitude": 15.74, "GPSAltitude": 556.2, "DateTimeOriginal": "2026:09:08 07:59:59"}
+
+
+def test_makernote_gimbal_degree_is_not_read_as_orientation(tmp_path):
+    folder, reader = photo_folder(tmp_path, {("A", "LE", "p1.jpg"): dict(P1_META)})
+    (s,), _exif = read_photo_shots(folder, EXIFTOOL, reader)
+    assert (s.pitch_deg, s.roll_deg, s.yaw_deg, s.distance_m) == (None, None, None, None)
+    assert (s.lat, s.alt_m) == (62.32, 556.2)
+
+
+def test_folder_without_camera_orientation_is_refused_with_counts_and_camera(tmp_path):
+    metas = {("A", "LE", f"p{i}.jpg"): dict(P1_META, DateTimeOriginal=f"2026:09:08 08:00:0{i}") for i in range(3)}
+    metas[("A", "LE", "ok.jpg")] = meta(Model="ZenmuseP1", time="2026:09:08 08:00:09")
+    folder, reader = photo_folder(tmp_path, metas)
+    with pytest.raises(SourceError) as e:
+        load_photo_folder(folder, EXIFTOOL, reader)
+    text = str(e.value)
+    assert "3 de 4 fotos no traen la orientación de la cámara" in text and "(cámara: ZenmuseP1)" in text
+    assert "Importar de Nexus App" in text and "Excel de datos de inspección" in text
+    with pytest.raises(SourceError, match="3 de 4 fotos"):           # también por load_inspection
+        load_inspection(folder, exiftool=EXIFTOOL, exif_reader=reader)
+
+
+def test_unreadable_photos_count_as_without_orientation_and_no_model_is_omitted(tmp_path):
+    metas = {("A", "LE", f"n{i}.jpg"): None for i in range(2)}
+    metas[("A", "LE", "gps.jpg")] = meta(pitch=None, yaw=None)
+    folder, reader = photo_folder(tmp_path, metas)
+    with pytest.raises(SourceError) as e:
+        load_photo_folder(folder, EXIFTOOL, reader)
+    assert "3 de 3 fotos no traen la orientación" in str(e.value) and "cámara:" not in str(e.value)
+
+
+def test_half_of_the_photos_with_orientation_is_enough(tmp_path):
+    metas = {("A", "LE", f"a{i}.jpg"): meta(time=f"2026:09:08 08:00:0{i}") for i in range(2)}
+    metas.update({("A", "LE", f"b{i}.jpg"): meta(pitch=None, time=f"2026:09:08 08:00:5{i}") for i in range(2)})
+    folder, reader = photo_folder(tmp_path, metas)
+    insp = load_photo_folder(folder, EXIFTOOL, reader)
+    assert any(w.startswith("2 foto(s) sin rumbo o inclinación") for w in insp.warnings)
+
+
+def test_field_photos_with_xmp_load_end_to_end(tmp_path):
+    """Fotos como las de un Matrice 4E: XMP de DJI (ángulos como texto con signo), láser y GPS."""
+    def xmp(i):
+        return {"Make": "DJI", "Model": "M4E", "GPSLatitude": 40.1 + 1e-5 * i, "GPSLongitude": -3.2,
+                "GPSAltitude": 612.5 + 0.4 * i, "RelativeAltitude": "+80.10", "GimbalPitchDegree": "-12.30",
+                "GimbalYawDegree": "+148.60", "GimbalRollDegree": "+0.00", "LRFTargetDistance": 10.37 + 0.01 * i,
+                "LRFStatus": "Normal", "DateTimeOriginal": f"2026:12:15 10:15:{10 + i:02d}",
+                "SubSecTimeOriginal": "250"}
+    names = [f"DJI_20261215101{5 + i}_{i + 1:04d}_V.JPG" for i in range(4)]
+    folder, reader = photo_folder(tmp_path, {("A", "LE", n): xmp(i) for i, n in enumerate(names)})
+    insp = load_inspection(folder, exiftool=EXIFTOOL, exif_reader=reader)
+    assert insp.source == SOURCE_PHOTOS and not insp.warnings
+    shots = insp.face("A", "LE")
+    assert [s.path.name for s in shots] == names
+    for i, s in enumerate(shots):
+        assert (s.pitch_deg, s.yaw_deg, s.roll_deg) == (-12.3, 148.6, 0.0)
+        assert s.distance_m == pytest.approx(10.37 + 0.01 * i) and s.distance_kind == DIST_MEASURED
+        assert s.lat == pytest.approx(40.1 + 1e-5 * i) and s.alt_m == pytest.approx(612.5 + 0.4 * i)
+        assert s.root_m is None

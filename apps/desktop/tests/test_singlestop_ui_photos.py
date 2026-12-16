@@ -101,18 +101,39 @@ def proc_app(ui_app, monkeypatch, tmp_path):
 
 
 def test_processing_writes_the_inspection_excel_for_the_photo_origin(proc_app, monkeypatch, tmp_path):
+    """Carpeta de fotos de campo (XMP con ángulos, láser y GPS) → `load_inspection` → procesar → Excel con
+    las distancias reales del láser."""
+    from nexus_desktop.singlestop.organize import load_inspection
     from tests import test_singlestop_ui_process as ui_process
-    insp = ui_process.single_stop_state(proc_app, tmp_path, source=SOURCE_PHOTOS, sections=False)
-    produced = ui_process.real_reconstruct(insp, insp.folder)
+    synthetic = ui_process.single_stop_state(proc_app, tmp_path, sections=False)   # fotos reales en la carpeta
+    produced = ui_process.real_reconstruct(synthetic, synthetic.folder)
+    base = ui_process.fake_exif()
+    order = {s.path: k for k, s in enumerate(synthetic.shots)}
+    lrf = {s.path: 10.25 + 0.01 * order[s.path] for s in synthetic.shots}
+
+    def field_reader(paths, exiftool, cancel=None):
+        out = base(paths, exiftool, cancel=cancel)
+        for p in paths:
+            s = synthetic.shots[order[Path(p)]]
+            out[Path(p)].update({"GPSLatitude": s.lat, "GPSLongitude": s.lon, "GPSAltitude": s.alt_m,
+                                 "GimbalPitchDegree": "+0.00", "GimbalYawDegree": "+0.00",
+                                 "GimbalRollDegree": "+0.00", "LRFTargetDistance": lrf[Path(p)],
+                                 "DateTimeOriginal": f"2026:12:15 10:{order[Path(p)]:02d}:00"})
+        return out
+
+    insp = load_inspection(synthetic.folder, exiftool=ui_process.EXIFTOOL, exif_reader=field_reader)
+    assert insp.source == SOURCE_PHOTOS and len(insp.shots) == len(synthetic.shots)
+    assert {s.path: s.distance_m for s in insp.shots} == lrf
+    proc_app.state.single_stop = insp
     monkeypatch.setattr(ui_process.processing_module, "reconstruct_single_stop", lambda *a, **k: produced)
     real = ui_process.excel_module.generate_single_stop
     monkeypatch.setattr(ui_process.processing_module.hermes_excel, "generate_single_stop",
-                        lambda *a, **k: real(*a, reader=ui_process.fake_exif(), **k))
+                        lambda *a, **k: real(*a, reader=field_reader, **k))
     screen = proc_app.show(ProcessingScreen)
     proc_app.tasks.pump()
     target = insp.folder / ui_process.excel_module.excel_name(ui_process.TURBINE)
-    assert target.is_file()
     rows = ui_process.excel_module.read_rows(target)
     assert len(rows) == len(insp.shots) and all(len(r) == 13 for r in rows)
+    by_name = {r[4].rsplit("/", 1)[-1]: r[12] for r in rows}
+    assert by_name == {p.name: d for p, d in lrf.items()}        # reales (> 7 m), sin sustituir
     assert "Se conserva el Excel original de la carpeta." not in screen.log_lines
-    assert proc_app.state.single_stop.source == SOURCE_PHOTOS

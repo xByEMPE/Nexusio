@@ -220,11 +220,22 @@ método.
   las fotos se ordenan por la hora de captura (con fracciones de segundo si las hay; empates y fotos
   sin hora, por el nombre). La turbina se llama como la carpeta. Leer unas 300 fotos tarda unos
   segundos («Leyendo la carpeta…»). Las fotos sin metadatos legibles, sin GPS, sin rumbo o
-  inclinación o sin distancia se cargan igual y se avisan (cuántas y hasta tres nombres); si
-  **ninguna** foto trae GPS la carpeta se rechaza: sin posición no se puede reconstruir Single Stop
-  solo con las fotos, hay que importar de Nexus App. Sin exiftool se dice «No se encontró
+  inclinación o sin distancia se cargan igual y se avisan (cuántas y hasta tres nombres). Una foto sin
+  distancia del láser se sitúa con la de sus vecinas, pero en ella no se pueden medir tamaños (salvo
+  que traiga otra escala que la app sepa usar: distancia de enfoque, o la altura con la cámara
+  mirando al suelo), y una cara sin distancia en más de la mitad de sus fotos no se puede unir. La
+  carpeta se **rechaza** si ninguna foto trae GPS o si menos de la mitad trae la orientación de la
+  cámara (inclinación y rumbo), con el recuento y el modelo de cámara: hay que importar de Nexus
+  App o poner en la carpeta el Excel de datos de inspección. Sin exiftool se dice «No se encontró
   exiftool…». Como en la carpeta con Excel, no hay metros a la raíz: se estiman con el recorrido del
   dron.
+
+  **Qué fotos sirven.** Las que traen en sus metadatos (XMP de DJI) la orientación de la cámara
+  (`GimbalPitchDegree`, `GimbalYawDegree`, `GimbalRollDegree`) y la distancia del láser
+  (`LRFTargetDistance`), además del GPS, como las del Matrice 4E. El ejemplo T01 que acompaña a las
+  pruebas (Zenmuse P1, fotos renombradas) **no** sirve: 283 de sus 288 fotos no traen la orientación
+  y ninguna la distancia (el P1 no tiene láser; el `GimbalDegree` de sus notas del fabricante no se
+  usa, porque no se sabe qué mide), así que se rechaza como carpeta de fotos y necesita su Excel.
 - *Carpeta con Excel*: las mismas carpetas y un único `.xlsx` en la raíz con la hoja «Drone
   Inspection Data - GPS» y sus 13 columnas (por ejemplo, el que escribió el importador al procesar
   la carpeta de fotos: al volver a abrirla se carga por aquí y da la misma inspección). Las fotos
