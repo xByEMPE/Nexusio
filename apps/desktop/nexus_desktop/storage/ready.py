@@ -93,7 +93,7 @@ class ReadyInspection:
     sections: list[SectionResult]
     wtg: object  # WtgFolder leída de nuevo de la carpeta
     method: str = METHOD_STANDARD
-    source: str | None = None  # origen Single Stop (nexus_app / excel_folder); None en Standard
+    source: str | None = None  # origen Single Stop (nexus_app / excel_folder / photo_folder); None en Standard
 
     def to_state(self):
         """AppState con lo necesario para subir (sin proyecto ni turbina: salen de la jornada)."""

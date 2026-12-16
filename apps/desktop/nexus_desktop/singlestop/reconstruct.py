@@ -68,7 +68,7 @@ from nexus_desktop.singlestop.geometry import (
 )
 from nexus_desktop.singlestop.mask_check import check_blade_mask, clean_blade_mask
 from nexus_desktop.singlestop.model import (
-    DIST_PLANNED, METHOD_SINGLE_STOP, SOURCE_EXCEL, Shot, SingleStopInspection,
+    DIST_PLANNED, METHOD_SINGLE_STOP, SOURCE_EXCEL, SOURCE_PHOTOS, Shot, SingleStopInspection,
 )
 from nexus_desktop.singlestop.stitch import mask_in_photo, pad_rows, rotate_image, stitch_face
 from nexus_desktop.vision.stitcher import resize_for_processing
@@ -253,7 +253,9 @@ def reconstruct_single_stop(inspection: SingleStopInspection, blade_length_m: fl
     over, total, worst = _gps_mismatch([s for f in faces for s in inspection.face(*f)], exif)
     gps_notes: dict[tuple[str, str], tuple[str, ...]] = {}
     if over:
-        origin = "del Excel" if inspection.source == SOURCE_EXCEL else "de Nexus App"
+        # (en la carpeta de fotos solo pasa si las fotos cambiaron después de importarla)
+        origin = {SOURCE_EXCEL: "del Excel", SOURCE_PHOTOS: "leídas al importar la carpeta"}.get(
+            inspection.source, "de Nexus App")
         message = GPS_MISMATCH.format(origin=origin, n=over, total=total, limit=f"{GPS_MISMATCH_M:g}",
                                       worst=_distance(worst))
         log.warning(message)
@@ -330,7 +332,7 @@ def _face(blade: str, face: str, shots: list[Shot], exif: dict[Path, dict | None
     # posición del dron: la del GPS de cada foto si la trae (las fotos de la inspección no cambian)
     located = positioned_shots(shots, exif)
 
-    # metros a la raíz: los de la app o, si faltan (carpeta con Excel), por el recorrido del dron
+    # metros a la raíz: los de la app o, si faltan (carpeta con Excel o de fotos), por el recorrido del dron
     roots = [s.root_m for s in shots]
     if any(r is None for r in roots):
         try:

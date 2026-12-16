@@ -51,6 +51,11 @@ def _candidates(folder: Path) -> list[Path]:
                   if p.is_file() and not p.name.startswith("~$") and _is_inspection_excel(p))
 
 
+def has_inspection_excel(folder: Path) -> bool:
+    """¿Hay algún .xlsx de inspección en la raíz? (si hay varios, `load_excel_folder` lo explica)."""
+    return bool(_candidates(folder))
+
+
 def find_excel(folder: Path) -> Path | None:
     """Único .xlsx de la raíz con la hoja y las 13 columnas (None si no hay o hay varios)."""
     found = _candidates(folder)
@@ -124,6 +129,7 @@ def load_excel_folder(folder: Path) -> SingleStopInspection:
         by_name.setdefault(Path(str(r[4]).replace("\\", "/")).name.lower(), []).append(r)
 
     wtg = scan_wtg(folder)
+    row_index = {id(r): i for i, r in enumerate(rows)}
     shots: list[Shot] = []
     no_row: list[str] = []
     used: set[int] = set()
@@ -138,6 +144,10 @@ def load_excel_folder(folder: Path) -> SingleStopInspection:
                 r = next((c for c in cands if c[2] == blade and SIDE_CODES.get(c[3]) == face), cands[0])
                 used.add(id(r))
                 matched.append((p, r))
+            if not all(_IMAGE_NUM.search(p.name) for p, _ in matched):
+                # Nombres sin número `image<N>` (fotos de campo): el orden de captura es el de las filas
+                # (el Excel que escribe el importador va en orden de captura dentro de cada cara).
+                matched.sort(key=lambda pr: row_index[id(pr[1])])
             for order, (p, r) in enumerate(matched):
                 dist = _num(r[12])
                 shots.append(Shot(path=p, blade=blade, face=face, order=order,

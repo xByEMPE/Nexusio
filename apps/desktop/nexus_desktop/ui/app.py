@@ -66,7 +66,7 @@ class AppState:
     # Método de la inspección (Standard o Single Stop) y, en Single Stop, lo leído de la carpeta.
     method: str = METHOD_STANDARD
     single_stop: SingleStopInspection | None = None
-    # Origen de la inspección Single Stop (nexus_app / excel_folder); lo guarda el archivo «listo».
+    # Origen de la inspección Single Stop (nexus_app / excel_folder / photo_folder); lo guarda el archivo «listo».
     source: str | None = None
 
     def forget_folder(self) -> None:

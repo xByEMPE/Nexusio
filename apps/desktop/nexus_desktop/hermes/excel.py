@@ -270,8 +270,9 @@ def build_rows_single_stop(inspection: SingleStopInspection, exif: dict, turbine
 def generate_single_stop(inspection: SingleStopInspection, exiftool: Path, turbine: str,
                          inspection_id: str | int = "", *, reader: Callable[..., dict] = read_exif_batch,
                          cancel: threading.Event | None = None) -> ExcelResult | None:
-    """Escribe `{turbine}_inspection_data.xlsx` en la carpeta de la inspección. Con origen Excel devuelve
-    None sin leer EXIF ni escribir: se conserva el Excel original. Lanza ExcelWriteError si no se puede escribir."""
+    """Escribe `{turbine}_inspection_data.xlsx` en la carpeta de la inspección (orígenes Nexus App y
+    carpeta de fotos). Con origen Excel devuelve None sin leer EXIF ni escribir: se conserva el Excel que
+    ya había. Lanza ExcelWriteError si no se puede escribir."""
     if inspection.source == SOURCE_EXCEL:
         return None
     paths = [s.path for s in inspection.shots]

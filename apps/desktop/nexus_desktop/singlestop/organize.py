@@ -15,13 +15,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
+from nexus_desktop.domain.exif import read_exif_batch
 from nexus_desktop.domain.files import list_jpegs
 from nexus_desktop.domain.reconstruction import FACE_FILE_NAMES
 from nexus_desktop.domain.wtg_folder import BLADES, FACES
-from nexus_desktop.singlestop.excel_source import SourceError, load_excel_folder
+from nexus_desktop.singlestop.excel_source import SourceError, has_inspection_excel, load_excel_folder
 from nexus_desktop.singlestop.model import SOURCE_NEXUS, Shot, SingleStopInspection
 from nexus_desktop.singlestop.nexus_source import (
-    NexusFlights, PlannedShot, check_assignment, match_files, time_offset_s)
+    NexusFlights, PlannedShot, check_assignment, is_result_json, match_files, time_offset_s)
+from nexus_desktop.singlestop.photo_source import load_photo_folder
 from nexus_desktop.storage.jsonio import write_json_atomic
 
 SIDECAR = "_single_stop.json"          # en la raíz de la carpeta de la turbina
@@ -369,8 +371,19 @@ def _read_sidecar(folder: Path, path: Path) -> SingleStopInspection:
         raise bad from None
 
 
-def load_inspection(turbine_folder: Path) -> SingleStopInspection:
-    """Con archivo `_single_stop.json` → inspección de Nexus App; si no, carpeta con Excel."""
+def _has_result_json(folder: Path) -> bool:
+    try:
+        return any(p.is_file() and is_result_json(p) for p in sorted(folder.glob("*.json")))
+    except OSError:
+        return False
+
+
+def load_inspection(turbine_folder: Path, exiftool: Path | None = None,
+                    exif_reader: Callable[..., dict] = read_exif_batch,
+                    cancel: threading.Event | None = None) -> SingleStopInspection:
+    """Con archivo `_single_stop.json` → inspección de Nexus App; con Excel de la inspección (o con
+    archivos de resultado de Nexus App sin organizar, que `load_excel_folder` rechaza) → carpeta con
+    Excel; si no → carpeta de fotos, con los metadatos de cada foto (`exiftool`, `exif_reader`)."""
     folder = Path(turbine_folder)
     sidecar = folder / SIDECAR
     if sidecar.is_file():
@@ -378,4 +391,6 @@ def load_inspection(turbine_folder: Path) -> SingleStopInspection:
         if has_id_photo(folder):
             insp.warnings = [w for w in insp.warnings if w != MISSING_ID_WARNING]
         return insp
-    return load_excel_folder(folder)
+    if has_inspection_excel(folder) or _has_result_json(folder):
+        return load_excel_folder(folder)
+    return load_photo_folder(folder, exiftool, exif_reader, cancel)

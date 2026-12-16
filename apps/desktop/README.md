@@ -210,14 +210,30 @@ uno con las mismas columnas en las carpetas Standard. Si se abre en Single Stop 
 parece Standard (las tres palas fotografiadas en vertical), la app la rechaza y pide cambiar el
 método.
 
-**Dos orígenes.**
-- *Carpeta con Excel*: carpetas `A|B|C\LeadingEdge|TrailingEdge|PressureSide|SuctionSide` y un
-  único `.xlsx` en la raíz con la hoja «Drone Inspection Data - GPS» y sus 13 columnas. Las fotos
+**Tres orígenes.**
+- *Carpeta de fotos* (lo normal en campo: el piloto solo tiene las fotos): carpetas
+  `A|B|C\LeadingEdge|TrailingEdge|PressureSide|SuctionSide` con las fotos y la foto de
+  identificación, sin Excel de la inspección ni archivos de Nexus App. Cada foto aporta lo que
+  llevaría su fila del Excel, leído de sus metadatos con exiftool y con la misma lectura que usa el
+  Excel de la inspección: GPS (latitud, longitud, altitud), inclinación, alabeo y rumbo de la cámara
+  y la distancia del láser a la pala (la real; vacía si la foto no la trae o es 0). Dentro de la cara
+  las fotos se ordenan por la hora de captura (con fracciones de segundo si las hay; empates y fotos
+  sin hora, por el nombre). La turbina se llama como la carpeta. Leer unas 300 fotos tarda unos
+  segundos («Leyendo la carpeta…»). Las fotos sin metadatos legibles, sin GPS, sin rumbo o
+  inclinación o sin distancia se cargan igual y se avisan (cuántas y hasta tres nombres); si
+  **ninguna** foto trae GPS la carpeta se rechaza: sin posición no se puede reconstruir Single Stop
+  solo con las fotos, hay que importar de Nexus App. Sin exiftool se dice «No se encontró
+  exiftool…». Como en la carpeta con Excel, no hay metros a la raíz: se estiman con el recorrido del
+  dron.
+- *Carpeta con Excel*: las mismas carpetas y un único `.xlsx` en la raíz con la hoja «Drone
+  Inspection Data - GPS» y sus 13 columnas (por ejemplo, el que escribió el importador al procesar
+  la carpeta de fotos: al volver a abrirla se carga por aquí y da la misma inspección). Las fotos
   se emparejan con las filas por nombre de archivo y se ordenan dentro de la cara por el número
-  `image<N>` del nombre. Se avisa de las filas sin foto y de las fotos sin fila. El Excel no trae
-  los metros a la raíz: se calculan con el recorrido del dron, anclado a la longitud de pala que
-  escribe el técnico (la primera y la última foto de la cara marcan raíz y punta), y cada cara lo
-  avisa («Posición en la pala estimada con el recorrido del dron»).
+  `image<N>` del nombre o, si los nombres no lo llevan, por el orden de las filas (el Excel del
+  importador va en orden de captura). Se avisa de las filas sin foto y de las fotos sin fila. El
+  Excel no trae los metros a la raíz: se calculan con el recorrido del dron, anclado a la longitud
+  de pala que escribe el técnico (la primera y la última foto de la cara marcan raíz y punta), y
+  cada cara lo avisa («Posición en la pala estimada con el recorrido del dron»).
 - *Nexus App*: botón «Importar de Nexus App…». Se eligen las carpetas de fotos de la tarjeta (una
   por vuelo), los archivos de resultado de la app (JSON; los que están junto a las fotos se añaden
   solos) y la «Carpeta de destino en la PC». La app **copia** las fotos, sin tocarlas, a
@@ -269,11 +285,13 @@ En Resultados, cada cara Single Stop tiene «Unir sin ajuste fino» / «Unir con
 igual). El GSD de cada foto es el del láser del EXIF si lo trae; si no, el de la distancia del vuelo,
 que se sube como estimado (confianza baja, «≈» en la verificación).
 
-**Excel de la inspección para Hermes.** También se genera en Single Stop al terminar el
-procesamiento (`<WTG>_inspection_data.xlsx`, misma hoja y mismas columnas que en Standard), con dos
-diferencias: `MeasuredDistanceToBlade` lleva la distancia real (en Single Stop se vuela a 9–12 m,
-así que **no** se sustituyen las distancias mayores a 7 m) y, si falta la medida, se usa la del plan
-de vuelo con aviso. En la carpeta con Excel se conserva el Excel original y no se escribe otro.
+**Excel de la inspección para Hermes.** El Excel es una **salida** del importador: también se
+genera en Single Stop al terminar el procesamiento, en la carpeta de fotos y en la de Nexus App
+(`<WTG>_inspection_data.xlsx`, misma hoja y mismas columnas que en Standard, una fila por foto en
+orden de captura), con dos diferencias: `MeasuredDistanceToBlade` lleva la distancia real (en
+Single Stop se vuela a 9–12 m, así que **no** se sustituyen las distancias mayores a 7 m) y, si
+falta la medida, se usa la del plan de vuelo con aviso. Si la carpeta ya tiene un Excel de la
+inspección (origen «carpeta con Excel») se usa y se conserva tal cual: no se escribe otro.
 
 **Lo que se vio con el ejemplo real** (T01: 288 fotos de 45 MP, 12 caras, pala de 82 m; prueba
 lenta `tests/test_singlestop_t01.py`, que exige a cada cara al menos el 90 % de la pala y a los

@@ -14,7 +14,9 @@ máquina elegida) y sin mover carpetas: `scan_wtg` ya reconoce la estructura pla
 carpeta del técnico no se toca.
 
 Método (selector sobre la carpeta, Standard por omisión). En Single Stop la carpeta se lee igual con
-`scan_wtg` y además con `load_inspection`; un error de esa lectura (también «parece Standard») se
+`scan_wtg` y además con `load_inspection` (tres orígenes: `_single_stop.json` de Nexus App, el Excel de
+la inspección o, si no hay ninguno, los metadatos de cada foto leídos con exiftool, todo en el hilo de
+trabajo); un error de esa lectura (también «parece Standard» o «No se encontró exiftool») se
 muestra en rojo y no deja continuar. Se exige la foto de identificación (se puede elegir a mano) y se
 salta el marcado: «Continuar» lleva al procesamiento. El selector pasa solo a Single Stop si la carpeta
 tiene `_single_stop.json` o un archivo de resultado de Nexus App (nunca por un Excel). «Importar de
@@ -29,7 +31,9 @@ from tkinter import filedialog, ttk
 
 from PIL import ImageTk
 
+from nexus_desktop.config import resolve_exiftool
 from nexus_desktop.domain.completeness import missing_sections, missing_text
+from nexus_desktop.domain.exif import read_exif_batch
 from nexus_desktop.domain.marking import MarkingState
 from nexus_desktop.domain.turbine_match import detect_turbine
 from nexus_desktop.domain.wtg_folder import BLADES, FACES, WtgFolder, scan_wtg
@@ -46,6 +50,8 @@ from nexus_desktop.ui.theme import TOKENS
 
 CHOOSE_FOLDER = "Elige la carpeta de la inspección de la turbina (WTG)."
 READING = "Leyendo la carpeta…"
+READING_SINGLE_STOP = ("Leyendo la carpeta… Si no tiene Excel de la inspección se leen los datos de cada "
+                       "foto: puede tardar unos segundos.")
 READ_ERROR = "No se pudo leer la carpeta. Comprueba que existe y que tienes permiso para abrirla."
 RAW_RESULT_NOT_ORGANIZED = ("Esta carpeta tiene archivos de resultado de Nexus App, pero las fotos aún no están "
                             "organizadas. Usa «Importar de Nexus App…» para organizarlas.")
@@ -357,14 +363,13 @@ class ImportScreen(Screen):
         self._show_warnings([])
         self.folder_label.configure(text=str(path))
         self._set_name(path.name)  # la turbina se llama como la carpeta, salvo que el técnico la cambie
-        self._set_status(READING)
+        single = self._single_stop()
+        self._set_status(READING_SINGLE_STOP if single else READING)
         self.summary_tree.delete(*self.summary_tree.get_children())
         self.missing_label.configure(text="")
         self._clear_id()
         self._fill_machines(None)
         self._update_continue()
-
-        single = self._single_stop()
 
         def work():
             wtg = scan_wtg(path)
@@ -674,7 +679,8 @@ def _has_single_stop_data(folder: Path) -> bool:
 def _read_single_stop(folder: Path) -> tuple[SingleStopInspection | None, str | None, bool]:
     """(inspección, error, falta la foto de identificación). Corre en el hilo de trabajo."""
     try:
-        inspection, error = load_inspection(folder), None
+        # Sin Excel ni datos de Nexus App se leen los metadatos de cada foto (unos segundos con ~300 fotos).
+        inspection, error = load_inspection(folder, exiftool=resolve_exiftool(), exif_reader=read_exif_batch), None
     except SourceError as exc:
         inspection, error = None, str(exc)
         if not (folder / SIDECAR).is_file() and _has_single_stop_data(folder) and error.startswith("No se encontró el Excel"):
