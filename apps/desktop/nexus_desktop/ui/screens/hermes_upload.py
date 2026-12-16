@@ -6,7 +6,9 @@ Decisiones:
 - La distancia al aguijón no válida (ausente, 0 o mayor a 7 m; un valor real > 0 y <= 7 se respeta) bloquea la secuencia en la vista previa; se puede
   corregir a mano o, de forma explícita (casilla desmarcada por defecto), sustituir por 4.5 m, y
   la sustitución queda en el registro con el valor original.
-- Single Stop (método detectado con `plan.detect_method` y mostrado bajo la carpeta): sus distancias reales
+- El método (Standard / Single Stop) lo elige el técnico en el selector; se preselecciona solo si ya está
+  guardado para la carpeta (`plan.stored_method`). Sin método elegido no hay vista previa ni subida.
+- Single Stop: sus distancias reales
   valen hasta 30 m, se envían tal cual y nunca se reescriben en el Excel; no hay sustitución, solo la
   corrección manual. Sin Excel se escribe el Excel Single Stop (nunca el de Standard).
 - La turbina solo se marca «complete» si TODO subió bien (ver hermes/uploader.py).
@@ -14,6 +16,7 @@ Decisiones:
 from __future__ import annotations
 
 import threading
+import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
@@ -34,6 +37,7 @@ from nexus_desktop.ui.widgets import LogPanel
 EXIFTOOL_MISSING = ("No se encontró exiftool, necesario para leer la telemetría de las fotos. Revisa "
                     "NEXUS_EXIFTOOL o reinstala la app.")
 NO_PLAN = "Primero elige la carpeta y pulsa «Vista previa»."
+CHOOSE_METHOD = "Elige el método de la inspección (Standard o Single Stop) antes de la vista previa."
 POLL_MS = 150
 MIN_HEIGHT = 840
 COLUMNS = (("seq", "Secuencia", 110), ("n", "Imágenes", 70), ("lat", "Lat", 90), ("lon", "Lon", 90),
@@ -58,7 +62,9 @@ class HermesUploadScreen(Screen):
         self._rows: dict[str, tuple[str, str]] = {}
         self._suggested = ""
         self.last_report: UploadReport | None = None
-        self.method = METHOD_STANDARD  # de la carpeta elegida (`plan.detect_method`)
+        # Única variable Tk de la pantalla (la piden los botones de opción, como en Importar): se suelta en
+        # on_hide, en el hilo de Tk. Vacía = sin método elegido.
+        self.method_var: tk.StringVar | None = tk.StringVar(master=self, value="")
 
         head = ttk.Frame(self)
         head.pack(fill="x")
@@ -96,8 +102,17 @@ class HermesUploadScreen(Screen):
         self.preview_button.grid(row=1, column=2, sticky="e", pady=(8, 0))
         self.form_status = ttk.Label(form, text="", style="Panel.Muted.TLabel", wraplength=700, justify="left")
         self.form_status.grid(row=2, column=0, columnspan=3, sticky="w", pady=(8, 0))
-        self.method_label = ttk.Label(form, text="", style="Panel.Muted.TLabel")
-        self.method_label.grid(row=3, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        method_row = ttk.Frame(form, style="Panel.TFrame", borderwidth=0, relief="flat")
+        method_row.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+        ttk.Label(method_row, text="Método:", style="Panel.TLabel").pack(side="left")
+        self.standard_radio = ttk.Radiobutton(method_row, text="Standard", value=METHOD_STANDARD,
+                                              variable=self.method_var, command=self._method_changed)
+        self.standard_radio.pack(side="left", padx=(12, 0))
+        self.single_stop_radio = ttk.Radiobutton(method_row, text="Single Stop", value=METHOD_SINGLE_STOP,
+                                                 variable=self.method_var, command=self._method_changed)
+        self.single_stop_radio.pack(side="left", padx=(12, 0))
+        self.method_label = ttk.Label(method_row, text="", style="Panel.Muted.TLabel")
+        self.method_label.pack(side="left", padx=(12, 0))
         for entry in (self.id_entry, self.turbine_entry):
             entry.bind("<Return>", lambda _e: self.preview())
 
@@ -193,6 +208,28 @@ class HermesUploadScreen(Screen):
             except Exception:
                 pass
             self._poll_id = None
+        self._held_method = self.method
+        self.method_var = None  # la variable Tk se libera aquí, en el hilo de Tk
+
+    # --- método ---
+
+    @property
+    def method(self) -> str | None:
+        """Método elegido en el selector; None si el técnico aún no eligió."""
+        if self.method_var is None:
+            return getattr(self, "_held_method", None)
+        return self.method_var.get() or None
+
+    def _method_changed(self) -> None:
+        """Cambio a mano: vale para la próxima vista previa; la ya calculada con el otro método se descarta.
+        No escribe nada en el Excel."""
+        self.method_label.configure(text="(elegido a mano)")
+        if self.plan is not None and self.plan.method != self.method:
+            self.plan = None
+            self.state = UploadState()
+            self._fill_tree()
+            self._status("Cambió el método: pulsa «Vista previa».")
+        self._set_enabled()
 
     def _home(self) -> None:
         from nexus_desktop.ui.screens.start import StartScreen
@@ -223,15 +260,26 @@ class HermesUploadScreen(Screen):
 
         def work():
             wtg = scan_wtg(path)
-            return wtg, planmod.detect_method(path, app_method, exiftool=resolve_exiftool())
+            stored = planmod.stored_method(path, app_method)
+            hint = None if stored else planmod.method_hint(path, exiftool=resolve_exiftool())
+            return wtg, stored, hint
 
         self.run_async(work, lambda r: self._folder_read(*r), lambda e: self._status(
             f"No se pudo leer la carpeta: {e}", error=True))
 
-    def _folder_read(self, wtg, detected: tuple[str, str] | None = None) -> None:
+    def _folder_read(self, wtg, stored: tuple[str, str] | None = None, hint: str | None = None) -> None:
+        """Preselecciona el método guardado para la carpeta; si no hay, nada elegido (con la pista
+        geométrica si la hay): el técnico elige."""
         self.wtg = wtg
-        self.method, why = detected or (METHOD_STANDARD, planmod.WHY_DEFAULT)
-        self.method_label.configure(text=f"Método: {planmod.METHOD_NAMES[self.method]} ({why})")
+        if self.method_var is not None:
+            self.method_var.set(stored[0] if stored else "")
+        if stored:
+            self.method_label.configure(text=f"({stored[1]})")
+        else:
+            text = "Elige el método de esta inspección antes de la vista previa."
+            if hint:
+                text += f" (parece {planmod.METHOD_NAMES[hint]})"
+            self.method_label.configure(text=text)
         self.plan = None
         self.state = UploadState()
         self._fill_tree()
@@ -264,6 +312,9 @@ class HermesUploadScreen(Screen):
             if self.wtg is None:
                 self._status(NO_PLAN, error=True)
             return
+        if self.method is None:
+            self._status(CHOOSE_METHOD, error=True)
+            return
         inputs = self._inputs()
         if inputs is None:
             return
@@ -278,6 +329,10 @@ class HermesUploadScreen(Screen):
 
         def done(result) -> None:
             seqs, omitted, notes = result
+            if self.method != method:  # el técnico cambió el método mientras se calculaba: se descarta
+                self._status("Cambió el método: pulsa «Vista previa».")
+                self._set_enabled()
+                return
             log = self.app.hermes_log()
             for level, text in notes:
                 log.add(level, text)
@@ -290,9 +345,13 @@ class HermesUploadScreen(Screen):
             self._fill_tree()
             blocked = sum(1 for s in seqs if s.blocked)
             msg = f"{len(seqs)} secuencia(s), {self.plan.total_images} imagen(es)."
-            if blocked:
+            if blocked and method == METHOD_SINGLE_STOP:
+                msg += f" {blocked} bloqueada(s): mira su motivo; si no se corrigen, se omitirán."
+            elif blocked:
                 msg += f" {blocked} bloqueada(s): corrige su distancia o se omitirán."
-            self._status(msg, error=bool(blocked))
+            if ("warning", planmod.LOOKS_SUBSTITUTED) in notes:
+                msg += " " + planmod.LOOKS_SUBSTITUTED
+            self._status(msg, error=bool(blocked) or ("warning", planmod.LOOKS_SUBSTITUTED) in notes)
             self._set_enabled()
 
         def failed(exc: Exception) -> None:
@@ -412,9 +471,13 @@ class HermesUploadScreen(Screen):
 
     def _set_enabled(self) -> None:
         idle = not self.running
-        ready = idle and self.plan is not None and any(not s.blocked for s in self.plan.sequences)
+        chosen = self.method is not None
+        ready = (idle and chosen and self.plan is not None and self.plan.method == self.method
+                 and any(not s.blocked for s in self.plan.sequences))
         self.upload_button.state(["!disabled"] if ready else ["disabled"])
-        self.preview_button.state(["!disabled"] if idle and self.wtg is not None else ["disabled"])
+        self.preview_button.state(["!disabled"] if idle and chosen and self.wtg is not None else ["disabled"])
+        for w in (self.standard_radio, self.single_stop_radio):
+            w.state(["!disabled"] if idle else ["disabled"])
         self.folder_button.state(["!disabled"] if idle else ["disabled"])
         self.cancel_button.state(["!disabled"] if self.running else ["disabled"])
         for w in (self.back_button, self.logout_button):

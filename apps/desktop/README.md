@@ -426,7 +426,9 @@ verificación de acceso.
    (obligatorio, entero positivo, sin valor por defecto) y nombre de turbina (propuesto desde la
    carpeta; solo letras, dígitos, guion y guion bajo). La vista previa muestra por secuencia el
    número de imágenes y la telemetría que se enviará (lat, lon, alt, pitch, roll, yaw, distancia),
-   leída del EXIF de la primera imagen.
+   leída del EXIF de la primera imagen. El **método** (Standard / Single Stop) se elige en el
+   selector «Método:» bajo la carpeta, como en Importar; sin método elegido no hay vista previa ni
+   subida (ver «Carpetas Single Stop»).
 
 **Reglas importantes**
 - Distancia al aguijón: el valor real del láser se conserva si es válido (0 < d <= 7 m; también 3.1 a 3.9 m). Si la telemetría llega sin blindar y falta, es 0 o es mayor a 7 m, la secuencia queda
@@ -453,17 +455,27 @@ verificación de acceso.
   (p. ej. fotos sin orientación) se muestra el motivo y no se escribe nada.
 - Un ángulo vacío en el Excel Single Stop se envía como 0 y la celda sigue vacía. El InspectionId se
   sincroniza igual que en Standard.
-- El método sale, en este orden, de (la pantalla lo muestra bajo la carpeta, p. ej.
-  «Método: Single Stop (según el archivo «lista para subir» de la carpeta)»):
+- El método **lo elige el técnico** en el selector «Método: Standard / Single Stop»; no se adivina.
+  Se preselecciona (con el motivo al lado, p. ej. «(según el archivo «lista para subir» de la
+  carpeta)») solo si ya está guardado, en este orden:
   1. el procesamiento que la app acaba de hacer con esa misma carpeta;
   2. el archivo «lista para subir» (`{WTG}_inspeccion_lista.json`, guarda el método);
   3. `_single_stop.json` (importación de Nexus App) o el resumen `{WTG}_reconstruction.json` si
-     registra el método (solo el de Single Stop lo hace);
-  4. la regla geométrica de la importación sobre las filas del Excel de la inspección o, sin Excel,
-     sobre los metadatos de las fotos: si las tres palas se fotografiaron en vertical es Standard, si
-     no, Single Stop (una carpeta Standard con una sola pala y sin los archivos anteriores se toma
-     por Single Stop);
-  5. si no hay con qué decidir (sin Excel ni metadatos legibles, o sin posiciones distintas): Standard.
+     registra el método (solo el de Single Stop lo hace).
+
+  En una carpeta que esta app nunca procesó no hay nada elegido: «Vista previa» y «Subir» quedan
+  desactivados y se pide elegir el método. Si las filas del Excel o los metadatos de las fotos se
+  pueden leer, se muestra una pista con la regla geométrica de la importación («parece Standard» si
+  las tres palas se fotografiaron en vertical, si no «parece Single Stop»); la pista nunca elige, y si
+  la lectura falla no hay pista. Cambiar el método a mano siempre se puede: vale para la próxima
+  vista previa, descarta la ya calculada con el otro método y no escribe nada en el Excel.
+- Una foto Single Stop sin altitud (su altitud usaba otra referencia, GPS o relativa al despegue, que
+  el resto de la cara) o sin GPS bloquea su secuencia, y el motivo lo dice: hay que sacar esa foto de
+  la carpeta de la cara (o volver a tomarla) y repetir la vista previa; la pantalla no corrige la
+  altitud a mano y, si no, la secuencia se omite al subir.
+- Si todas las distancias de un Excel Single Stop están entre 4 y 5 m (la huella de un Excel ya
+  sustituido por una versión anterior de esta pantalla), la vista previa avisa de que parecen
+  sustituidas, no medidas, y de que conviene volver a procesar la carpeta. Solo es un aviso.
 - Las carpetas Standard siguen exactamente igual (7 m, blindado, «Sustituir por 4.5 m»).
 
 **Excel de datos de inspección (`{WTG}_inspection_data.xlsx`)**

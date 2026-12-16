@@ -112,6 +112,7 @@ def open_upload(ui_app, tmp_path, monkeypatch, meta=None):
     screen = ui_app.show(HermesUploadScreen)
     screen._load_folder(wtg.path)
     ui_app.tasks.pump()
+    screen.standard_radio.invoke()  # carpeta nunca procesada: el técnico elige el método
     return http, screen
 
 

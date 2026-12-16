@@ -5,7 +5,7 @@ tomada de CADA imagen (la tabla muestra la de la primera). Las secuencias con da
 rechazaría (GPS inválido, distancia ausente, 0 o mayor a 7 m…) quedan BLOQUEADAS con su motivo, hasta que
 el usuario corrija la distancia a mano o elija explícitamente sustituirla por 4.5 m.
 
-Single Stop (método detectado con `detect_method`) fotografía a 9-12 m: sus distancias valen si
+Single Stop (método que elige el técnico en la pantalla; `stored_method` lo preselecciona) fotografía a 9-12 m: sus distancias valen si
 0 < d <= 30 m, se envían tal cual y nunca se sustituyen; solo la corrección manual cubre las que faltan.
 """
 from __future__ import annotations
@@ -86,9 +86,6 @@ WHY_APP = "del procesamiento de esta carpeta"
 WHY_READY = "según el archivo «lista para subir» de la carpeta"
 WHY_SIDECAR = "según el archivo de Nexus App de la carpeta"
 WHY_SUMMARY = "según el resumen de la reconstrucción"
-WHY_EXCEL = "según la geometría del Excel de la inspección"
-WHY_PHOTOS = "según la geometría de las fotos"
-WHY_DEFAULT = "no se pudo detectar: se usa Standard"
 
 
 def _read_json(path: Path | None) -> dict | None:
@@ -118,22 +115,13 @@ def _summary_method(folder: Path) -> str | None:
     return method if method in METHOD_NAMES else None
 
 
-def _geometry_method(shots) -> str | None:
-    if not shots or not has_geometry(shots):
-        return None
-    return METHOD_STANDARD if _is_standard(shots) else METHOD_SINGLE_STOP
-
-
-def detect_method(folder: Path, app_method: str | None = None, exiftool: Path | None = None,
-                  reader: Callable[..., dict] | None = None) -> tuple[str, str]:
-    """(método, de dónde sale) de la carpeta que se va a subir, en este orden:
+def stored_method(folder: Path, app_method: str | None = None) -> tuple[str, str] | None:
+    """(método, de dónde sale) ya guardado para la carpeta, para preseleccionarlo; None si no hay ninguno
+    (carpeta que esta app nunca procesó: el técnico elige). El método no se adivina. Orden:
     1. `app_method`: el del procesamiento que acaba de hacer la app con esta carpeta.
     2. El archivo «lista para subir» (`storage/ready.py`, guarda el método).
     3. `_single_stop.json` (importación de Nexus App: siempre Single Stop) o el resumen
-       `{turbina}_reconstruction.json` si registra el método.
-    4. La regla geométrica de la importación (`_is_standard`) sobre las filas del Excel de la inspección o,
-       sin Excel, sobre los metadatos de las fotos (`exiftool`, `reader`).
-    5. Nada que mirar: Standard (como antes). Nunca lanza."""
+       `{turbina}_reconstruction.json` si registra el método."""
     if app_method in METHOD_NAMES:
         return app_method, WHY_APP
     folder = Path(folder)
@@ -143,20 +131,27 @@ def detect_method(folder: Path, app_method: str | None = None, exiftool: Path | 
     if (folder / SIDECAR).is_file():
         return METHOD_SINGLE_STOP, WHY_SIDECAR
     method = _summary_method(folder)
-    if method:
-        return method, WHY_SUMMARY
+    return (method, WHY_SUMMARY) if method else None
+
+
+def method_hint(folder: Path, exiftool: Path | None = None, reader: Callable[..., dict] | None = None) -> str | None:
+    """A qué método SE PARECE la carpeta, solo como pista para el técnico (nunca elige): la regla
+    geométrica de la importación (`_is_standard`) sobre las filas del Excel de la inspección o, sin
+    Excel, sobre los metadatos de las fotos. None si no se puede leer o no hay posiciones distintas."""
+    folder = Path(folder)
     try:
         excel = find_excel(folder)
         if excel is not None:
-            method = _geometry_method(excel_shots(folder, read_rows(excel))[0])
-            return (method, WHY_EXCEL) if method else (METHOD_STANDARD, WHY_DEFAULT)
-        if exiftool is not None:
-            method = _geometry_method(read_photo_shots(folder, exiftool, reader or read_exif_batch)[0])
-            if method:
-                return method, WHY_PHOTOS
-    except Exception:  # cualquier cosa ilegible: sin datos para decidir
-        pass
-    return METHOD_STANDARD, WHY_DEFAULT
+            shots = excel_shots(folder, read_rows(excel))[0]
+        elif exiftool is not None:
+            shots = read_photo_shots(folder, exiftool, reader or read_exif_batch)[0]
+        else:
+            return None
+    except Exception:  # metadatos ilegibles: no hay pista
+        return None
+    if not shots or not has_geometry(shots):
+        return None
+    return METHOD_STANDARD if _is_standard(shots) else METHOD_SINGLE_STOP
 
 
 @dataclass
@@ -228,7 +223,10 @@ class SequencePlan:
             reasons.append("Hay nombres de imagen repetidos en la secuencia.")
         bad = [p.name for p in self.images
                if (t := self.image_telemetry(p.name)) is None or t.errors]
-        if bad and self.by_image:
+        if bad and self.single_stop:
+            reasons = [r for r in reasons if not r.startswith(("Sin altitud", "GPS no válido"))]
+            reasons.append(self._single_stop_bad_photos(bad))
+        elif bad and self.by_image:
             reasons.append(f"{len(bad)} imagen(es) sin GPS, altitud o fila válida (p. ej. {bad[0]}).")
         if self.effective_distance()[0] is None:
             raw = self.telemetry.distance_raw
@@ -242,6 +240,22 @@ class SequencePlan:
                 "Escribe una distancia o marca «sustituir por 4.5 m»."
             reasons.append(f"Hay imágenes sin distancia válida (mayor a 0 y hasta {self.distance_max:g} m). {fix}")
         return " ".join(reasons) or None
+
+    def _single_stop_bad_photos(self, bad: list[str]) -> str:
+        """Motivo y salida para las fotos Single Stop sin posición enviable. Una foto con GPS y sin altitud es
+        la que perdió la altitud porque usaba otra referencia (GPS o relativa al despegue) que el resto de su
+        cara: no se envía una altitud con otra referencia. La pantalla no corrige la altitud a mano."""
+        no_alt = [n for n in bad if (t := self.image_telemetry(n)) is not None and t.lat is not None and t.alt is None]
+        rest = [n for n in bad if n not in no_alt]
+        parts = []
+        if no_alt:
+            parts.append(f"{len(no_alt)} foto(s) sin altitud (p. ej. {no_alt[0]}): su altitud usaba otra referencia "
+                         "(GPS o relativa al despegue) que el resto de la cara y no se envía mezclada.")
+        if rest:
+            parts.append(f"{len(rest)} foto(s) sin GPS o sin fila en el Excel (p. ej. {rest[0]}).")
+        parts.append("Saca esas fotos de la carpeta de la cara (o vuelve a tomarlas) y repite la vista previa; "
+                     "aquí no se corrige la altitud ni el GPS a mano. Si no, la secuencia se omite al subir.")
+        return " ".join(parts)
 
     @property
     def blocked(self) -> bool:
@@ -342,6 +356,20 @@ def build_sequences_with_excel(wtg: WtgFolder, exiftool: Path, turbine: str, ins
     return seqs, list(wtg.missing), notes
 
 
+LOOKS_SUBSTITUTED = ("Todas las distancias del Excel están entre 4 y 5 m: parecen sustituidas por una versión "
+                     "anterior de esta pantalla, no medidas. Vuelve a procesar la carpeta para recuperar las "
+                     "distancias reales antes de subir.")
+SUBSTITUTED_RANGE_M = (4.0, 5.0)
+
+
+def looks_substituted(rows) -> bool:
+    """¿Todas las distancias del Excel Single Stop están en [4, 5] m? Es la huella del blindado de Standard
+    aplicado por versiones anteriores de la subida (Single Stop vuela a 9-12 m). Solo sirve para avisar."""
+    lo, hi = SUBSTITUTED_RANGE_M
+    values = [r[12] for r in rows]
+    return bool(values) and all(isinstance(v, (int, float)) and lo <= v <= hi for v in values)
+
+
 OTHER_EXCEL = ("La carpeta ya tiene el Excel de la inspección «{found}», pero con la turbina «{turbine}» se "
                "esperaba «{expected}». Escribe el nombre de turbina de ese Excel.")
 
@@ -368,6 +396,8 @@ def build_sequences_single_stop(wtg: WtgFolder, exiftool: Path, turbine: str, in
             count = xl.update_workbook(target, inspection_id=inspection_id)
             rows = xl.read_rows(target)
             notes.append(("success", f"Excel actualizado con InspectionId {inspection_id} ({count} filas)."))
+            if looks_substituted(rows):
+                notes.append(("warning", LOOKS_SUBSTITUTED))
         except xl.ExcelWriteError:
             raise
         except Exception as exc:

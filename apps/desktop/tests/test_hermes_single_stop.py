@@ -1,4 +1,4 @@
-"""Subida de una carpeta Single Stop a la plataforma externa: método detectado, distancias reales (hasta
+"""Subida de una carpeta Single Stop a la plataforma externa: método elegido (o preseleccionado), distancias reales (hasta
 30 m) que no se reescriben ni se sustituyen, y el Excel Single Stop cuando no hay Excel."""
 import json
 import math
@@ -39,68 +39,64 @@ def _ready(folder, method):
 def test_app_state_method_wins_over_everything(tmp_path):
     folder = make_folder(tmp_path, _vertical("A") + _vertical("B") + _vertical("C"))
     _ready(folder, METHOD_STANDARD)
-    method, _why = planmod.detect_method(folder, app_method=METHOD_SINGLE_STOP, reader=_fail_reader)
-    assert method == METHOD_SINGLE_STOP
+    assert planmod.stored_method(folder, app_method=METHOD_SINGLE_STOP) == (METHOD_SINGLE_STOP, planmod.WHY_APP)
 
 
 def test_ready_file_method_comes_first(tmp_path):
     folder = make_folder(tmp_path, _tilted("A") + _tilted("B") + _tilted("C"))   # parece Single Stop
     _ready(folder, METHOD_STANDARD)
     (folder / "_single_stop.json").write_text("{}", encoding="utf-8")
-    assert planmod.detect_method(folder, reader=_fail_reader) == (METHOD_STANDARD, planmod.WHY_READY)
+    assert planmod.stored_method(folder) == (METHOD_STANDARD, planmod.WHY_READY)
     _ready(folder, METHOD_SINGLE_STOP)
-    assert planmod.detect_method(folder, reader=_fail_reader)[0] == METHOD_SINGLE_STOP
+    assert planmod.stored_method(folder)[0] == METHOD_SINGLE_STOP
 
 
 def test_nexus_sidecar_means_single_stop(tmp_path):
     folder = make_folder(tmp_path, _vertical("A") + _vertical("B") + _vertical("C"))
     (folder / "_single_stop.json").write_text("{}", encoding="utf-8")
-    assert planmod.detect_method(folder, reader=_fail_reader) == (METHOD_SINGLE_STOP, planmod.WHY_SIDECAR)
+    assert planmod.stored_method(folder) == (METHOD_SINGLE_STOP, planmod.WHY_SIDECAR)
 
 
 def test_reconstruction_summary_with_method_decides(tmp_path):
     folder = make_folder(tmp_path, _vertical("A") + _vertical("B") + _vertical("C"))
     (folder / "T01_reconstruction.json").write_text(json.dumps({"version": 1, "method": "single_stop"}),
                                                      encoding="utf-8")
-    assert planmod.detect_method(folder, reader=_fail_reader) == (METHOD_SINGLE_STOP, planmod.WHY_SUMMARY)
+    assert planmod.stored_method(folder) == (METHOD_SINGLE_STOP, planmod.WHY_SUMMARY)
 
 
-def test_standard_summary_without_method_does_not_decide(tmp_path):
-    folder = make_folder(tmp_path, _tilted("A") + _tilted("B") + _tilted("C"))
+def test_folder_never_processed_has_no_stored_method(tmp_path):
+    folder = make_folder(tmp_path, _tilted("A") + _tilted("B") + _tilted("C"))       # con Excel y geometría
     (folder / "T01_reconstruction.json").write_text(json.dumps({"version": 1, "sections": []}), encoding="utf-8")
-    assert planmod.detect_method(folder, reader=_fail_reader) == (METHOD_SINGLE_STOP, planmod.WHY_EXCEL)
+    assert planmod.stored_method(folder) is None                                   # el técnico elige
 
 
-def test_excel_rows_geometry_decides(tmp_path):
+def test_geometry_is_only_a_hint_from_the_excel_rows(tmp_path):
     standard = make_folder(_sub(tmp_path, "s"), _vertical("A") + _vertical("B") + _vertical("C"))
     single = make_folder(_sub(tmp_path, "o"), _tilted("A") + _vertical("B") + _tilted("C"))
-    assert planmod.detect_method(standard, reader=_fail_reader) == (METHOD_STANDARD, planmod.WHY_EXCEL)
-    assert planmod.detect_method(single, reader=_fail_reader) == (METHOD_SINGLE_STOP, planmod.WHY_EXCEL)
+    assert planmod.method_hint(standard, reader=_fail_reader) == METHOD_STANDARD
+    assert planmod.method_hint(single, reader=_fail_reader) == METHOD_SINGLE_STOP
 
 
-def test_photo_geometry_decides_when_there_is_no_excel(tmp_path):
+def test_geometry_hint_from_the_photos_when_there_is_no_excel(tmp_path):
     metas = {}
     for blade in ("A", "B", "C"):
         metas.update({(blade, "LE", f"{blade}{i}.JPG"): meta(alt=100.0 + 10 * i, time=f"2026:09:08 08:00:0{i}")
                       for i in range(4)})
     standard, reader_s = photo_folder(tmp_path / "s", metas)
     single, reader_o = photo_folder(tmp_path / "o", tilted_face("A", "LE"))
-    assert planmod.detect_method(standard, exiftool=EXIFTOOL, reader=reader_s) == (METHOD_STANDARD,
-                                                                                   planmod.WHY_PHOTOS)
-    assert planmod.detect_method(single, exiftool=EXIFTOOL, reader=reader_o) == (METHOD_SINGLE_STOP,
-                                                                                 planmod.WHY_PHOTOS)
+    assert planmod.method_hint(standard, exiftool=EXIFTOOL, reader=reader_s) == METHOD_STANDARD
+    assert planmod.method_hint(single, exiftool=EXIFTOOL, reader=reader_o) == METHOD_SINGLE_STOP
 
 
-def test_nothing_to_go_on_is_standard(tmp_path):
+def test_no_hint_when_nothing_can_be_read(tmp_path):
     no_gps = make_folder(_sub(tmp_path, "g"), [row("A", "LE", f"A_image{i}.jpg", lat=None, lon=None) for i in range(4)])
-    assert planmod.detect_method(no_gps, reader=_fail_reader) == (METHOD_STANDARD, planmod.WHY_DEFAULT)
+    assert planmod.method_hint(no_gps, reader=_fail_reader) is None
     photos, _reader = photo_folder(tmp_path / "p", tilted_face("A", "LE"))
-    assert planmod.detect_method(photos, exiftool=None, reader=_fail_reader) == (METHOD_STANDARD,
-                                                                                 planmod.WHY_DEFAULT)
+    assert planmod.method_hint(photos, exiftool=None, reader=_fail_reader) is None
 
     def broken(*_a, **_k):
         raise FileNotFoundError("exiftool")
-    assert planmod.detect_method(photos, exiftool=EXIFTOOL, reader=broken)[0] == METHOD_STANDARD
+    assert planmod.method_hint(photos, exiftool=EXIFTOOL, reader=broken) is None
 
 
 # --- regla de distancia ----------------------------------------------------------------------------
@@ -186,8 +182,16 @@ def test_single_stop_real_distances_are_kept_in_the_file_and_sent_as_they_are(ui
     folder, reader, first = single_stop_folder(tmp_path)
     path = _write_single_stop_excel(folder, reader)
     http, screen = open_screen(ui_app, monkeypatch, folder)
-    assert screen.method == METHOD_SINGLE_STOP and "Método: Single Stop" in screen.method_label.cget("text")
+    # Nunca procesada por esta app: nada elegido, vista previa desactivada; la geometría es solo una pista.
+    assert screen.method is None and screen.preview_button.instate(["disabled"])
+    assert "Elige el método" in screen.method_label.cget("text")
+    assert "parece Single Stop" in screen.method_label.cget("text")
     _preview(ui_app, screen)
+    assert screen.plan is None and not list(folder.glob("*.xlsx.tmp"))
+    screen.single_stop_radio.invoke()
+    assert screen.method == METHOD_SINGLE_STOP and screen.preview_button.instate(["!disabled"])
+    screen.preview()
+    ui_app.tasks.pump()
     seq = screen.plan.sequences[0]
     assert not seq.needs_distance and not seq.blocked and screen.plan.method == METHOD_SINGLE_STOP
     monkeypatch.setattr(hu.messagebox, "askokcancel", lambda *a, **k: True)
@@ -207,6 +211,7 @@ def test_single_stop_manual_fix_only_fills_the_invalid_cell(ui_app, tmp_path, mo
     folder, reader, _first = single_stop_folder(tmp_path, distances=(10.4, 11.2, None, 10.4), no_angles_first=False)
     path = _write_single_stop_excel(folder, reader)
     http, screen = open_screen(ui_app, monkeypatch, folder)
+    screen.single_stop_radio.invoke()
     _preview(ui_app, screen)
     seq = screen.plan.sequences[0]
     assert seq.needs_distance and seq.blocked
@@ -229,6 +234,7 @@ def test_single_stop_preview_without_excel_writes_the_single_stop_excel(ui_app, 
     ui_app.state.method = METHOD_SINGLE_STOP                       # viene del procesamiento: gana
     _http, screen = open_screen(ui_app, monkeypatch, folder, reader=reader)
     assert screen.method == METHOD_SINGLE_STOP and planmod.WHY_APP in screen.method_label.cget("text")
+    assert screen.preview_button.instate(["!disabled"])                # preseleccionado: no hay que elegir
     _preview(ui_app, screen)
     rows = xl.read_rows(folder / xl.excel_name("WTG-07"))
     assert [r[12] for r in rows] == [10.4, 11.2, 10.4, 10.4] and {r[0] for r in rows} == {"496"}
@@ -253,9 +259,12 @@ def test_standard_folder_with_9_m_keeps_todays_treatment(ui_app, tmp_path, monke
     path = wtg.path / xl.excel_name("WTG-25")
     xl.generate(wtg, Path("x"), "WTG-25", "", shield=False,
                 reader=lambda paths, exe, cancel=None: {p: good_meta(LRFTargetDistance=9) for p in paths})
-    http, screen = open_screen(ui_app, monkeypatch, wtg.path)
-    assert screen.method == METHOD_STANDARD and "Método: Standard" in screen.method_label.cget("text")
+    http, screen = open_screen(ui_app, monkeypatch, wtg.path)     # una sola pala, nunca procesada
+    assert screen.method is None and "parece" not in screen.method_label.cget("text")   # sin posiciones distintas
+    screen.standard_radio.invoke()
+    assert screen.method == METHOD_STANDARD
     _preview(ui_app, screen)
+    assert screen.plan.method == METHOD_STANDARD
     assert all(s.blocked for s in screen.plan.sequences)
     first = screen.tree.get_children()[0]
     assert "hasta 7 m" in str(screen.tree.item(first, "values")[-1])
@@ -271,3 +280,83 @@ def test_standard_folder_with_9_m_keeps_todays_treatment(ui_app, tmp_path, monke
     assert {m["measuredDistanceToBlade"] for seq in _sent_distances(http) for _n, m in seq} == {4.5}
     rows = xl.read_rows(path)
     assert {r[12] for r in rows} == {4.5} and {r[0] for r in rows} == {"496"}
+
+
+def test_failed_metadata_read_chooses_nothing_and_writes_nothing(ui_app, tmp_path, monkeypatch):
+    """La prueba del revisor: carpeta de fotos Single Stop cuya lectura de metadatos falla al elegir la
+    carpeta. Antes quedaba en Standard y la vista previa escribía un Excel Standard con 4-5 m aleatorios."""
+    folder, reader, _first = single_stop_folder(tmp_path)
+    broken = {"on": True}
+
+    def flaky(paths, exiftool, cancel=None):
+        if broken["on"]:
+            raise FileNotFoundError("exiftool")
+        return reader(paths, exiftool, cancel=cancel)
+
+    _http, screen = open_screen(ui_app, monkeypatch, folder, reader=flaky)
+    assert screen.method is None and "parece" not in screen.method_label.cget("text")
+    assert screen.preview_button.instate(["disabled"])
+    _preview(ui_app, screen)
+    assert screen.plan is None and not list(folder.glob("*.xlsx"))
+    broken["on"] = False
+    screen.single_stop_radio.invoke()
+    screen.preview()
+    ui_app.tasks.pump()
+    rows = xl.read_rows(folder / xl.excel_name("WTG-07"))
+    assert [r[12] for r in rows] == [10.4, 11.2, 10.4, 10.4]                       # Excel Single Stop, real
+
+
+def test_changing_the_method_discards_the_preview_and_never_touches_the_excel(ui_app, tmp_path, monkeypatch):
+    folder, reader, _first = single_stop_folder(tmp_path)
+    path = _write_single_stop_excel(folder, reader)
+    _http, screen = open_screen(ui_app, monkeypatch, folder)
+    screen.single_stop_radio.invoke()
+    _preview(ui_app, screen)
+    assert screen.plan is not None and screen.upload_button.instate(["!disabled"])
+    before = path.read_bytes()
+    screen.standard_radio.invoke()
+    assert screen.plan is None and screen.upload_button.instate(["disabled"])
+    assert not screen.tree.get_children() and path.read_bytes() == before        # el cambio no escribe nada
+    screen.preview()                                                               # Standard: regla de 7 m
+    ui_app.tasks.pump()
+    assert screen.plan.method == METHOD_STANDARD and all(s.blocked for s in screen.plan.sequences)
+    assert [r[12] for r in xl.read_rows(path)] == [10.4, 11.2, 10.4, 10.4]         # solo cambia el ID
+
+
+def test_photo_without_altitude_blocks_with_cause_and_way_out(tmp_path):
+    metas = tilted_face("A", "LE", n=4)
+    metas[("A", "LE", "rel.JPG")] = meta(alt=None, RelativeAltitude="+80.10", time="2026:09:08 08:30:00")
+    folder, reader = photo_folder(tmp_path, metas)
+    _write_single_stop_excel(folder, reader)
+    seqs, _o, _n = planmod.build_sequences_single_stop(scan_wtg(folder), EXIFTOOL, "WTG-07", 5, reader=_fail_reader)
+    reason = seqs[0].block_reason()
+    assert "rel.JPG" in reason and "otra referencia" in reason and "Saca esas fotos" in reason
+    assert "Sin altitud (GPSAltitude" not in reason                               # ya no el mensaje genérico
+    assert "se omite al subir" in reason
+
+
+def test_standard_bad_photo_reason_is_unchanged():
+    images = [Path("a.jpg"), Path("b.jpg")]
+    by_image = {"a.jpg": tel.from_exif(good_meta()), "b.jpg": tel.from_exif(good_meta(GPSAltitude=None))}
+    seq = planmod.SequencePlan("A", "LE", images, by_image["a.jpg"], by_image=by_image)
+    assert seq.block_reason() == "1 imagen(es) sin GPS, altitud o fila válida (p. ej. b.jpg)."
+
+
+def test_single_stop_excel_with_all_distances_in_4_to_5_m_is_warned(ui_app, tmp_path, monkeypatch):
+    folder, reader, _first = single_stop_folder(tmp_path, distances=(4.213, 4.871, 4.05, 4.999))
+    path = _write_single_stop_excel(folder, reader)
+    seqs, _o, notes = planmod.build_sequences_single_stop(scan_wtg(folder), EXIFTOOL, "WTG-07", 5,
+                                                          reader=_fail_reader)
+    assert ("warning", planmod.LOOKS_SUBSTITUTED) in notes and not seqs[0].blocked     # solo un aviso
+    _http, screen = open_screen(ui_app, monkeypatch, folder)
+    screen.single_stop_radio.invoke()
+    _preview(ui_app, screen)
+    assert "parecen sustituidas" in screen.form_status.cget("text")
+    assert [r[12] for r in xl.read_rows(path)] == [4.213, 4.871, 4.05, 4.999]
+
+
+def test_real_single_stop_distances_are_not_warned(tmp_path):
+    folder, reader, _first = single_stop_folder(tmp_path, distances=(4.2, 10.4, 4.5, 4.9))
+    _write_single_stop_excel(folder, reader)
+    _s, _o, notes = planmod.build_sequences_single_stop(scan_wtg(folder), EXIFTOOL, "WTG-07", 5, reader=_fail_reader)
+    assert ("warning", planmod.LOOKS_SUBSTITUTED) not in notes
