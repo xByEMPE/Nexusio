@@ -7,7 +7,10 @@ import type { ReportImages } from "@/lib/reports/pdf/types";
 import type { DamageEntry, RawFinding, RawMosaic, ReportModel } from "@/lib/reports/types";
 import { MEDIA_BUCKET } from "@/services/inspections/deletion";
 import type { Database } from "@/services/supabase/database.types";
-import { damageCrop, FULL_MAX_PX, FULL_QUALITY, fullImage, limit, stripImage, type ImageSource } from "./images";
+import {
+  damageCrop, FULL_MAX_PX, FULL_QUALITY, fullImage, limit, stripImage, XLSX_CROP_MAX_PX, XLSX_CROP_QUALITY,
+  type ImageSource,
+} from "./images";
 import { withTimeout } from "./timeout";
 
 const log = createLogger("api.request");
@@ -334,5 +337,85 @@ export async function buildReportImages(
     ),
     strips: Object.fromEntries(strips.map((st) => [st.id, stripOut.get(st.id) ?? null])),
     missing,
+  };
+}
+
+/** Recorte de un daño para el Excel, con el tamaño real del JPEG (para colocarlo sin deformarlo). */
+export type ReportCrop = { data: Buffer; width: number; height: number };
+
+export type BuiltCrops = {
+  /** Por id de daño; null = sin recorte (falló o no tiene fuente; los que fallaron están en `failed`). */
+  crops: Record<string, ReportCrop | null>;
+  /** Daños cuyo recorte debía salir y no salió (descarga o proceso fallidos). */
+  failed: string[];
+  /** `failed.length`: mismo sentido que en `BuiltImages`. */
+  missing: number;
+};
+
+/**
+ * Solo los recortes de los daños (lo único que lleva el Excel), a XLSX_CROP_MAX_PX: ni imagen completa, ni tiras,
+ * ni logo. Mismas fuentes que `buildReportImages`: la vista previa de la foto (o el original) y, en reconstrucción,
+ * el mosaico imagen del reporte (sin región, mosaico DZI o ausente → sin recorte y sin descarga). Hasta 3 a la vez;
+ * cada mosaico se descarga una vez y se suelta al terminar su último daño. Con `signal` abortada no descarga nada.
+ */
+export async function buildReportCrops(
+  model: ReportModel,
+  src: ImageSource,
+  mosaics: RawMosaic[] = [],
+  opts: BuildImagesOptions = {},
+): Promise<BuiltCrops> {
+  const run = limit(CONCURRENCY);
+  const source = untilAborted(src, opts.signal);
+  const mosaicById = new Map<string, RawMosaic>(mosaics.map((m) => [m.id, m]));
+  for (const b of model.blades) for (const st of b.strips) mosaicById.set(st.mosaic.id, st.mosaic);
+  const shared = sharedSource((p) => source(p, "mosaic"), opts.onMosaicRelease);
+  const size = { maxPx: XLSX_CROP_MAX_PX, quality: XLSX_CROP_QUALITY };
+
+  const measured = async (data: Buffer | null): Promise<ReportCrop | null> => {
+    if (!data) return null;
+    const meta = await sharp(data).metadata();
+    return meta.width && meta.height ? { data, width: meta.width, height: meta.height } : null;
+  };
+
+  const crops = new Map<string, ReportCrop | null>();
+  const failed: string[] = [];
+  const photoTasks: (() => Promise<void>)[] = [];
+  const mosaicTasks = new Map<string, (() => Promise<void>)[]>();
+  const done = (id: string, crop: ReportCrop | null) => {
+    crops.set(id, crop);
+    if (!crop) failed.push(id);
+  };
+
+  for (const d of model.blades.flatMap((b) => b.damages)) {
+    const f = d.finding;
+    const region = f.region;
+    if (!region || region.points.length === 0) continue;
+    if (f.capture) {
+      const { previewPath, originalPath, widthPx, heightPx } = f.capture;
+      photoTasks.push(async () => {
+        const one: ImageSource = (p) => source(p, "photo");
+        done(d.findingId, await measured(await damageCrop(one, previewPath ?? originalPath, region, widthPx, heightPx, size)));
+      });
+      continue;
+    }
+    const m = f.mosaicId ? mosaicById.get(f.mosaicId) : undefined;
+    if (!m || m.format !== "image") continue;
+    shared.claim(m.path);
+    let list = mosaicTasks.get(m.path);
+    if (!list) mosaicTasks.set(m.path, (list = []));
+    list.push(async () => {
+      const data = await shared.use(m.path, () =>
+        damageCrop(shared.src, m.path, region, m.widthPx ?? 0, m.heightPx ?? 0, size),
+      );
+      done(d.findingId, await measured(data));
+    });
+  }
+
+  await Promise.all([...photoTasks, ...[...mosaicTasks.values()].flat()].map((t) => run(t)));
+
+  return {
+    crops: Object.fromEntries(model.blades.flatMap((b) => b.damages).map((d) => [d.findingId, crops.get(d.findingId) ?? null])),
+    failed,
+    missing: failed.length,
   };
 }

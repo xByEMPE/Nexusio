@@ -4,7 +4,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/services/supabase/database.types";
 import { buildReportModel } from "@/lib/reports/model";
 import type { DamageEntry, Face, RawFinding, RawMosaic, ReportRaw } from "@/lib/reports/types";
-import { buildReportImages, mediaSource, MEDIA_TIMEOUT_MS, MOSAIC_TIMEOUT_MS, mosaicBand, sharedSource } from "./build-images";
+import { buildReportCrops, buildReportImages, mediaSource, MEDIA_TIMEOUT_MS, MOSAIC_TIMEOUT_MS, mosaicBand, sharedSource } from "./build-images";
 import { GENERATION_BUDGET_MS } from "./get-report";
 
 const gray = (w: number, h: number, c = 128) =>
@@ -363,5 +363,90 @@ describe("mediaSource", () => {
     expect(await mediaSource(client, { timeoutMs: 30 })("o/p/i/c/preview.jpg")).toBeNull();
     expect(Date.now() - started).toBeLessThan(1000);
     expect(download.mock.calls[0]![2].signal).toBeInstanceOf(AbortSignal);
+  });
+});
+
+describe("buildReportCrops", () => {
+  const box = { type: "box" as const, points: [[0.4, 0.4], [0.45, 0.45]] as [number, number][] };
+  const cap = (id: string, preview: string | null) => ({
+    previewPath: preview, originalPath: `o/${id}/original.jpg`, widthPx: 4000, heightPx: 3000,
+  });
+
+  it("daño en foto con región: recorte <= 480 px con sus medidas reales; pide solo la vista previa", async () => {
+    const img = await gray(1200, 900);
+    const src = vi.fn(async (_path: string) => img);
+    const model = buildReportModel(raw([
+      finding({ id: "f1", captureId: "c1", capture: cap("c1", "o/c1/preview.jpg"), region: box }),
+    ]), opts);
+    const out = await buildReportCrops(model, src);
+    const crop = out.crops.f1!;
+    const meta = await sharp(crop.data).metadata();
+    expect(meta.format).toBe("jpeg");
+    expect([crop.width, crop.height]).toEqual([meta.width, meta.height]);
+    expect(Math.max(crop.width, crop.height)).toBe(480);
+    expect(src.mock.calls.map((c) => c[0])).toEqual(["o/c1/preview.jpg"]);
+    expect(out.missing).toBe(0);
+    expect(out.failed).toEqual([]);
+  });
+
+  it("sin región, mosaico DZI o mosaico que no está en el reporte: null, no cuenta y no descarga", async () => {
+    const src = vi.fn(async (_path: string) => gray(200, 4000));
+    const dzi = mosaic({ id: "d1", format: "dzi", path: "m/d1.dzi" });
+    const model = buildReportModel(raw([
+      finding({ id: "f1", captureId: "c1", capture: cap("c1", "o/c1/preview.jpg"), region: null }),
+      finding({ id: "f2", mosaicId: "d1", region: box }),
+      finding({ id: "f3", mosaicId: "otro", region: box }),
+    ], [dzi]), opts);
+    const out = await buildReportCrops(model, src, [dzi]);
+    expect(out.crops).toEqual({ f1: null, f2: null, f3: null });
+    expect(out.missing).toBe(0);
+    expect(out.failed).toEqual([]);
+    expect(src).not.toHaveBeenCalled();
+  });
+
+  it("foto que no baja o está corrupta: null, cuenta en missing y sale en failed; las demás salen", async () => {
+    const ok = await gray(1200, 900);
+    const src = async (path: string) => (path.includes("roto") ? Buffer.from("no soy una imagen") : path.includes("falta") ? null : ok);
+    const model = buildReportModel(raw([
+      finding({ id: "f1", captureId: "c1", capture: cap("c1", "o/roto/preview.jpg"), region: box }),
+      finding({ id: "f2", captureId: "c2", capture: cap("c2", "o/falta/preview.jpg"), region: box }),
+      finding({ id: "f3", captureId: "c3", capture: cap("c3", "o/c3/preview.jpg"), region: box }),
+    ]), opts);
+    const out = await buildReportCrops(model, src);
+    expect(out.crops.f1).toBeNull();
+    expect(out.crops.f2).toBeNull();
+    expect(out.crops.f3).not.toBeNull();
+    expect(out.missing).toBe(2);
+    expect(out.failed.sort()).toEqual(["f1", "f2"]);
+  });
+
+  it("dos daños sobre el mismo mosaico lo descargan una vez (plazo de mosaico); la tira y los mosaicos sin daños no se piden", async () => {
+    const img = await gray(200, 4000);
+    const src = vi.fn(async (_path: string, _kind?: "photo" | "mosaic") => img);
+    const ps = mosaic({ id: "ps", face: "PS" });
+    const ss = mosaic({ id: "ss", face: "SS" });
+    const r = (y: number) => ({ type: "box" as const, points: [[0.2, y], [0.8, y + 0.01]] as [number, number][] });
+    const model = buildReportModel(raw([
+      finding({ id: "f1", mosaicId: "ps", face: "PS", region: r(0.2) }),
+      finding({ id: "f2", mosaicId: "ps", face: "PS", region: r(0.6) }),
+    ], [ps, ss]), opts);
+    const released: string[] = [];
+    const out = await buildReportCrops(model, src, [ps, ss], { onMosaicRelease: (p) => released.push(p) });
+    expect(out.crops.f1).not.toBeNull();
+    expect(out.crops.f2).not.toBeNull();
+    expect(src.mock.calls).toEqual([["m/ps.jpg", "mosaic"]]);
+    expect(released).toEqual(["m/ps.jpg"]);
+  });
+
+  it("con la señal ya abortada no descarga nada", async () => {
+    const src = vi.fn(async (_path: string) => gray(1200, 900));
+    const model = buildReportModel(raw([
+      finding({ id: "f1", captureId: "c1", capture: cap("c1", "o/c1/preview.jpg"), region: box }),
+    ]), opts);
+    const stop = new AbortController();
+    stop.abort();
+    const out = await buildReportCrops(model, src, [], { signal: stop.signal });
+    expect(src).not.toHaveBeenCalled();
+    expect(out.crops.f1).toBeNull();
   });
 });
