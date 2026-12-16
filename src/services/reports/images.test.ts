@@ -1,7 +1,9 @@
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import type { RawMosaic } from "@/lib/reports/types";
-import { damageCrop, dziSource, fullImage, limit, stripImage, type ImageSource } from "./images";
+import {
+  damageCrop, dziSource, fullImage, limit, stripImage, XLSX_CROP_MAX_PX, XLSX_CROP_QUALITY, type ImageSource,
+} from "./images";
 
 const gray = (w: number, h: number, c = 128) =>
   sharp({ create: { width: w, height: h, channels: 3, background: { r: c, g: c, b: c } } })
@@ -76,6 +78,24 @@ describe("damageCrop", () => {
     expect(out).not.toBeNull();
     const m = await sharp(out!).metadata();
     expect([m.width, m.height]).toEqual([600, 600]);
+  });
+  it("con maxPx 480 (Excel) el recorte se reduce a ese lado mayor y conserva el contorno rojo", async () => {
+    // El mismo recorte 3600x2700 del caso grande -> 480x360.
+    const r = { type: "box" as const, points: [[0.1, 0.1], [0.4, 0.4]] as [number, number][] };
+    const out = await damageCrop(serve(await gray(4000, 3000)), "a.jpg", r, 4000, 3000, {
+      maxPx: XLSX_CROP_MAX_PX,
+      quality: XLSX_CROP_QUALITY,
+    });
+    const m = await sharp(out!).metadata();
+    expect([m.width, m.height]).toEqual([480, 360]);
+    expect(m.chromaSubsampling).toBe("4:4:4");
+    // El recorte queda pegado a la esquina (0,0): el borde izquierdo de la caja (x=400 px) cae en x≈53.
+    expect(isRed(await pixel(out!, 53, 100))).toBe(true);
+  });
+  it("con maxPx un recorte de 600x600 también se reduce", async () => {
+    const out = await damageCrop(serve(await gray(4000, 3000)), "a.jpg", region, 4000, 3000, { maxPx: 480 });
+    const m = await sharp(out!).metadata();
+    expect([m.width, m.height]).toEqual([480, 480]);
   });
 });
 

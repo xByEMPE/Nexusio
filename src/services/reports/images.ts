@@ -19,6 +19,9 @@ export const FULL_QUALITY = 75;
 /** Recorte del daño: lado mayor y calidad (4:4:4 para que el contorno rojo no se corra). */
 export const CROP_MAX_PX = 1000;
 export const CROP_QUALITY = 85;
+/** Recorte del daño en el Excel: más pequeño (va uno por fila), mismo contorno. */
+export const XLSX_CROP_MAX_PX = 480;
+export const XLSX_CROP_QUALITY = 80;
 
 function warn(fn: string, path: string | null, err: unknown) {
   log.warn("reports.image_failed", { fn, path, error: err instanceof Error ? err.message : String(err) });
@@ -86,9 +89,12 @@ export async function damageCrop(
   region: { type: "box" | "polygon"; points: [number, number][] } | null,
   imgW: number,
   imgH: number,
+  /** Lado mayor y calidad de salida; por defecto los del PDF. */
+  opts: { maxPx?: number; quality?: number } = {},
 ): Promise<Buffer | null> {
   try {
     if (!region || region.points.length === 0) return null;
+    const maxPx = opts.maxPx ?? CROP_MAX_PX;
     const buf = await read(src, path);
     if (!buf) return null;
     const meta = await sharp(buf, OPEN).metadata();
@@ -106,7 +112,7 @@ export async function damageCrop(
     const top = Math.min(Math.max(Math.round((y0 + y1) / 2 - h / 2), 0), H - h);
 
     const cropped = await sharp(buf, OPEN).extract({ left, top, width: w, height: h }).toBuffer();
-    const k = Math.min(1, CROP_MAX_PX / Math.max(w, h));
+    const k = Math.min(1, maxPx / Math.max(w, h));
     const base = k < 1 ? await sharp(cropped).resize(Math.round(w * k), Math.round(h * k)).toBuffer() : cropped;
     const ow = Math.round(w * k), oh = Math.round(h * k);
 
@@ -122,7 +128,7 @@ export async function damageCrop(
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${ow}" height="${oh}">${shape}</svg>`;
     return await sharp(base)
       .composite([{ input: Buffer.from(svg) }])
-      .jpeg({ quality: CROP_QUALITY, chromaSubsampling: "4:4:4" })
+      .jpeg({ quality: opts.quality ?? CROP_QUALITY, chromaSubsampling: "4:4:4" })
       .toBuffer();
   } catch (e) {
     warn("damageCrop", path, e);
