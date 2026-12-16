@@ -92,6 +92,22 @@ describe("damageCrop", () => {
     // El recorte queda pegado a la esquina (0,0): el borde izquierdo de la caja (x=400 px) cae en x≈53.
     expect(isRed(await pixel(out!, 53, 100))).toBe(true);
   });
+  it("daño muy alargado: con maxAspect 2 el recorte se ensancha (no queda una tira); sin él, igual que siempre", async () => {
+    // Grieta vertical de 80x2400 px en 4000x3000: recorte 600x3000. Con maxAspect 2 → 1500x3000.
+    const r = { type: "box" as const, points: [[0.48, 0.1], [0.5, 0.9]] as [number, number][] };
+    const img = await gray(4000, 3000);
+    const plain = await sharp((await damageCrop(serve(img), "a.jpg", r, 4000, 3000, { maxPx: 480 }))!).metadata();
+    expect([plain.width, plain.height]).toEqual([96, 480]);
+    const out = await damageCrop(serve(img), "a.jpg", r, 4000, 3000, { maxPx: 480, maxAspect: 2 });
+    const m = await sharp(out!).metadata();
+    expect([m.width, m.height]).toEqual([240, 480]);
+    // El daño sigue centrado: su borde izquierdo (x=1920) cae en (1920-1210)*0.16 ≈ 114.
+    expect(isRed(await pixel(out!, 114, 240))).toBe(true);
+    // Horizontal y pegado al borde: se ensancha hasta donde da la imagen sin salirse.
+    const h = { type: "box" as const, points: [[0.1, 0.0], [0.9, 0.02]] as [number, number][] };
+    const wide = await sharp((await damageCrop(serve(img), "a.jpg", h, 4000, 3000, { maxPx: 480, maxAspect: 2 }))!).metadata();
+    expect([wide.width, wide.height]).toEqual([480, 240]);
+  });
   it("con maxPx un recorte de 600x600 también se reduce", async () => {
     const out = await damageCrop(serve(await gray(4000, 3000)), "a.jpg", region, 4000, 3000, { maxPx: 480 });
     const m = await sharp(out!).metadata();

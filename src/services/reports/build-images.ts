@@ -8,8 +8,8 @@ import type { DamageEntry, RawFinding, RawMosaic, ReportModel } from "@/lib/repo
 import { MEDIA_BUCKET } from "@/services/inspections/deletion";
 import type { Database } from "@/services/supabase/database.types";
 import {
-  damageCrop, FULL_MAX_PX, FULL_QUALITY, fullImage, limit, stripImage, XLSX_CROP_MAX_PX, XLSX_CROP_QUALITY,
-  type ImageSource,
+  damageCrop, FULL_MAX_PX, FULL_QUALITY, fullImage, limit, stripImage, XLSX_CROP_MAX_ASPECT, XLSX_CROP_MAX_PX,
+  XLSX_CROP_QUALITY, type ImageSource,
 } from "./images";
 import { withTimeout } from "./timeout";
 
@@ -369,7 +369,7 @@ export async function buildReportCrops(
   const mosaicById = new Map<string, RawMosaic>(mosaics.map((m) => [m.id, m]));
   for (const b of model.blades) for (const st of b.strips) mosaicById.set(st.mosaic.id, st.mosaic);
   const shared = sharedSource((p) => source(p, "mosaic"), opts.onMosaicRelease);
-  const size = { maxPx: XLSX_CROP_MAX_PX, quality: XLSX_CROP_QUALITY };
+  const size = { maxPx: XLSX_CROP_MAX_PX, quality: XLSX_CROP_QUALITY, maxAspect: XLSX_CROP_MAX_ASPECT };
 
   const measured = async (data: Buffer | null): Promise<ReportCrop | null> => {
     if (!data) return null;

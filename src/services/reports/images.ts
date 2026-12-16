@@ -22,6 +22,8 @@ export const CROP_QUALITY = 85;
 /** Recorte del daño en el Excel: más pequeño (va uno por fila), mismo contorno. */
 export const XLSX_CROP_MAX_PX = 480;
 export const XLSX_CROP_QUALITY = 80;
+/** En el Excel el recorte se ve en una celda pequeña: como mucho el doble de largo que de ancho. */
+export const XLSX_CROP_MAX_ASPECT = 2;
 
 function warn(fn: string, path: string | null, err: unknown) {
   log.warn("reports.image_failed", { fn, path, error: err instanceof Error ? err.message : String(err) });
@@ -89,8 +91,11 @@ export async function damageCrop(
   region: { type: "box" | "polygon"; points: [number, number][] } | null,
   imgW: number,
   imgH: number,
-  /** Lado mayor y calidad de salida; por defecto los del PDF. */
-  opts: { maxPx?: number; quality?: number } = {},
+  /**
+   * Lado mayor y calidad de salida (por defecto los del PDF). `maxAspect`: proporción máxima lado largo / lado
+   * corto del recorte (sin él no se limita, como en el PDF).
+   */
+  opts: { maxPx?: number; quality?: number; maxAspect?: number } = {},
 ): Promise<Buffer | null> {
   try {
     if (!region || region.points.length === 0) return null;
@@ -106,8 +111,13 @@ export async function damageCrop(
     const xs = pts.map((p) => p[0]);
     const ys = pts.map((p) => p[1]);
     const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
-    const w = Math.round(Math.min(W, Math.max(600, (x1 - x0) * 3)));
-    const h = Math.round(Math.min(H, Math.max(600, (y1 - y0) * 3)));
+    let w = Math.round(Math.min(W, Math.max(600, (x1 - x0) * 3)));
+    let h = Math.round(Math.min(H, Math.max(600, (y1 - y0) * 3)));
+    // Daño muy alargado: el lado corto crece (hasta donde da la imagen) para que el recorte no sea una tira.
+    if (opts.maxAspect) {
+      w = Math.round(Math.min(W, Math.max(w, h / opts.maxAspect)));
+      h = Math.round(Math.min(H, Math.max(h, w / opts.maxAspect)));
+    }
     const left = Math.min(Math.max(Math.round((x0 + x1) / 2 - w / 2), 0), W - w);
     const top = Math.min(Math.max(Math.round((y0 + y1) / 2 - h / 2), 0), H - h);
 
