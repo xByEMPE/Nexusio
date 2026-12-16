@@ -32,7 +32,7 @@ import { useViewerMutation } from "./useViewerMutation";
 import { useViewerSelection } from "./useViewerSelection";
 import { useViewState } from "./useViewState";
 import { ViewerSidePanel } from "./ViewerSidePanel";
-import { cancelApplies, crosshairText, frameFor, geometryFor, neighbors, reliabilityNotices, scaleStatus } from "./viewer-logic";
+import { cancelApplies, crosshairText, frameFor, geometryFor, neighbors, reliabilityNotices, scaleStatus, stageCursor } from "./viewer-logic";
 
 export type PhotoViewerData = {
   photos: ViewerPhoto[];
@@ -218,7 +218,7 @@ export function PhotoViewer({ data, mode, capabilities }: { data: PhotoViewerDat
           <div
             ref={stageRef}
             className="relative min-h-0 min-w-0 flex-1 touch-none select-none overflow-hidden bg-neutral-950"
-            style={{ cursor: editing.dragging ? "grabbing" : tool === "move" ? "grab" : "crosshair" }}
+            style={{ cursor: stageCursor(tool, editing.dragging) }}
             {...gestures}
             onDoubleClick={closeShape}
             data-testid="stage"

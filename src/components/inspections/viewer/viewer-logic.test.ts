@@ -458,3 +458,17 @@ describe("reliabilityNotices", () => {
     expect(reliabilityNotices({}, true)).toEqual({ radiusEstimated: false, axisUnreliable: false });
   });
 });
+
+describe("stageCursor", () => {
+  it("usa la cruz roja al dibujar un daño y la del sistema en las demás herramientas", async () => {
+    const { DRAW_CURSOR, stageCursor } = await import("./viewer-logic");
+    expect(stageCursor("newBox", false)).toBe(DRAW_CURSOR);
+    expect(stageCursor("newPolygon", false)).toBe(DRAW_CURSOR);
+    expect(DRAW_CURSOR).toContain("%23E11D48");
+    expect(DRAW_CURSOR.endsWith("12 12, crosshair")).toBe(true);
+    expect(stageCursor("crosshair", false)).toBe("crosshair");
+    expect(stageCursor("area", false)).toBe("crosshair");
+    expect(stageCursor("move", false)).toBe("grab");
+    expect(stageCursor("newBox", true)).toBe("grabbing");
+  });
+});

@@ -368,6 +368,23 @@ export function shouldRequestOriginal(s: { want: boolean; cached: boolean; inFli
   return s.want && !s.cached && !s.inFlight && s.attempts < MAX_ORIGINAL_ATTEMPTS;
 }
 
+/**
+ * Cursor del escenario al dibujar un daño: cruz roja con borde blanco (la cruz del sistema, fina y clara,
+ * se pierde sobre la pala). 25×25 px con el punto activo en el centro; `crosshair` de respaldo.
+ */
+export const DRAW_CURSOR =
+  "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='25' height='25' viewBox='0 0 25 25'%3E" +
+  "%3Cpath d='M12.5 1v9M12.5 15v9M1 12.5h9M15 12.5h9' stroke='%23fff' stroke-width='4' stroke-linecap='round'/%3E" +
+  "%3Cpath d='M12.5 1v9M12.5 15v9M1 12.5h9M15 12.5h9' stroke='%23E11D48' stroke-width='2' stroke-linecap='round'/%3E" +
+  "%3Ccircle cx='12.5' cy='12.5' r='1' fill='%23E11D48'/%3E%3C/svg%3E\") 12 12, crosshair";
+
+/** Cursor del escenario de la foto según la herramienta: mano al mover, cruz roja al dibujar un daño. */
+export function stageCursor(tool: string, dragging: boolean): string {
+  if (dragging) return "grabbing";
+  if (tool === "move") return "grab";
+  return tool === "newBox" || tool === "newPolygon" ? DRAW_CURSOR : "crosshair";
+}
+
 /** Esc solo actúa (y solo entonces se consume la tecla) si hay una herramienta o un borrador activo. */
 export function cancelApplies(tool: string, hasDraft: boolean): boolean {
   return tool !== "move" || hasDraft;
